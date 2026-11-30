@@ -98,6 +98,14 @@ async fn run_server_until_shutdown_signal<F>(
 where
     F: Future<Output = io::Result<()>>,
 {
+    // A bound socket can queue connections while persistent rooms are still loading.
+    // Announce readiness only once the actor can serve those connections.
+    for listener in &listeners {
+        let local_addr = listener
+            .local_addr()
+            .context("failed to inspect listener local address")?;
+        eprintln!("sorotte-server listening on {local_addr}");
+    }
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let lifecycle =
         run_server_network_loops_and_shutdown_actor(listeners, runtime, None, shutdown_rx);
@@ -194,14 +202,6 @@ async fn run_server(config: ServerRunConfig) -> anyhow::Result<()> {
         .effect("process-running", "process-running")
         .disposition(Disposition::Applied),
     )?;
-    // A bound socket can queue connections while persistent rooms are still loading.
-    // Announce readiness only once the actor can serve those connections.
-    for listener in &listeners {
-        let local_addr = listener
-            .local_addr()
-            .context("failed to inspect listener local address")?;
-        eprintln!("sorotte-server listening on {local_addr}");
-    }
     run_server_until_shutdown_signal(listeners, runtime, platform_shutdown_signal()).await
 }
 
