@@ -65,13 +65,7 @@ async fn bind_server_listeners(config: &ServerRunConfig) -> anyhow::Result<Vec<T
     let mut failures = Vec::new();
     for endpoint in &config.bind_endpoints {
         match TcpListener::bind((endpoint.host.as_str(), config.port)).await {
-            Ok(listener) => {
-                let local_addr = listener
-                    .local_addr()
-                    .with_context(|| "failed to inspect listener local address")?;
-                eprintln!("sorotte-server listening on {local_addr}");
-                listeners.push(listener);
-            }
+            Ok(listener) => listeners.push(listener),
             Err(source) => {
                 failures.push(format!(
                     "{} {}:{} ({source})",
@@ -200,6 +194,14 @@ async fn run_server(config: ServerRunConfig) -> anyhow::Result<()> {
         .effect("process-running", "process-running")
         .disposition(Disposition::Applied),
     )?;
+    // A bound socket can queue connections while persistent rooms are still loading.
+    // Announce readiness only once the actor can serve those connections.
+    for listener in &listeners {
+        let local_addr = listener
+            .local_addr()
+            .context("failed to inspect listener local address")?;
+        eprintln!("sorotte-server listening on {local_addr}");
+    }
     run_server_until_shutdown_signal(listeners, runtime, platform_shutdown_signal()).await
 }
 

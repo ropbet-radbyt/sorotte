@@ -293,6 +293,31 @@ fn message_pointer_contains(message: &ProtocolMessage, pointer: &str, expected: 
 }
 
 #[test]
+fn failed_room_database_initialization_does_not_announce_readiness() {
+    let missing_directory = temporary_path("missing-rooms-parent", "dir");
+    let database = missing_directory.join("rooms.sqlite3");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sorotte-server"))
+        .args([
+            "--port",
+            "0",
+            "--ipv4-only",
+            "--interface-ipv4",
+            "127.0.0.1",
+            "--rooms-db-file",
+        ])
+        .arg(&database)
+        .output()
+        .expect("server process should start");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("room persistence 'connect' failed"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("sorotte-server listening on "), "{stderr}");
+}
+
+#[test]
 fn release_verify_listener_startup_modes_and_partial_bind() {
     let ipv4_port = reserve_ipv4_port();
     let mut ipv4_server = ServerProcess::spawn(&server_args(

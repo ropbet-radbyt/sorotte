@@ -411,8 +411,9 @@ impl ServerProcess {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             self.assert_running();
-            if let Ok(mut client) =
-                TcpStream::connect(address).and_then(ProtocolClient::from_stream)
+            if self.stderr.contains("sorotte-server listening on ")
+                && let Ok(mut client) =
+                    TcpStream::connect(address).and_then(ProtocolClient::from_stream)
             {
                 client.diagnostics = Some(self.diagnostics.clone());
                 return client;
