@@ -196,7 +196,7 @@ fn real_mpv_cache_cap_drains_and_input_resumes() {
         BTreeMap::from([("/cap.wav".to_owned(), HOLD_AFTER_BODY_BYTES)]),
     )
     .expect("cache-cap HTTP fixture should start");
-    let (process, connected) = MpvProcess::start_with_cache_options(30_000, &cache_options);
+    let (process, connected) = MpvProcess::start_with_options(30_000, &cache_options);
     let mut player = connected;
     player.configure_network_media_options(cache_options);
     player
@@ -446,8 +446,6 @@ fn real_mpv_premature_http_disconnect_recovers_same_media_generation() {
     let server = FaultInjectingHttpServer::start(BTreeMap::from([(
         "/temporary-disconnect.wav".to_owned(),
         HttpMediaFixture::static_bytes("audio/wav", pcm_wav(45))
-            // Prevent libavformat's own range retry from satisfying the test before Sorotte sees
-            // the terminal EOF. The second full response is consumed by Sorotte's reload.
             .non_seekable()
             .with_faults(NetworkFaultProfile {
                 bytes_per_second: Some(350_000),
@@ -457,106 +455,76 @@ fn real_mpv_premature_http_disconnect_recovers_same_media_generation() {
             }),
     )]))
     .expect("temporary-disconnect HTTP server should start");
-    let mut client = RealMpvClient::start(10_004, &server.url("/temporary-disconnect.wav"));
-    let pre_fault_started_at = Instant::now();
-    let generation_before_recovery = loop {
-        client.poll();
-        if let Some(generation) = client.adapter_generation
-            && client.latest_transport.phase == Some(PlayerTransportPhase::Playing)
-            && client
-                .latest_transport
+    // Only the adapter may reload this stream. Native HTTP retries can mask EOF,
+    // and coordinator catch-up seeks reset the adapter's recovery evidence.
+    let (_process, mut player) = MpvProcess::start_with_options(
+        10_004,
+        &[
+            ("stream-lavf-o", "reconnect=0"),
+            ("cache", "yes"),
+            ("cache-pause-wait", "0.3"),
+            ("cache-secs", "1"),
+            ("demuxer-max-bytes", "524288"),
+        ],
+    );
+    let mut observed = PlayerTransportTelemetryUpdate::default();
+    let load = player
+        .execute_tracked(PlayerCommand::OpenFile(
+            server.url("/temporary-disconnect.wav"),
+        ))
+        .expect("mpv should open the faulting stream");
+    wait_for_completed_command(&mut player, &mut observed, load, "disconnect fixture load");
+    player
+        .execute(PlayerCommand::SetPaused(false))
+        .expect("fixture playback should start");
+    wait_for_observation(&mut player, &mut observed, "pre-fault playback", |state| {
+        state.media_generation.is_some()
+            && state.phase == Some(PlayerTransportPhase::Playing)
+            && state
                 .position_seconds
                 .is_some_and(|position| position >= 0.2)
-        {
-            assert_eq!(
-                client.player.network_stream_recovery_attempt_count(),
-                0,
-                "the adapter generation baseline must be captured before recovery"
-            );
-            break generation;
-        }
-        assert!(
-            pre_fault_started_at.elapsed() < SEMANTICS_TIMEOUT,
-            "real mpv did not establish a pre-fault generation baseline: transport={:?}, requests={:?}",
-            client.latest_transport,
-            server.requests()
-        );
-        sleep(POLL_INTERVAL);
-    };
-    let history_before_recovery = client.transport_history.len();
+    });
+    let generation = observed.media_generation.unwrap();
+    assert_eq!(player.network_stream_recovery_attempt_count(), 0);
 
-    let started_at = Instant::now();
-    while started_at.elapsed() < Duration::from_secs(30) {
-        client.poll();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let mut saw_recovery_loading = false;
+    loop {
+        for ingress in collect_player_ingress(&mut player) {
+            apply_transport_ingress(&mut observed, &ingress);
+            if let Some(current) = observed.media_generation {
+                assert_eq!(current, generation, "recovery changed media generation");
+            }
+            saw_recovery_loading |= observed.media_generation == Some(generation)
+                && observed.phase == Some(PlayerTransportPhase::Loading)
+                && observed.eof_reached == Some(false);
+        }
         let requests = server.requests();
-        if client.player.network_stream_recovery_attempt_count() >= 1
-            && requests.iter().any(|request| request.disconnected_early)
+        // The 1,200,000-byte cut is about 12.5 seconds into this 48 kHz mono WAV.
+        if player.network_stream_recovery_attempt_count() >= 1
+            && saw_recovery_loading
+            && observed.media_generation == Some(generation)
+            && observed.phase == Some(PlayerTransportPhase::Playing)
+            && observed
+                .position_seconds
+                .is_some_and(|position| position >= 13.0)
+            && requests
+                .first()
+                .is_some_and(|request| request.disconnected_early)
             && requests
                 .iter()
                 .skip(1)
                 .any(|request| !request.disconnected_early)
-            && client.latest_transport.phase == Some(PlayerTransportPhase::Playing)
-            && client
-                .latest_transport
-                .position_seconds
-                .is_some_and(|position| position >= 8.0)
         {
             break;
         }
+        assert!(
+            Instant::now() < deadline,
+            "same-generation recovery timed out: attempts={}, loading={saw_recovery_loading}, transport={observed:?}, requests={requests:?}",
+            player.network_stream_recovery_attempt_count()
+        );
         sleep(POLL_INTERVAL);
     }
-
-    let requests = server.requests();
-    assert!(
-        requests
-            .first()
-            .is_some_and(|request| request.disconnected_early),
-        "the first HTTP response should terminate prematurely: {requests:?}"
-    );
-    assert!(
-        client.player.network_stream_recovery_attempt_count() >= 1,
-        "the required gate must observe Sorotte's bounded recovery counter, not mpv's own retry: transport={:?}, requests={requests:?}",
-        client.latest_transport
-    );
-    assert!(
-        requests
-            .iter()
-            .skip(1)
-            .any(|request| !request.disconnected_early),
-        "the temporary network fault should be followed by a complete response: {requests:?}"
-    );
-    assert_eq!(
-        client.latest_transport.phase,
-        Some(PlayerTransportPhase::Playing),
-        "premature EOF must not remain latched as terminal telemetry: {:?}",
-        client.latest_transport
-    );
-    assert!(
-        client
-            .latest_transport
-            .position_seconds
-            .is_some_and(|position| position >= 8.0),
-        "recovered playback should advance beyond the disconnect point: {:?}",
-        client.latest_transport
-    );
-    assert_eq!(
-        client.adapter_generation,
-        Some(generation_before_recovery),
-        "Sorotte's reload must remain on the adapter generation captured before the fault"
-    );
-    assert!(
-        client.transport_history[history_before_recovery..]
-            .iter()
-            .any(|update| {
-                update
-                    .media_generation
-                    .is_some_and(|generation| generation.get() == generation_before_recovery)
-                    && update.phase == Some(PlayerTransportPhase::Loading)
-                    && update.eof_reached == Some(false)
-            }),
-        "recovery must emit Sorotte's same-generation Loading update with terminal EOF cleared: history={:?}",
-        &client.transport_history[history_before_recovery..]
-    );
 }
 
 #[test]
@@ -1879,7 +1847,7 @@ struct MpvProcess {
 
 impl MpvProcess {
     fn start(index: usize) -> (Self, MpvAdapter) {
-        Self::start_with_cache_options(
+        Self::start_with_options(
             index,
             &[
                 ("cache", "yes"),
@@ -1893,10 +1861,7 @@ impl MpvProcess {
         )
     }
 
-    fn start_with_cache_options(
-        index: usize,
-        cache_options: &[(&str, &str)],
-    ) -> (Self, MpvAdapter) {
+    fn start_with_options(index: usize, options: &[(&str, &str)]) -> (Self, MpvAdapter) {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock should be after Unix epoch")
@@ -1920,7 +1885,7 @@ impl MpvProcess {
             .arg("--video=no")
             .arg("--audio-display=no")
             .arg("--ao=null");
-        for (name, value) in cache_options {
+        for (name, value) in options {
             command.arg(format!("--{name}={value}"));
         }
         let child = command

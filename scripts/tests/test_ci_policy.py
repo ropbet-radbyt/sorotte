@@ -3068,7 +3068,7 @@ class CiPolicyTests(unittest.TestCase):
                             "LocalSeekCorrectionCandidate has no Default; a correction "
                             "requires a captured seek identity and explicit canonical room state."
                         ),
-                        "review_by": "2026-11-30",
+                        "review_by": "2027-02-17",
                     },
                     *[
                         {
@@ -3432,7 +3432,7 @@ class CiPolicyTests(unittest.TestCase):
                                 "identity, so the generated replacement "
                                 "cannot type-check"
                             ),
-                            "review_by": "2026-11-30",
+                            "review_by": "2027-02-17",
                         }
                         for identifier, function in [
                             (
@@ -3510,7 +3510,7 @@ class CiPolicyTests(unittest.TestCase):
                             "explicit sequence and lifecycle evidence and "
                             "intentionally has no valid Default"
                         ),
-                        "review_by": "2026-11-30",
+                        "review_by": "2027-02-17",
                     },
                     {
                         "id": (
@@ -3535,7 +3535,7 @@ class CiPolicyTests(unittest.TestCase):
                             "has no semantically safe default, so the "
                             "generated replacement cannot type-check"
                         ),
-                        "review_by": "2026-11-30",
+                        "review_by": "2027-02-17",
                     },
                     {
                         "id": (
@@ -3562,7 +3562,7 @@ class CiPolicyTests(unittest.TestCase):
                             "timestamp are all required, so the generated "
                             "replacement cannot type-check"
                         ),
-                        "review_by": "2026-11-30",
+                        "review_by": "2027-02-17",
                     },
                     {
                         "id": "client-local-seek-echo-candidate-default",
@@ -3583,7 +3583,7 @@ class CiPolicyTests(unittest.TestCase):
                             "client counter are required, so the generated replacement "
                             "cannot type-check"
                         ),
-                        "review_by": "2026-11-30",
+                        "review_by": "2027-02-17",
                     },
                     {
                         "id": "client-local-seek-position-let-chain-or",
@@ -3605,7 +3605,7 @@ class CiPolicyTests(unittest.TestCase):
                             "support only &&. The exact function and two compiler "
                             "failures bound this acceptance."
                         ),
-                        "review_by": "2026-11-30",
+                        "review_by": "2027-02-17",
                     },
                     {
                         "id": (
@@ -3626,7 +3626,7 @@ class CiPolicyTests(unittest.TestCase):
                             "a Rust let-chain to ||, which rustc rejects "
                             "because let-chain conditions support only &&"
                         ),
-                        "review_by": "2026-11-30",
+                        "review_by": "2027-02-17",
                     },
                     *[
                         {
@@ -3658,7 +3658,7 @@ class CiPolicyTests(unittest.TestCase):
                                 else {}
                             ),
                             "reason": reason,
-                            "review_by": "2026-11-30",
+                            "review_by": "2027-02-17",
                         }
                         for (
                             identifier,

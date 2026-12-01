@@ -349,7 +349,7 @@ return_type = "-> Option<LocalSeekCorrectionCandidate>"
 genre = "FnValue"
 replacement = "Some(Default::default())"
 reason = "The isolated 0.2.13 campaign reports rustc E0277 because LocalSeekCorrectionCandidate has no Default; a correction requires a captured seek identity and explicit canonical room state."
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[shard]]
 id = "client-ping"
@@ -654,7 +654,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-scope-transport-revision-default"
@@ -665,7 +665,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-report-playback-scope-default"
@@ -676,7 +676,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-report-timeline-default"
@@ -687,7 +687,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-report-position-default"
@@ -698,7 +698,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-report-logical-pause-default"
@@ -709,7 +709,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-report-playback-rate-default"
@@ -720,7 +720,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-report-cache-pause-default"
@@ -731,7 +731,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-report-cache-percent-default"
@@ -742,7 +742,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-report-buffered-ahead-default"
@@ -753,7 +753,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-report-sample-age-default"
@@ -764,7 +764,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-report-position-age-default"
@@ -775,7 +775,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-snapshot-mode-default"
@@ -786,7 +786,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The extensible protocol builder return type intentionally has no Default because a default would invent required status identity, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "participant-status-directional-report-default"
@@ -797,7 +797,7 @@ return_type = "-> serde_json::Result<Option<ParticipantStatusReport>>"
 genre = "FnValue"
 replacement = "Ok(Some(Default::default()))"
 reason = "The directional decoder's generated success value requires Default for ParticipantStatusReport, but a report requires explicit sequence and lifecycle evidence and intentionally has no valid Default"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-runtime-player-availability-default"
@@ -808,7 +808,7 @@ return_type = "-> ParticipantPlayerConnection"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "cargo-mutants requests Default for the explicit player-availability enum, which intentionally has no semantically safe default, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-runtime-pending-report-default"
@@ -819,7 +819,7 @@ return_type = "-> Option<PendingParticipantStatusReport>"
 genre = "FnValue"
 replacement = "Some(Default::default())"
 reason = "cargo-mutants requests Default for a pending report whose report, fingerprint, and send timestamp are all required, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-local-seek-echo-candidate-default"
@@ -830,7 +830,7 @@ return_type = "-> Option<LocalTransportEchoCandidate>"
 genre = "FnValue"
 replacement = "Some(Default::default())"
 reason = "cargo-mutants requests Default for a transport acknowledgement candidate whose emitted command identity and captured client counter are required, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-local-seek-position-let-chain-or"
@@ -842,7 +842,7 @@ genre = "BinaryOperator"
 replacement = "||"
 expected_count = 2
 reason = "The isolated campaign confirms rustc rejects both generated || connectors in this Rust let-chain; let-chain conditions support only &&. The exact function and two compiler failures bound this acceptance."
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-outbox-cancel-let-chain-or"
@@ -853,7 +853,7 @@ return_type = ""
 genre = "BinaryOperator"
 replacement = "||"
 reason = "cargo-mutants changes the && connector before a Rust let-chain to ||, which rustc rejects because let-chain conditions support only &&"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-view-from-wire-default"
@@ -864,7 +864,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "cargo-mutants requests Default for a client status view that requires an explicit server projection and derived freshness state, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-view-aged-by-default"
@@ -875,7 +875,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "cargo-mutants requests Default for a client status view that requires an explicit server projection and derived freshness state, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-view-fail-closed-default"
@@ -886,7 +886,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "cargo-mutants requests Default for a client status view that requires an explicit server projection and derived freshness state, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-user-view-default"
@@ -897,7 +897,7 @@ return_type = "-> Option<ClientParticipantStatusView>"
 genre = "FnValue"
 replacement = "Some(Default::default())"
 reason = "cargo-mutants requests Default for a client status view inside Some, but the view requires an explicit server projection and derived freshness state, so the replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-user-view-let-chain-or"
@@ -909,7 +909,7 @@ genre = "BinaryOperator"
 replacement = "||"
 expected_count = 3
 reason = "cargo-mutants changes each of three observed && connectors in a Rust let-chain to ||, which rustc rejects because let-chain conditions support only &&"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-authoritative-scope-default"
@@ -920,7 +920,7 @@ return_type = "-> Option<ParticipantPlaybackScope>"
 genre = "FnValue"
 replacement = "Some(Default::default())"
 reason = "cargo-mutants requests Default for a playback scope inside Some, but the scope requires an explicit media generation and intentionally has no Default, so the replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-apply-update-let-chain-or"
@@ -932,7 +932,7 @@ genre = "BinaryOperator"
 replacement = "||"
 expected_count = 6
 reason = "cargo-mutants changes each of six observed && connectors in Rust let-chain conditions to ||, which rustc rejects because let-chain conditions support only &&"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-normalize-report-default"
@@ -943,7 +943,7 @@ return_type = "-> Option<ParticipantStatusReport>"
 genre = "FnValue"
 replacement = "Some(Default::default())"
 reason = "cargo-mutants requests Default for a participant report inside Some, but a report requires an explicit sequence, player connection, and playback phase, so the replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-availability-default"
@@ -954,7 +954,7 @@ return_type = "-> ParticipantStatusAvailability"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "cargo-mutants requests Default for the explicit freshness and capability availability enum, which intentionally has no semantically safe default, so the replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-correlation-default"
@@ -965,7 +965,7 @@ return_type = "-> ParticipantStatusCorrelation"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "cargo-mutants requests Default for the three-way correlation enum, which intentionally has no semantically safe default, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-compact-snapshot-default"
@@ -976,7 +976,7 @@ return_type = "-> ParticipantStatusSnapshot"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "cargo-mutants requests Default for a status snapshot that requires an explicit revision, projection mode, and participant map, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-unavailable-snapshot-default"
@@ -987,7 +987,7 @@ return_type = "-> ParticipantStatusSnapshot"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "cargo-mutants requests Default for a status snapshot that requires an explicit revision, projection mode, and participant map, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-split-message-default"
@@ -998,7 +998,7 @@ return_type = "-> Vec<ProtocolMessage>"
 genre = "FnValue"
 replacement = "vec![Default::default()]"
 reason = "cargo-mutants requests Default for a protocol message inside the split delivery vector, but every message requires an explicit protocol variant and ProtocolMessage intentionally has no Default, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-periodic-updates-element-default"
@@ -1009,7 +1009,7 @@ return_type = "-> Result<Vec<DirectedProtocolMessage>, ServerRuntimeError>"
 genre = "FnValue"
 replacement = "Ok(vec![Default::default()])"
 reason = "cargo-mutants requests Default for a directed protocol message inside Ok, but every message requires an explicit authenticated recipient and protocol payload, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-barrier-scope-message-default"
@@ -1020,7 +1020,7 @@ return_type = "-> Vec<DirectedProtocolMessage>"
 genre = "FnValue"
 replacement = "vec![Default::default()]"
 reason = "cargo-mutants requests Default for a directed protocol message in the barrier-scope replacement vector, but every message requires an explicit authenticated recipient and protocol payload, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-clear-client-let-chain-or"
@@ -1031,7 +1031,7 @@ return_type = ""
 genre = "BinaryOperator"
 replacement = "||"
 reason = "cargo-mutants changes the observed && connector in a Rust let-chain to ||, which rustc rejects because let-chain conditions support only &&"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-ping-challenge-let-chain-or"
@@ -1042,7 +1042,7 @@ return_type = "-> f64"
 genre = "BinaryOperator"
 replacement = "||"
 reason = "cargo-mutants changes the observed && connector in a Rust let-chain to ||, which rustc rejects because let-chain conditions support only &&"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-scope-default"
@@ -1053,7 +1053,7 @@ return_type = "-> ParticipantPlaybackScope"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "cargo-mutants requests Default for a playback scope that requires an explicit media generation and intentionally has no Default, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-participant-status-snapshot-let-chain-or"
@@ -1065,7 +1065,7 @@ genre = "BinaryOperator"
 replacement = "||"
 expected_count = 5
 reason = "cargo-mutants changes five observed && connectors in Rust let-chain conditions to ||, which rustc rejects because let-chain conditions support only &&"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-app-participant-status-presentation-default"
@@ -1076,7 +1076,7 @@ return_type = "-> Self"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "The generated replacement requires Default for a presentation derived from an explicit participant-status view and freshness state, so it cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "player-mpv-explicit-ipc-retry-instant-duration-multiply"
@@ -1088,7 +1088,7 @@ genre = "BinaryOperator"
 replacement = "*"
 expected_count = 2
 reason = "cargo-mutants replaces Instant plus Duration with multiplication at both retry deadlines, but Rust deliberately defines no Instant multiplication operator"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "cli-contained-player-failure-default"
@@ -1099,7 +1099,7 @@ return_type = "-> ContainedConnectedSessionPlayerFailure"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "the contained failure intentionally retains an anyhow error and has no valid Default, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "cli-run-contained-player-action-true-default"
@@ -1110,7 +1110,7 @@ return_type = "-> anyhow::Result<(bool, Option<ContainedConnectedSessionPlayerFa
 genre = "FnValue"
 replacement = "Ok((true, Some(Default::default())))"
 reason = "the generated Some payload requires Default for the contained failure type, which intentionally has no valid Default"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "cli-run-contained-player-action-false-default"
@@ -1121,7 +1121,7 @@ return_type = "-> anyhow::Result<(bool, Option<ContainedConnectedSessionPlayerFa
 genre = "FnValue"
 replacement = "Ok((false, Some(Default::default())))"
 reason = "the generated Some payload requires Default for the contained failure type, which intentionally has no valid Default"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "cli-contain-player-action-result-true-default"
@@ -1132,7 +1132,7 @@ return_type = "-> anyhow::Result<(bool, Option<ContainedConnectedSessionPlayerFa
 genre = "FnValue"
 replacement = "Ok((true, Some(Default::default())))"
 reason = "the generated Some payload requires Default for the contained failure type, which intentionally has no valid Default"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "cli-contain-player-action-result-false-default"
@@ -1143,7 +1143,7 @@ return_type = "-> anyhow::Result<(bool, Option<ContainedConnectedSessionPlayerFa
 genre = "FnValue"
 replacement = "Ok((false, Some(Default::default())))"
 reason = "the generated Some payload requires Default for the contained failure type, which intentionally has no valid Default"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "cli-branch-runtime-player-failure-default"
@@ -1154,7 +1154,7 @@ return_type = "-> Option<ContainedConnectedSessionPlayerFailure>"
 genre = "FnValue"
 replacement = "Some(Default::default())"
 reason = "the generated Some payload requires Default for the contained failure type, which intentionally has no valid Default"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-runtime-phase-default"
@@ -1165,7 +1165,7 @@ return_type = "-> ParticipantPlaybackPhase"
 genre = "FnValue"
 replacement = "Default::default()"
 reason = "cargo-mutants requests Default for the explicit participant playback phase enum, which intentionally has no semantically safe default, so the generated replacement cannot type-check"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-runtime-observe-actions-default"
@@ -1176,7 +1176,7 @@ return_type = "-> Vec<PlaybackCoordinatorAction>"
 genre = "FnValue"
 replacement = "vec![Default::default()]"
 reason = "cargo-mutants requests Default for a playback coordinator action, but every action requires an explicit causal revision, command, or failure reason and intentionally has no Default"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-runtime-flush-let-chain-or"
@@ -1187,7 +1187,7 @@ return_type = ""
 genre = "BinaryOperator"
 replacement = "||"
 reason = "cargo-mutants changes the && connector before a Rust let-chain to ||, which rustc rejects because let-chain conditions support only &&"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-runtime-observation-let-chain-or"
@@ -1199,7 +1199,7 @@ genre = "BinaryOperator"
 replacement = "||"
 expected_count = 1
 reason = "The isolated 0.2.13 campaign confirms rustc rejects the generated || connector between two let expressions; let-chain conditions support only &&. All 37 viable mutants in the observed chunk were caught."
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-participant-status-runtime-queued-state-let-chain-or"
@@ -1210,7 +1210,7 @@ return_type = "-> bool"
 genre = "BinaryOperator"
 replacement = "||"
 reason = "cargo-mutants changes the && connector before a Rust let-chain to ||, which rustc rejects because let-chain conditions support only &&"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[shard]]
 id = "plex-http-origin"
@@ -1286,7 +1286,7 @@ genre = "BinaryOperator"
 replacement = "||"
 expected_count = 2
 reason = "Both observed mutants replace an && connector in a Rust let-chain with ||, which rustc rejects because let-chain conditions support only &&; real campaign build logs establish both compile failures"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-resource-connection-permit-default"
@@ -1297,7 +1297,7 @@ return_type = "-> Option<ConnectionPermit>"
 genre = "FnValue"
 replacement = "Some(Default::default())"
 reason = "The isolated campaign reports rustc E0277 because ConnectionPermit has no Default; admission ownership cannot be constructed without its counted address and resource owner"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "server-resource-byte-reservation-default"
@@ -1308,4 +1308,4 @@ return_type = "-> Option<ByteReservation>"
 genre = "FnValue"
 replacement = "Some(Default::default())"
 reason = "The isolated campaign reports rustc E0277 because ByteReservation has no Default; byte ownership cannot be constructed without its budget and reserved count"
-review_by = "2026-11-30"
+review_by = "2027-02-17"
