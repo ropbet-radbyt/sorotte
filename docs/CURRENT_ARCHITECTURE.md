@@ -2,7 +2,7 @@
 
 Generated from [coverage/current-architecture.toml](../coverage/current-architecture.toml). Update that catalog, then run `python scripts/architecture_index.py --write`.
 
-Release 0.2.21; landed base `760f0b0dff974b0914c22abe96c4adc51c95790b`; fixing commit **pending**; hosted evidence **pending**. The v0.2.21 candidate upgrades Rust and its dependencies and requires mpv 0.42.0 or newer.
+Release 0.2.22; landed base `8a6eb01610306df52c3455e6dc47bdb0aca7139e`; fixing commit **pending**; hosted evidence **pending**. The v0.2.22 candidate adds Plex watch sync for renamed local files, including Shoko Relay virtual libraries.
 
 ## Authority flow
 

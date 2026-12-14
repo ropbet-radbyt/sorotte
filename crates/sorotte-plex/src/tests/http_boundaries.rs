@@ -412,3 +412,145 @@ fn pin_auth_redirect_policy_is_explicit_and_sends_no_token_header() {
     assert!(client.poll_auth(42).is_err());
     assert_eq!(server.requests().len(), 4);
 }
+
+fn renamed_episode(key: &str, duration: u64) -> Value {
+    serde_json::json!({
+        "ratingKey": key, "type": "episode", "title": "Episode 10", "duration": 1440000,
+        "Media": [{"Part": [{
+            "key": "/library/parts/47/file.mkv", "size": 5_123_456_789_u64,
+            "file": "/Seasonal/!ShokoRelayVFS/904/Season 1/S01E10 [17251].mkv",
+            "duration": duration
+        }]}]
+    })
+}
+
+fn watch_renamed_file(file: LocalFileUpdate, pages: Vec<Value>) -> (PlexSyncStatus, Vec<String>) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    let server = Server::new(move |path| {
+        recorded.lock().unwrap().push(path.to_owned());
+        let container = if path == "/library/sections" {
+            let sections = (0..pages.len())
+                .map(|key| serde_json::json!({"key": key.to_string(), "type": "show"}))
+                .collect::<Vec<_>>();
+            serde_json::json!({"Directory": sections})
+        } else if path.contains("mediaSize=") {
+            let index = path.split('/').nth(3).unwrap().parse::<usize>().unwrap();
+            pages[index].clone()
+        } else if path.starts_with("/search?") {
+            // A tempting title match must never override ambiguous part data.
+            serde_json::json!({"Metadata": [{"ratingKey":"99","type":"episode","title":"Seitokai 10","duration":1440000}]})
+        } else {
+            serde_json::json!({"size":0})
+        };
+        json_response(&serde_json::json!({"MediaContainer":container}).to_string())
+    });
+    let mut engine = PlexSyncEngine::new(
+        PlexClientConfig {
+            enabled: true,
+            selected_server_id: Some("fixture".into()),
+            selected_server_url: Some(server.url.clone()),
+            selected_server_token: Some(TOKEN.into()),
+            ..Default::default()
+        },
+        PlexHttpClient::new("watch-size").unwrap(),
+        PlexMatchCache::default(),
+    );
+    let event = PlexWatchEvent::new(file).with_position_seconds(42.0);
+    let now = SystemTime::UNIX_EPOCH;
+    let status = engine.tick(Some(event.clone()), now);
+    engine.tick(Some(event), now + Duration::from_secs(1));
+    let paths = requests.lock().unwrap().clone();
+    (status, paths)
+}
+
+fn original_episode() -> LocalFileUpdate {
+    LocalFileUpdate::new("[Group] Seitokai - 10 [1080p].mkv")
+        .with_path("D:/Anime/[Group] Seitokai - 10 [1080p].mkv")
+        .with_size_bytes(5_123_456_789)
+        .with_duration_seconds(1440.0)
+}
+
+#[test]
+fn shoko_relay_virtual_filename_syncs_the_unique_part_and_caches_it() {
+    let page = serde_json::json!({"totalSize":1,"Metadata":[renamed_episode("73",1441000)]});
+    let (status, requests) = watch_renamed_file(
+        original_episode(),
+        vec![serde_json::json!({"size":0}), page],
+    );
+    assert_eq!(status.state, PlexSyncState::Syncing);
+    assert_eq!(status.current_item.unwrap().rating_key, "73");
+    let sizes = requests
+        .iter()
+        .filter(|p| p.contains("mediaSize="))
+        .collect::<Vec<_>>();
+    assert_eq!(sizes.len(), 2);
+    assert!(sizes.iter().all(
+        |p| p.contains("type=4&mediaSize=5123456789") && p.contains("X-Plex-Container-Size=16")
+    ));
+    assert!(requests[1].contains("file="));
+    assert!(!requests.iter().any(|p| p.starts_with("/search?")));
+    assert!(
+        requests
+            .iter()
+            .any(|p| p.starts_with("/:/timeline?ratingKey=73&") && p.contains("time=42000"))
+    );
+}
+
+#[test]
+fn renamed_file_never_guesses_after_ambiguous_incomplete_or_conflicting_evidence() {
+    let episode = renamed_episode("73", 1440000);
+    let page = |item: Value| serde_json::json!({"size":1,"Metadata":[item]});
+    let mut mixed = episode.clone();
+    mixed["Media"][0]["Part"][0]["duration"] = Value::Null;
+    mixed["Media"]
+        .as_array_mut()
+        .unwrap()
+        .push(renamed_episode("73", 1440000)["Media"][0].clone());
+    mixed["Media"][1]["Part"][0]["size"] = 777.into();
+    mixed["Media"][1]["Part"][0]["key"] = "/library/parts/99/other.mkv".into();
+    for pages in [
+        vec![page(episode.clone()), page(renamed_episode("74", 1440000))],
+        vec![page(renamed_episode("73", 1438999))],
+        vec![page(renamed_episode("73", 0))],
+        vec![page(mixed)],
+        vec![serde_json::json!({"totalSize":2,"size":1,"Metadata":[episode]})],
+    ] {
+        let (status, requests) = watch_renamed_file(original_episode(), pages);
+        assert!(status.current_item.is_none());
+        assert!(requests.iter().any(|p| p.contains("mediaSize=")));
+        assert!(
+            !requests
+                .iter()
+                .any(|p| p.starts_with("/search?") || p.starts_with("/:/timeline"))
+        );
+    }
+}
+
+#[test]
+fn title_fallback_survives_missing_local_measurements_and_empty_size_results() {
+    let mut wrong = renamed_episode("73", 1440000);
+    wrong["Media"][0]["Part"][0]["size"] = 777.into();
+    let mut other = renamed_episode("74", 1440000);
+    other["type"] = "track".into();
+    let page = serde_json::json!({"size":2,"Metadata":[wrong,other]});
+    for (file, queried) in [
+        (original_episode(), true),
+        (original_episode().with_size_bytes(0), false),
+        (original_episode().with_duration_seconds(0.0), false),
+        (LocalFileUpdate::new("Seitokai 10.mkv"), false),
+    ] {
+        let (status, requests) = watch_renamed_file(file, vec![page.clone()]);
+        assert_eq!(status.current_item.unwrap().rating_key, "99");
+        assert_eq!(requests.iter().any(|p| p.contains("mediaSize=")), queried);
+    }
+}
+
+#[test]
+fn size_search_requires_a_server_token() {
+    let client = PlexHttpClient::new("watch-size").unwrap();
+    assert!(matches!(
+        client.search_media_by_file_size("http://localhost", " ", 42),
+        Err(PlexError::MissingToken)
+    ));
+}
