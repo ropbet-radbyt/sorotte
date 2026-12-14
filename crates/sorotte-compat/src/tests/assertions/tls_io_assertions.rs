@@ -111,9 +111,12 @@ pub(in crate::tests) fn open_legacy_tls_client_stream(
         })?;
     }
 
-    let config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config =
+        ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("AWS-LC supports the default TLS protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     let server_name = ServerName::try_from("localhost").map_err(|error| {
         InteropError::InvalidPythonBatchResponse(format!("invalid legacy TLS server name: {error}"))
     })?;

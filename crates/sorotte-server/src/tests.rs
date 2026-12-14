@@ -612,9 +612,12 @@ fn tls_client_connector_for_test_fixture() -> TlsConnector {
             .add(cert)
             .expect("test certificate should be addable to root store");
     }
-    let client_config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let client_config =
+        ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("AWS-LC supports the default TLS protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     TlsConnector::from(Arc::new(client_config))
 }
 

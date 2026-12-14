@@ -181,6 +181,12 @@ Useful options:
 
 Explicit-IPC mode applies a practical subset of startup player options directly to the attached `mpv` instance, including pause, start position, speed, volume, mute, subtitle visibility, fullscreen/window flags, and generic `--name=value` / `--profile` attach commands.
 
+## Plex watch history for renamed files
+
+When you play a local file with Plex watch sync enabled, Sorotte tries the path and filename first. If those fail, it asks your selected Plex server for files with the same byte count. This works with Shoko Relay virtual libraries even when Plex sees a name like `S01E10 [17251].mkv`. You do not need a Shoko account or a separate connection to Shoko.
+
+For this match, exactly one Plex file must have that size and its duration must be within one second of the local file. If matches conflict or the lookup is incomplete, Sorotte skips the watch update. You can choose the episode directly in the Plex picker to identify it by its Plex item ID. If no file has that size or local measurements are unavailable, the existing title search still applies.
+
 ## Streaming, Buffering, and Recovery
 
 Stream Support checks yt-dlp and Deno in the background before opening an extractor page URL. The GUI remains usable while helpers are checked, imported, or downloaded. Disabling the corresponding plugin cancels its pending helper work. Imports must identify themselves as the selected tool; a failed import or installation keeps the previous binaries and metadata. Successful remediation retries the selected playlist entry without adding it again.

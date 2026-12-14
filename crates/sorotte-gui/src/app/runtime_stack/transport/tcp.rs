@@ -258,24 +258,20 @@ impl GuiTcpSessionTransportDriver {
             .unwrap_or(host)
     }
 
-    pub(in crate::app::runtime_stack::transport) fn ensure_rustls_crypto_provider() {
-        static RUSTLS_PROVIDER_INIT: OnceLock<()> = OnceLock::new();
-        RUSTLS_PROVIDER_INIT.get_or_init(|| {
-            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        });
-    }
-
     fn default_tls_client_config() -> Arc<ClientConfig> {
         static TLS_CLIENT_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
         TLS_CLIENT_CONFIG
             .get_or_init(|| {
-                Self::ensure_rustls_crypto_provider();
                 let mut roots = RootCertStore::empty();
                 roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
                 Arc::new(
-                    ClientConfig::builder()
-                        .with_root_certificates(roots)
-                        .with_no_client_auth(),
+                    ClientConfig::builder_with_provider(
+                        rustls::crypto::aws_lc_rs::default_provider().into(),
+                    )
+                    .with_safe_default_protocol_versions()
+                    .expect("AWS-LC supports the default TLS protocol versions")
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
                 )
             })
             .clone()

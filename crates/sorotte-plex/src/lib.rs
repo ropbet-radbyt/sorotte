@@ -1442,6 +1442,15 @@ impl PlexSyncTransport for PlexHttpClient {
         PlexHttpClient::search_media_by_file_name(self, server_url, token, file_name)
     }
 
+    fn search_media_by_file_size(
+        &self,
+        server_url: &str,
+        token: &str,
+        size_bytes: u64,
+    ) -> PlexResult<Vec<PlexMatchedItem>> {
+        self.find_parts_by_size(server_url, token, size_bytes)
+    }
+
     fn report_timeline(
         &self,
         server_url: &str,
@@ -1547,6 +1556,17 @@ pub trait PlexSyncTransport {
         token: &str,
         file_name: &str,
     ) -> PlexResult<Vec<PlexMediaSearchResult>>;
+
+    /// Return one entry per exact-size part, with the duration of that part.
+    /// Transports without a size index retain filename and title matching.
+    fn search_media_by_file_size(
+        &self,
+        _server_url: &str,
+        _token: &str,
+        _size_bytes: u64,
+    ) -> PlexResult<Vec<PlexMatchedItem>> {
+        Ok(Vec::new())
+    }
 
     fn report_timeline(
         &self,
@@ -2349,6 +2369,33 @@ where
     {
         unmatched_keys.remove(file_key);
         return Ok(Some(item));
+    }
+    // A virtual library can rename the same bytes. Never break an exact-size
+    // tie or override conflicting part evidence with a fuzzy title search.
+    if let Some(size) = file.size_bytes.filter(|size| *size > 0)
+        && let Some(duration) = file
+            .duration_seconds
+            .and_then(seconds_to_millis)
+            .filter(|ms| *ms > 0)
+    {
+        match transport
+            .search_media_by_file_size(server.url, server.token, size)
+            .as_deref()
+        {
+            Ok([]) => {}
+            Ok([item])
+                if item
+                    .duration_millis
+                    .is_some_and(|ms| ms > 0 && ms.abs_diff(duration) <= 1_000) =>
+            {
+                unmatched_keys.remove(file_key);
+                return Ok(Some(item.clone()));
+            }
+            _ => {
+                unmatched_keys.insert(file_key.to_owned(), now);
+                return Ok(None);
+            }
+        }
     }
     let query = media_search_query_for_file(file);
     if query.is_empty() {
@@ -6036,6 +6083,24 @@ mod tests {
         assert_eq!(report.state, PlexTimelineState::Paused);
         assert_eq!(report.time_millis, 12_345);
         assert_eq!(report.duration_millis, Some(7_200_000));
+    }
+
+    #[test]
+    fn transport_without_size_search_still_reports_a_unique_title_match() {
+        let transport = FakeTransport::default();
+        let mut result = search_result_for_file("93", "renamed.mkv");
+        result.title = "Example Movie 2024".to_owned();
+        result.duration_millis = Some(7_200_000);
+        transport.search_results.borrow_mut().push(result);
+        let mut engine = configured_engine(transport.clone());
+        let event = PlexWatchEvent::new(movie_file().with_size_bytes(1_234_567));
+        let status = engine.tick(Some(event), SystemTime::UNIX_EPOCH);
+        assert_eq!(status.state, PlexSyncState::Syncing);
+        assert_eq!(
+            transport.searches.borrow().as_slice(),
+            &["example movie 2024"]
+        );
+        assert_eq!(transport.reports.borrow()[0].rating_key, "93");
     }
 
     #[test]

@@ -1,11 +1,11 @@
 schema_version = 1
 
 [release]
-version = "0.2.21"
-base_sha = "760f0b0dff974b0914c22abe96c4adc51c95790b"
+version = "0.2.22"
+base_sha = "8a6eb01610306df52c3455e6dc47bdb0aca7139e"
 fixing_sha = "pending"
 hosted = "pending"
-note = "The v0.2.21 candidate upgrades Rust and its dependencies and requires mpv 0.42.0 or newer."
+note = "The v0.2.22 candidate adds Plex watch sync for renamed local files, including Shoko Relay virtual libraries."
 
 [[crate]]
 name = "sorotte-secret"

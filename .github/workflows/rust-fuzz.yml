@@ -14,6 +14,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
 
 env:
+  # Keep unqualified cargo-fuzz probes on the same nightly as the build.
+  # Otherwise rustup tries to install the workspace toolchain mid-job.
+  RUSTUP_TOOLCHAIN: nightly-2026-11-17
   VERIFICATION_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:

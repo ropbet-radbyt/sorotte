@@ -506,15 +506,18 @@ pub(crate) fn load_tls_server_config_from_snapshot(
         &snapshot.private_key_pem,
         &snapshot.member_root.join("privkey.pem"),
     )?;
-    let server_config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certificate_chain, private_key)
-        .map_err(|source| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("tls certificate bundle is invalid: {source}"),
-            )
-        })?;
+    let server_config =
+        ServerConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("AWS-LC supports the default TLS protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(certificate_chain, private_key)
+            .map_err(|source| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("tls certificate bundle is invalid: {source}"),
+                )
+            })?;
     Ok(Arc::new(server_config))
 }
 
@@ -528,6 +531,28 @@ mod tests {
             ("cert.pem", members[1]),
             ("chain.pem", members[2]),
         ])
+    }
+
+    #[test]
+    fn tls_rejects_valid_pem_with_invalid_private_key_data() {
+        let key = b"-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n";
+        let cert = include_bytes!("../../../fixtures/tls/test_cert.pem");
+        let chain = include_bytes!("../../../fixtures/tls/test_chain.pem");
+        let snapshot = TlsCertificateBundleSnapshot {
+            member_root: PathBuf::from("fixture"),
+            private_key_pem: key.to_vec(),
+            certificate_pem: cert.to_vec(),
+            chain_pem: chain.to_vec(),
+            fingerprint: bundle_fingerprint_for_members([key, cert, chain]),
+        };
+        let error =
+            load_tls_server_config_from_snapshot(&snapshot.member_root, &snapshot).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .starts_with("tls certificate bundle is invalid:")
+        );
     }
 
     #[test]
