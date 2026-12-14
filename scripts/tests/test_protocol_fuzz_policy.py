@@ -176,6 +176,8 @@ def assert_workflow_contract(text: str) -> None:
         "pull_request": "", "workflow_dispatch": "",
         "schedule": [{"cron": "45 3 * * 3"}],
     }, "always-present PR/main gate and weekly/manual qualification are required")
+    require(workflow.get("env", {}).get("RUSTUP_TOOLCHAIN") == FUZZ_TOOLCHAIN,
+            "cargo-fuzz probes must use the pinned nightly")
     require(workflow.get("env", {}).get("VERIFICATION_SHA") ==
             "${{ github.event.pull_request.head.sha || github.sha }}", "exact candidate SHA required")
     jobs = workflow["jobs"]
@@ -370,11 +372,11 @@ class ProtocolFuzzPolicyTests(unittest.TestCase):
         self.assertEqual(
             manifest["dependencies"],
             {
-                "anyhow": "=1.0.104",
+                "anyhow": "=1.0.105",
                 "libfuzzer-sys": "=0.4.13",
-                "serde": "=1.0.229",
+                "serde": "=1.0.230",
                 "serde_json": {
-                    "version": "=1.0.154",
+                    "version": "=1.0.157",
                     "features": ["float_roundtrip"],
                 },
                 "sorotte-cli": {
@@ -393,7 +395,7 @@ class ProtocolFuzzPolicyTests(unittest.TestCase):
                 },
                 "sorotte-protocol": {"path": "../crates/sorotte-protocol"},
                 "tokio": {
-                    "version": "=1.54.1",
+                    "version": "=1.54.2",
                     "features": ["io-util", "rt", "sync"],
                 },
             },
@@ -429,11 +431,11 @@ class ProtocolFuzzPolicyTests(unittest.TestCase):
         locked_versions = {
             (package["name"], package["version"]) for package in lock["package"]
         }
-        self.assertIn(("anyhow", "1.0.104"), locked_versions)
+        self.assertIn(("anyhow", "1.0.105"), locked_versions)
         self.assertIn(("libfuzzer-sys", "0.4.13"), locked_versions)
-        self.assertIn(("serde", "1.0.229"), locked_versions)
-        self.assertIn(("serde_json", "1.0.154"), locked_versions)
-        self.assertIn(("tokio", "1.54.1"), locked_versions)
+        self.assertIn(("serde", "1.0.230"), locked_versions)
+        self.assertIn(("serde_json", "1.0.157"), locked_versions)
+        self.assertIn(("tokio", "1.54.2"), locked_versions)
 
     def test_target_exercises_every_public_decode_boundary_and_oracle(self) -> None:
         target = FUZZ_TARGET_PATH.read_text(encoding="utf-8")

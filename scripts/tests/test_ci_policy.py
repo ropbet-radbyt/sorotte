@@ -2300,7 +2300,7 @@ class CiPolicyTests(unittest.TestCase):
         )
         self.assertEqual(
             requirement_lines(CI_REQUIREMENTS),
-            ["-c verification-constraints.txt", "PyYAML==6.0.3", "cryptography==50.0.2"],
+            ["-c verification-constraints.txt", "PyYAML==6.0.4", "cryptography==50.0.2"],
         )
         self.assertEqual(
             requirement_lines(LEGACY_REQUIREMENTS),

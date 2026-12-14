@@ -90,7 +90,6 @@ fn loopback_delivers_reliable_chat_and_coalesced_liveness_independently() {
 }
 
 fn test_tls_client_config() -> Arc<ClientConfig> {
-    GuiTcpSessionTransportDriver::ensure_rustls_crypto_provider();
     let mut cert_reader = io::BufReader::new(TEST_TLS_CERT_PEM.as_bytes());
     let certs = rustls_pki_types::CertificateDer::pem_reader_iter(&mut cert_reader)
         .collect::<Result<Vec<_>, _>>()
@@ -102,14 +101,15 @@ fn test_tls_client_config() -> Arc<ClientConfig> {
             .expect("test TLS certificate should be trusted by the client");
     }
     Arc::new(
-        ClientConfig::builder()
+        ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("AWS-LC supports the default TLS protocol versions")
             .with_root_certificates(roots)
             .with_no_client_auth(),
     )
 }
 
 fn test_tls_server_config() -> Arc<ServerConfig> {
-    GuiTcpSessionTransportDriver::ensure_rustls_crypto_provider();
     let mut cert_reader = io::BufReader::new(TEST_TLS_CERT_PEM.as_bytes());
     let mut certificate_chain = rustls_pki_types::CertificateDer::pem_reader_iter(&mut cert_reader)
         .collect::<Result<Vec<CertificateDer<'static>>, _>>()
@@ -127,7 +127,9 @@ fn test_tls_server_config() -> Arc<ServerConfig> {
         .expect("test TLS private key fixture should parse")
         .expect("test TLS private key fixture should contain a key");
     Arc::new(
-        ServerConfig::builder()
+        ServerConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("AWS-LC supports the default TLS protocol versions")
             .with_no_client_auth()
             .with_single_cert(certificate_chain, private_key)
             .expect("test TLS server config should build"),

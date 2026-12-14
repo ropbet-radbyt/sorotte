@@ -506,15 +506,18 @@ pub(crate) fn load_tls_server_config_from_snapshot(
         &snapshot.private_key_pem,
         &snapshot.member_root.join("privkey.pem"),
     )?;
-    let server_config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certificate_chain, private_key)
-        .map_err(|source| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("tls certificate bundle is invalid: {source}"),
-            )
-        })?;
+    let server_config =
+        ServerConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("AWS-LC supports the default TLS protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(certificate_chain, private_key)
+            .map_err(|source| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("tls certificate bundle is invalid: {source}"),
+                )
+            })?;
     Ok(Arc::new(server_config))
 }
 

@@ -53,7 +53,7 @@ jobs:
         run: python scripts/merge_gate.py wait-checks --candidate-sha "${{ github.sha }}" --wait-seconds 7200 --poll-seconds 30
       - name: Mint repository-scoped protection reader
         id: protection-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.SOROTTE_PROTECTION_APP_ID }}
           private-key: ${{ secrets.SOROTTE_PROTECTION_APP_PRIVATE_KEY }}
@@ -216,7 +216,7 @@ jobs:
 
       - name: Mint repository-scoped protection reader
         id: protection-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.SOROTTE_PROTECTION_APP_ID }}
           private-key: ${{ secrets.SOROTTE_PROTECTION_APP_PRIVATE_KEY }}

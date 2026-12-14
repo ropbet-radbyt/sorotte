@@ -257,10 +257,14 @@ fn https_redirect_cannot_downgrade_a_credentialed_request() {
     let key =
         PrivateKeyDer::from_pem_slice(include_bytes!("../../../../fixtures/tls/test_privkey.pem"))
             .unwrap();
-    let server_config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate], key)
-        .unwrap();
+    let server_config = rustls::ServerConfig::builder_with_provider(
+        rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .expect("AWS-LC supports the default TLS protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![certificate], key)
+    .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let target = Server::new(|_| json_response(IDENTITY));
