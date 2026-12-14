@@ -534,6 +534,28 @@ mod tests {
     }
 
     #[test]
+    fn tls_rejects_valid_pem_with_invalid_private_key_data() {
+        let key = b"-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n";
+        let cert = include_bytes!("../../../fixtures/tls/test_cert.pem");
+        let chain = include_bytes!("../../../fixtures/tls/test_chain.pem");
+        let snapshot = TlsCertificateBundleSnapshot {
+            member_root: PathBuf::from("fixture"),
+            private_key_pem: key.to_vec(),
+            certificate_pem: cert.to_vec(),
+            chain_pem: chain.to_vec(),
+            fingerprint: bundle_fingerprint_for_members([key, cert, chain]),
+        };
+        let error =
+            load_tls_server_config_from_snapshot(&snapshot.member_root, &snapshot).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .starts_with("tls certificate bundle is invalid:")
+        );
+    }
+
+    #[test]
     fn bundle_fingerprint_changes_for_every_required_member_and_equal_length_replacement() {
         let before = bundle_fingerprint_for_members([b"key-1", b"cert-1", b"chain-1"]);
         for after in [

@@ -6086,6 +6086,24 @@ mod tests {
     }
 
     #[test]
+    fn transport_without_size_search_still_reports_a_unique_title_match() {
+        let transport = FakeTransport::default();
+        let mut result = search_result_for_file("93", "renamed.mkv");
+        result.title = "Example Movie 2024".to_owned();
+        result.duration_millis = Some(7_200_000);
+        transport.search_results.borrow_mut().push(result);
+        let mut engine = configured_engine(transport.clone());
+        let event = PlexWatchEvent::new(movie_file().with_size_bytes(1_234_567));
+        let status = engine.tick(Some(event), SystemTime::UNIX_EPOCH);
+        assert_eq!(status.state, PlexSyncState::Syncing);
+        assert_eq!(
+            transport.searches.borrow().as_slice(),
+            &["example movie 2024"]
+        );
+        assert_eq!(transport.reports.borrow()[0].rating_key, "93");
+    }
+
+    #[test]
     fn sync_engine_searches_once_caches_and_throttles_reports() {
         let transport = FakeTransport::default();
         transport
