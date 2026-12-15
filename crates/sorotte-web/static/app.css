@@ -6,6 +6,7 @@ header,main{width:min(1440px,92%);margin:auto}
 header,.brand,#roomBar,.actions,.heading,.section-title,#chat,li{display:flex;align-items:center;gap:12px}
 header,.heading{justify-content:space-between}
 header{height:84px}
+#manageSources{margin-left:auto}
 .brand{font-size:24px;font-weight:650;letter-spacing:-1px}
 .brand svg{width:34px;fill:#6489e6}
 .brand path+path{fill:var(--mint);opacity:.85}
@@ -94,6 +95,12 @@ dialog{width:min(510px,94%);padding:24px;color:var(--light)}
 dialog::backdrop{background:#03060bbd}
 dialog .heading{margin-top:0}
 dialog .actions{margin-top:16px}
+#sources h3{font-size:15px;margin:24px 0 4px}
+#folders li{padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+#folders div{flex:1;min-width:110px;overflow-wrap:anywhere}
+#folders small{display:block}
+#folders button{padding:6px 10px}
+#folderInfo:not(:empty){margin-top:12px}
 #query{flex:1}
 #plexStatus{overflow-wrap:anywhere}
 #results{margin-top:10px}
@@ -106,6 +113,8 @@ aside{height:480px}
 header{height:68px}
 }
 @media(max-width:640px){
+header:has(#roomBar:not([hidden])){height:auto;flex-wrap:wrap;padding:12px 0}
+#roomBar{width:100%;justify-content:space-between}
 :root{font-size:14px}
 .brand{font-size:20px;gap:6px}
 .brand svg{width:28px}

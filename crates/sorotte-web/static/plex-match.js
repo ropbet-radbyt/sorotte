@@ -5,18 +5,24 @@ const positive = value => Number.isSafeInteger(Number(value)) && Number(value) >
 const basename = path => String(path || "").split(/[\\/]/).pop().split("?")[0];
 
 export function roomVideo(item, peers) {
-    if (item?.plex) return item;
+    const ref = /^plex:\/\/([a-zA-Z0-9_-]+)\/metadata\/(\d{1,20})(?:\?(.*))?$/i.exec(item?.plex || "");
+    const hints = new URLSearchParams(ref?.[3]);
     const files = peers.filter(f => typeof f?.name === "string" && !f.name.includes("://"));
     // Older clients only announce Set.file. Without a playlist there must
     // be one unambiguous peer filename before we can offer to match it.
     const names = new Set(files.map(f => basename(f.name)).filter(Boolean));
-    const name = item?.name || (names.size === 1 && [...names][0]);
-    if (!name || item?.file?.includes("://")) return null;
+    const filename = basename(hints.get("file"));
+    const name = filename || item?.name || (names.size === 1 && [...names][0]);
+    if (!name || (!ref && item?.file?.includes("://"))) return null;
     const same = files.filter(f => fold(basename(f.name)) === fold(name));
     const sizes = new Set(same.map(f => positive(f.size)).filter(Boolean));
     const durations = same.map(f => positive(Math.round(Number(f.duration) * 1000))).filter(Boolean);
+    const size = positive(hints.get("size")), duration = positive(hints.get("duration"));
+    if (size) sizes.add(size);
+    if (duration) durations.unshift(duration);
     return {
         name, key: item?.key ?? name, legacy: !item,
+        plex: item?.plex, reference: ref && { machine: ref[1], key: ref[2], filename },
         size: sizes.size === 1 ? [...sizes][0] : 0, duration: durations[0] || 0,
         conflict: sizes.size > 1 || durations.some(ms => Math.abs(ms - durations[0]) > 1000),
     };
@@ -37,7 +43,23 @@ export function playableParts(item) {
     return parts;
 }
 
-export async function findCopy(target, get) {
+function compatible(target, part) {
+    return (!target.size || !part.size || target.size === part.size) &&
+        (!target.duration || !part.duration || Math.abs(target.duration - part.duration) <= 1000);
+}
+
+export async function findCopy(target, get, machine) {
+    // A rating key is only meaningful on the server that issued it. Even
+    // there a single movie can have several different files.
+    if (target.reference && target.reference.machine === machine) {
+        const { key, filename } = target.reference;
+        const data = await get("/library/metadata/" + key);
+        const candidates = playableParts(data.Metadata?.[0]).map(part => ({ ...part, key }));
+        const versions = candidates.filter(part => compatible(target, part) &&
+            (!filename || fold(part.name) === fold(filename)));
+        if (versions.length === 1 && !target.conflict) return { match: versions[0] };
+        return { candidates, complete: true };
+    }
     const sections = (await get("/library/sections")).Directory || [];
     const filters = [];
     for (const section of sections) {
@@ -82,11 +104,9 @@ export async function findCopy(target, get) {
         if (!canUseSize || error.name === "AbortError") throw error;
         named = { candidates: [], complete: false };
     }
-    const compatible = named.candidates.filter(part =>
-        (!target.size || !part.size || target.size === part.size) &&
-        (!target.duration || !part.duration || Math.abs(target.duration - part.duration) <= 1000));
-    if (named.complete && compatible.length === 1 && !target.conflict) return { match: compatible[0] };
-    if (!compatible.length && canUseSize) {
+    const versions = named.candidates.filter(part => compatible(target, part));
+    if (named.complete && versions.length === 1 && !target.conflict) return { match: versions[0] };
+    if (!versions.length && canUseSize) {
         const sized = await lookup("mediaSize", target.size);
         const [part] = sized.candidates;
         if (sized.complete && sized.candidates.length === 1 && part.duration &&

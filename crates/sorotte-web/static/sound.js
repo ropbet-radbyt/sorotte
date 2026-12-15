@@ -131,7 +131,9 @@ export function createSound(report) {
         open(current, copy) {
             video = current;
             levels();
-            if (!/\.mkv$/i.test(copy.name) || (native(current, "ec-3") && native(current, "ac-3"))) return;
+            const mkv = /\.mkv$/i;
+            if (!mkv.test(copy.name) && !(copy.plex && mkv.test(new URL(copy.url).pathname))) return;
+            if (native(current, "ec-3") && native(current, "ac-3")) return;
             prepare(current, copy).catch(() => failed(current));
         },
         close, stop, sync,

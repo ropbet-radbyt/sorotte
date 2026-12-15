@@ -1,6 +1,7 @@
 import { createPlayer, formatTime } from "./player.js";
 import { createLibrary } from "./plex.js";
 import { roomVideo } from "./plex-match.js";
+import { createFolders } from "./folders.js";
 
 const el = id => document.getElementById(id);
 const note = text => { el("notice").textContent = text; };
@@ -17,10 +18,13 @@ let playlistEpoch = null;
 // only a reference. Never use a URL sent by another viewer as a video source.
 const copies = new Map();
 let reconnects = 0;
-const library = createLibrary(media => useCopies([media]), () => {
+let lookup, haveRoster = false;
+const library = createLibrary(sourcesChanged, () => {
     for (const [key, copy] of copies) if (copy.plex) copies.delete(key);
     if (player.selection?.plex) retireMedia("Disconnected from Plex.");
+    sourcesChanged();
 });
+const folders = createFolders(sourcesChanged);
 
 function send(message) {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
@@ -56,12 +60,14 @@ function shareMedia() {
 }
 
 function openMedia(media) {
+    if (!media.automatic) cancelLookup();
     note("");
     dragging = false;
     el("empty").hidden = true;
     el("transport").hidden = false;
     el("sourceBar").hidden = false;
     el("title").textContent = media.name;
+    el("usingSource").textContent = media.plex ? "Plex" : media.folder ? "Local · " + media.folder : "Local file";
     el("status").textContent = "Opening video…";
     if (player.media && connected()) send({ Set: { file: {} } });
     player.open(media);
@@ -136,6 +142,7 @@ function mediaEvents() {
                 message = "Plex found the video, but this browser could not play the original file. Check server access or try a compatible version.";
             }
             clearMedia(message);
+            if (media.folder && library.server) resolveCurrent(true);
         },
         warn: note, toggle,
     };
@@ -162,7 +169,10 @@ function roster() {
             textNode("small", member.isReady ? "Ready" : "Not ready", member.isReady ? "yes" : ""));
         el("people").append(row);
     }
-    if (!player.selection) describeSelection();
+    if (!player.selection) {
+        describeSelection();
+        resolveCurrent();
+    }
     setControls();
 }
 
@@ -250,14 +260,21 @@ function selectItem(index) {
 
 function followSelection() {
     const item = playlist[selected];
-    if (!item || item.key === player.selection?.roomKey) return;
+    if (!item) {
+        cancelLookup();
+        return;
+    }
+    if (item.key === player.selection?.roomKey) return;
     // The previous clock's revision cannot authorize a seek on the new row.
     // Even the very first selection can follow a state for the empty room.
     if (player.selection || copies.has(item.key)) player.suspend();
     if (player.selection) retireMedia("");
     const copy = copies.get(item.key);
     if (copy) loadCopy(item, copy);
-    else note("");
+    else {
+        note("");
+        resolveCurrent();
+    }
 }
 
 function roomTarget() {
@@ -265,6 +282,66 @@ function roomTarget() {
     if (!item && playlist.length) return null;
     const peers = [...members].filter(([name]) => name !== identity?.name).map(([, peer]) => peer.file);
     return roomVideo(item, peers);
+}
+
+function cancelLookup() {
+    lookup?.controller.abort();
+    lookup = null;
+}
+
+function sourcesChanged() {
+    el("serverInfo").textContent = library.server ? "Connected to " + library.server + " for this tab." :
+        library.connected ? "Choose a server to enable matching." :
+            "When connected, the selected server receives the room filename and, if needed, its size.";
+    el("configurePlex").textContent = library.connected ? "Manage Plex" : "Connect Plex";
+    cancelLookup();
+    resolveCurrent();
+}
+
+function resolveCurrent(skipLocal = false) {
+    if (!connected() || player.selection || !haveRoster) return;
+    const video = roomTarget();
+    if (!video || folders.busy) {
+        cancelLookup();
+        if (video) el("sourceHint").textContent = "Scanning your media folders…";
+        return;
+    }
+    // Roster refreshes can supply the byte count after the playlist snapshot.
+    // Re-evaluate new evidence, but never restart a lookup for identical data.
+    const signature = JSON.stringify([video.key, video.legacy, video.name, video.size, video.duration, video.conflict]);
+    if (!skipLocal && lookup?.signature === signature) {
+        el("sourceHint").textContent = lookup.hint;
+        return;
+    }
+    cancelLookup();
+    const request = lookup = { signature, controller: new AbortController() };
+    const hint = text => { el("sourceHint").textContent = request.hint = text; };
+    const current = () => lookup === request && connected() && !player.selection;
+    async function match() {
+        hint("Checking your media folders…");
+        let outcome = skipLocal ? {} : await folders.match(video);
+        if (!current()) return;
+        if (!outcome.copy && library.server) {
+            hint("Looking on " + library.server + "…");
+            outcome = await library.find(video, request.controller.signal);
+            if (!current()) return;
+        }
+        if (outcome.copy) {
+            library.present(video, outcome);
+            // Attach to this row and keep the latest room clock. Resolving a
+            // copy must never submit a playlist or transport command.
+            loadCopy(video, { ...outcome.copy, automatic: true });
+            return;
+        }
+        const message = outcome.message || (outcome.ambiguous ? "Several local files match. Choose a copy." :
+            folders.needsAccess ? "Allow folder access in Media sources to check for your copy." :
+                "No local match. Add a folder or connect Plex in Media sources, or open a copy.");
+        hint(message);
+        if (library.server) library.present(video, { ...outcome, message });
+    }
+    match().catch(() => {
+        if (current()) hint("Couldn’t check your media. Check Media sources or open a copy.");
+    });
 }
 
 function openPlex() {
@@ -281,7 +358,7 @@ function openPlex() {
         // viewer without creating a new room entry or changing the host's clock.
         if (item?.legacy) loadCopy(item, media);
         else useCopies([media]);
-    }, roomTarget);
+    });
 }
 
 function describeSelection() {
@@ -378,6 +455,7 @@ function handle(message) {
         identity = { name: hello.username, room: hello.room.name };
         features = hello.features || {};
         joined = true;
+        haveRoster = false;
         reconnects = 0;
         clearTimeout(joining);
         el("roomTitle").textContent = identity.room;
@@ -400,6 +478,7 @@ function handle(message) {
         return;
     }
     if (message.List) {
+        haveRoster = true;
         members = new Map(Object.entries(message.List[identity.room] || {}));
         roster();
     }
@@ -429,6 +508,7 @@ function connect() {
         clearTimeout(joining);
         if (!joined && !reconnects) return leave("Could not join. Check the Sorotte server and try again.");
         joined = false;
+        cancelLookup();
         player.suspend();
         members.clear();
         roster();
@@ -447,9 +527,11 @@ function leave(error = "") {
     socket = null;
     reconnects = 0;
     joined = false;
+    cancelLookup();
     player.suspend();
     player.unload();
     library.disconnect();
+    sourcesChanged();
     members.clear();
     copies.clear();
     playlist = [];
@@ -485,6 +567,9 @@ el("join").onsubmit = event => {
     connect();
 };
 el("leave").onclick = () => leave();
+el("manageSources").onclick = () => el("sources").showModal();
+el("closeSources").onclick = () => el("sources").close();
+el("configurePlex").onclick = () => library.open(null, null);
 el("invite").onclick = async () => {
     try {
         await navigator.clipboard.writeText(location.href);
@@ -539,7 +624,7 @@ el("full").onclick = async () => {
     } catch { note("Fullscreen is unavailable in this browser."); }
 };
 document.addEventListener("keydown", event => {
-    if (!joined || !player.media || el("library").open || event.altKey || event.ctrlKey || event.metaKey ||
+    if (!joined || !player.media || el("library").open || el("sources").open || event.altKey || event.ctrlKey || event.metaKey ||
         event.target.closest("input,button,select,a")) return;
     if (event.key === " ") toggle();
     else if (event.key === "ArrowLeft") seek(player.video.currentTime - 10);

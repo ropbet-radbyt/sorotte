@@ -14,6 +14,7 @@ const root = path.resolve(__dirname, "..");
 const bin = name => path.join(root, "target", "debug", name + (process.platform === "win32" ? ".exe" : ""));
 const output = fs.mkdtempSync(path.join(root, "target", "web-smoke-"));
 const video = path.join(output, "test.webm");
+const mkv = path.join(output, "stereo.mkv");
 const children = [];
 let browser, ipc;
 const errors = [];
@@ -176,16 +177,18 @@ async function playlistFixture(url) {
 async function localPlexFixture(url, tcp, legacy = false) {
     const roomName = legacy ? "Legacy" : "Local";
     const link = url + "/#room=" + roomName;
-    const name = "Episode 02 [1080p].webm";
-    const bytes = fs.readFileSync(video);
+    const name = legacy ? "Episode 02 [1080p].webm" : "Episode 02 [1080p].mkv";
+    const mimeType = legacy ? "video/webm" : "video/x-matroska";
+    const bytes = fs.readFileSync(legacy ? video : mkv);
     const host = legacy ? new net.Socket() : await browser.newPage();
     const guest = await browser.newPage();
+    if (!legacy) await watchAudio(guest);
     const sent = [], lookups = [];
     guest.setDefaultTimeout(8000);
     guest.on("pageerror", e => errors.push(e.message));
     guest.on("websocket", ws => ws.on("framesent", ({ payload }) => sent.push(payload)));
     const server = "https://library.plex.direct:32400";
-    const item = (id, file, duration = 50000) => ({ ratingKey: String(id), type: "episode", title: "Episode " + id,
+    const item = (id, file, duration = legacy ? 50000 : 20000) => ({ ratingKey: String(id), type: "episode", title: "Episode " + id,
         duration, Media: [
             { Part: [{ file: "/private/wrong-version.webm", size: bytes.length + 1, key: "/library/parts/1/bad.webm" }] },
             { Part: [{ file: "/private/" + file, size: String(bytes.length), key: "/library/parts/" + id + "/video.webm" }] },
@@ -221,8 +224,10 @@ async function localPlexFixture(url, tcp, legacy = false) {
         }
         if (u.origin === server && u.pathname === "/library/parts/22/video.webm" &&
             u.searchParams.get("X-Plex-Token") === "server-secret") {
-            return route.fulfill({ status: 206, contentType: "video/webm", body: bytes,
-                headers: { ...headers, "Accept-Ranges": "bytes", "Content-Range": "bytes 0-" + (bytes.length - 1) + "/" + bytes.length } });
+            const start = Number(/bytes=(\d+)-/.exec(req.headers().range)?.[1] || 0);
+            return route.fulfill({ status: 206, contentType: mimeType, body: bytes.subarray(start),
+                headers: { ...headers, "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges",
+                    "Accept-Ranges": "bytes", "Content-Range": "bytes " + start + "-" + (bytes.length - 1) + "/" + bytes.length } });
         }
         errors.push("Unexpected local match request for " + u.pathname);
         return route.abort();
@@ -236,7 +241,7 @@ async function localPlexFixture(url, tcp, legacy = false) {
             await host.goto(link);
             await host.click("#connect");
             await host.waitForSelector("#session");
-            await host.setInputFiles("#file", { name, mimeType: "video/webm", buffer: bytes });
+            await host.setInputFiles("#file", { name, mimeType, buffer: bytes });
             await host.waitForSelector("#toggle:enabled");
             await host.waitForFunction(name => document.querySelector("#people").textContent.includes(name), name);
             await host.click("#ahead");
@@ -257,6 +262,11 @@ async function localPlexFixture(url, tcp, legacy = false) {
             assert.equal(await guest.innerText("#title"), name);
             await until("Plex joined at room time", () => guest.evaluate(() => document.querySelector("video").currentTime > 9));
             assert.equal(await host.locator("#items button").count(), 1);
+            await guest.click("#toggle");
+            await guest.waitForFunction(() => window.level?.() > 0.05);
+            await guest.click("#toggle");
+            await guest.waitForFunction(() => document.querySelector("video").paused && window.level() === 0);
+            console.log("Plex E-AC-3 audio played over a credentialed media URL at the room position.");
         }
         assert(!/playlistChange|playlistIndex|account-secret|server-secret|plex\.direct|\/private\//.test(sent.join("")));
         console.log("Local file to Plex passed", scenario);
@@ -308,9 +318,10 @@ async function plexFixture(url, tcp) {
         const sent = [];
         const requests = [];
         const server = "https://fixture.plex.direct:32400";
+        const size = fs.statSync(video).size;
         page.on("websocket", ws => ws.on("framesent", ({ payload }) => sent.push(payload)));
         page.on("pageerror", e => errors.push(e.message));
-        await page.route("https://**/*", async route => {
+        const plexResponse = async route => {
             const req = route.request();
             const u = new URL(req.url());
             const headers = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*",
@@ -327,7 +338,7 @@ async function plexFixture(url, tcp) {
                 }
             }
             if (u.origin === server) {
-                if (u.pathname === "/library/parts/2/stream.webm" && u.searchParams.get("X-Plex-Token") === "server-secret") {
+                if (/^\/library\/parts\/[23]\/stream\.webm$/.test(u.pathname) && u.searchParams.get("X-Plex-Token") === "server-secret") {
                     const bytes = fs.readFileSync(video);
                     return route.fulfill({ headers: { ...headers, "Accept-Ranges": "bytes",
                         "Content-Range": "bytes 0-" + (bytes.length - 1) + "/" + bytes.length },
@@ -338,21 +349,21 @@ async function plexFixture(url, tcp) {
                         { Metadata: [{ title: "A movie", ratingKey: "321", type: "movie" },
                             { title: "The sequel", ratingKey: "456", type: "movie" }] }] } });
                     if (u.pathname === "/library/metadata/321") return respond({ MediaContainer: { Metadata: [
-                        { Media: [{ Part: [{ file: "/private/Example.webm", key: "/library/parts/2/stream.webm", size: 1024 }] }] }] } });
+                        { Media: [{ Part: [{ file: "/private/Example.webm", key: "/library/parts/2/stream.webm", size }] }] }] } });
                     if (u.pathname === "/library/metadata/456") return respond({ MediaContainer: { Metadata: [
-                        { Media: [{ Part: [{ file: "/private/Sequel.webm", key: "/library/parts/3/stream.webm", size: 2048 }] }] }] } });
+                        { Media: [{ Part: [{ file: "/private/Sequel.webm", key: "/library/parts/3/stream.webm", size }] }] }] } });
                 }
             }
             errors.push("Unexpected request for " + u.pathname);
             return route.abort();
-        });
+        };
+        await page.route("https://**/*", plexResponse);
         await page.goto(url + "/#room=Library");
         await page.fill("#name", "Viewer");
         await page.click("#connect");
         await page.waitForSelector('#items button[aria-current="true"]');
         await page.click("#items button");
         await page.click("#linkPlex");
-        await page.getByText("Open room selection").click();
         await page.waitForSelector("#toggle:enabled");
         await page.waitForFunction(() => document.querySelector("#people").textContent.includes("Example.webm"));
         assert(!sent.some(frame => frame.includes("playlistChange")));
@@ -378,13 +389,52 @@ async function plexFixture(url, tcp) {
         assert.match(shared.sorottePlexPlaylistUris[2], /^plex:\/\/unitserver\/metadata\/456\?/);
         assert.equal(await page.innerText("#title"), "Example.webm");
         const late = await browser.newPage();
-        late.setDefaultTimeout(6000);
+        late.setDefaultTimeout(8500);
+        const guestFrames = [], guestRequests = [];
+        late.on("pageerror", error => errors.push(error.message));
+        late.on("websocket", ws => ws.on("framesent", ({ payload }) => guestFrames.push(payload)));
+        await late.route("https://**/*", route => {
+            guestRequests.push(new URL(route.request().url()).pathname);
+            return plexResponse(route);
+        });
         await late.goto(page.url());
+        // Configure both providers before joining. Only one file in this
+        // nested folder matches a Plex entry. The other is a local entry.
+        const library = path.join(output, "Private folder");
+        fs.mkdirSync(path.join(library, "Season 1"), { recursive: true });
+        for (const file of ["Example.webm", "test.webm", "Unrelated.webm"]) {
+            fs.copyFileSync(video, path.join(library, "Season 1", file));
+        }
+        await late.click("#manageSources");
+        await late.setInputFiles("#directory", library);
+        await late.getByText("3 videos", { exact: false }).waitFor();
+        await late.click("#configurePlex");
+        await late.click("#linkPlex");
+        await late.waitForSelector("#search");
+        await late.click("#closePlex");
+        await late.click("#closeSources");
+        await page.click("#ahead");
+        await page.waitForFunction(() => document.querySelector("video").currentTime > 9);
         await late.click("#connect");
         await late.waitForSelector('#items button[aria-current="true"]');
         assert.deepEqual(await late.locator("#items button").allTextContents(),
             ["1. Example.webm · Plex", "2. test.webm", "3. Sequel.webm · Plex"]);
-        assert(await late.getByText("Open with Plex").isVisible());
+        await late.waitForSelector("#toggle:enabled");
+        await late.waitForFunction(() => document.querySelector("video").currentTime > 9);
+        assert.match(await late.innerText("#usingSource"), /^Local · Private folder/);
+        assert.equal(await late.innerText("#title"), "Example.webm");
+        await page.locator("#items button").nth(1).click();
+        await late.waitForFunction(() => document.querySelector("#title").textContent === "test.webm" &&
+            !document.querySelector("#toggle").disabled);
+        assert.match(await late.innerText("#usingSource"), /^Local ·/);
+        assert(!guestRequests.some(path => path.startsWith("/library/")));
+        await page.locator("#items button").nth(2).click();
+        await late.waitForFunction(() => document.querySelector("#title").textContent === "Sequel.webm" &&
+            !document.querySelector("#toggle").disabled);
+        assert.equal(await late.innerText("#usingSource"), "Plex");
+        assert(guestRequests.includes("/library/metadata/456"));
+        assert(!/playlistChange|playlistIndex|Unrelated|Private folder|account-secret|server-secret|plex\.direct/.test(guestFrames.join("")));
+        console.log("A late join matched Plex to a nested local folder at room time, followed a local row, then fell back to Plex.");
         await late.close();
         await page.click("#sourceBar .plex");
         await page.click("#unlink");
@@ -398,14 +448,7 @@ async function plexFixture(url, tcp) {
     }
 }
 
-async function audioFixture(url) {
-    const mkv = path.join(output, "stereo.mkv");
-    execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-i", video, "-f", "lavfi",
-        "-i", "sine=frequency=440:sample_rate=48000", "-t", "20", "-c:v", "copy", "-c:a", "eac3",
-        "-ac", "2", mkv], { windowsHide: true });
-    const page = await browser.newPage();
-    page.setDefaultTimeout(7000);
-    page.on("pageerror", error => errors.push(error.message));
+async function watchAudio(page) {
     await page.addInitScript(() => {
         // Exercise the fallback even on machines with a system Dolby decoder.
         const native = HTMLMediaElement.prototype.canPlayType;
@@ -426,6 +469,16 @@ async function audioFixture(url) {
             return connect.call(this, dest, ...args);
         };
     });
+}
+
+async function audioFixture(url) {
+    execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-i", video, "-f", "lavfi",
+        "-i", "sine=frequency=440:sample_rate=48000", "-t", "20", "-c:v", "copy", "-c:a", "eac3",
+        "-ac", "2", mkv], { windowsHide: true });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    page.on("pageerror", error => errors.push(error.message));
+    await watchAudio(page);
     await page.goto(url + "/#room=Sound");
     await page.click("#connect");
     await page.waitForSelector("#session");
@@ -445,6 +498,44 @@ async function audioFixture(url) {
         !document.querySelector("video").muted);
     await page.close();
     console.log("E-AC-3 signal, mute, seek, pause and return to native sound passed.");
+}
+
+async function savedFolderFixture(url, context) {
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(url);
+    // Real browser directory handles, without granting a headless test access
+    // to a user's filesystem. Only the native picker interaction is replaced.
+    await page.evaluate(async () => {
+        const root = await navigator.storage.getDirectory();
+        const shows = await root.getDirectoryHandle("Shows", { create: true });
+        const season = await shows.getDirectoryHandle("Season", { create: true });
+        await season.getFileHandle("One.mkv", { create: true });
+        await season.getFileHandle("notes.txt", { create: true });
+        window.showDirectoryPicker = async () => shows;
+    });
+    await page.click("#manageSources");
+    await page.click("#addFolder");
+    await page.locator("#folders").getByText("1 video").waitFor();
+    await page.reload();
+    await page.click("#manageSources");
+    await page.locator("#folders").getByText("1 video").waitFor();
+    await page.evaluate(async () => {
+        const root = await navigator.storage.getDirectory();
+        const shows = await root.getDirectoryHandle("Shows");
+        await shows.getFileHandle("Two.webm", { create: true });
+    });
+    await page.getByRole("button", { name: "Rescan" }).click();
+    await page.locator("#folders").getByText("2 videos").waitFor();
+    await page.getByRole("button", { name: "Remove" }).click();
+    await page.locator("#folders li").waitFor({ state: "detached" });
+    await page.reload();
+    await page.click("#manageSources");
+    await page.waitForFunction(() => document.querySelector("#serverInfo").textContent.length);
+    assert.equal(await page.locator("#folders li").count(), 0);
+    await page.close();
+    console.log("Saved folder restore, nested scans, rescan and removal passed.");
 }
 
 async function run() {
@@ -467,8 +558,14 @@ async function run() {
     response.resume();
     upgrade.destroy();
     assert.equal(response.statusCode, 403);
-    browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, headless: true,
-        args: ["--mute-audio", "--disable-gpu"] });
+    const options = { executablePath: process.env.CHROMIUM || undefined, headless: true,
+        args: ["--mute-audio", "--disable-gpu"] };
+    // Exercise handle storage in a normal profile. An empty path creates a
+    // temporary profile that Playwright removes when this context closes.
+    const context = await chromium.launchPersistentContext("", options);
+    try { await savedFolderFixture(url, context); }
+    finally { await context.close(); }
+    browser = await chromium.launch(options);
     await audioFixture(url);
     await localPlexFixture(url, tcp);
     await localPlexFixture(url, tcp, true);

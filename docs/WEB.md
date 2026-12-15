@@ -17,14 +17,16 @@ pwsh -File scripts/web-preview.ps1
 ```
 
 1. Open [the local preview](http://127.0.0.1:8090/#room=Screening) and join as a guest. The browser remembers the display name if site storage is available.
-2. Choose **Open videos** and pick one or more browser-compatible MP4 or WebM files. The room playlist appears beside the player. Select the second item if you have one.
-3. Open the invite in another tab, or connect the desktop client to `127.0.0.1:8999` in room `Screening`. Choose a different name for each participant. The playlist and current selection should already be visible.
-4. Choose **Open local copy** in the second tab and select the matching videos. Press Play on one client, pause and seek from either client, then pick another playlist row.
+2. Choose **Open videos** or **Browse Plex** and add a couple of videos to the room. Select the second row and seek ahead.
+3. Open the invite in another browser. Before joining, open **Media sources** and add a folder containing your copies, connect Plex, or do both. Use a different display name in each browser. You can also connect the desktop client to `127.0.0.1:8999` in room `Screening`.
+4. Join the room. The second browser should find the selected video and follow the room position. Pick another row on the first client and check the source shown under the second player.
 5. To end the preview, run `pwsh -File scripts/web-preview.ps1 -Stop`. It stops the preview processes under `target/web-preview` and leaves other installations alone.
 
 The launcher binds both services to loopback and isolates the room lists. Links only work on this machine. If either port is in use, the launcher exits. Pass `-SkipBuild` to reuse local builds. Restart after changes.
 
 To try a new browser build while people are connected, run `pwsh -File scripts/web-preview.ps1 -Alongside`. This starts a second gateway on port 8091 sharing the original room server. Open the new link in both tabs. Use `-Alongside -Stop` to close just the second gateway.
+
+To replace the primary gateway while keeping the server and the second gateway running, use `-GatewayOnly -Stop` then `-GatewayOnly`. This briefly disconnects viewers on port 8090. Reload those tabs to pick up the new browser code.
 
 ## Manual launch
 
@@ -66,17 +68,22 @@ The gateway reads the bundles from the web crate's `node_modules` at startup. Se
 
 The first local video or Plex selection starts the room playlist automatically. **Add videos** and **Add from Plex** append items without restarting playback. Selecting a different row changes the video for the whole room. Guests who join later receive the current list, selection and position from the server.
 
-Each viewer supplies their own media. Select multiple files to match rows by filename. The tab remembers those copies for subsequent row changes. To match a differently named version, select a single file for the current row. **Change my copy** changes the local source without editing the playlist. An unmatched row prompts for a file or Plex access. A Plex entry shares a logical item reference and metadata so each viewer can use their own credentials.
+## Automatic matching
 
-If a friend opened a local video, choose **Find on Plex**. Sign in and choose a server if there is more than one. Sorotte looks for a matching filename in that server’s movie and TV libraries. For renamed files, a unique part with the same byte count and a duration within one second can also match. The browser opens a clear match at the room’s position. If it needs help, choose a result or search by title. This works with older hosts that share just their current file when everyone reports a single filename.
+Configure **Media sources** before or after joining. Sorotte checks the current selection on join, when the room changes videos and when a source becomes available. Explicit copies chosen for a row take precedence. Otherwise the tab waits for local scans to finish and checks the following sources in order.
 
-The selected Plex server receives the filename and, if needed, the byte count. Matching does not edit the playlist. Each new local entry needs its own **Find on Plex** action, and the tab remembers completed matches until you leave, reload or disconnect Plex.
+1. **Local folders** are scanned recursively. A Plex entry supplies the original filename even if the playlist shows a title. Sorotte checks the byte count when available, prefers an exact filename and accepts a unique case-insensitive match. It skips unavailable files and ambiguous matches.
+2. **Plex** uses the viewer’s selected server. A Plex reference on that server identifies a specific library item. Sorotte checks its versions against the file details. For another server or a local playlist entry, it searches the selected server by filename. A renamed file can match by unique byte count and a duration within one second. When the server returns several possible copies or incomplete results, choose a version or search by title.
+
+The selected Plex server can receive the filename and byte count. Automatic matching also works for older hosts sharing one unambiguous filename. Resolving a video leaves the playlist and room clock alone. To override the result, use **Change my copy** or **Browse Plex**. The browser preview has no content fingerprinting or fuzzy episode matching.
 
 The browser supports adding and selecting items. Use the desktop client to reorder or remove them. As with other full-list edits, simultaneous appends from different clients can overwrite one another.
 
 ## Media and privacy
 
-The local video stays on the viewer's machine. The tab sends the server its display name, the names of files added to the playlist, the playing file's base name, size and duration, readiness, messages and playback requests. File selection lasts until the tab closes, reloads or leaves. There is no folder indexing, streaming from another viewer or native mpv control from a website.
+The local video and folder index stay on the viewer's machine. The tab sends the room server its display name, playlist entries, the playing file's base name, size and duration, readiness, messages and playback requests. Someone in the room can request a filename by selecting it, so choose folders and rooms you trust. The browser cannot stream from another viewer or control native mpv.
+
+**Add folder** saves a read-only directory handle in this browser’s IndexedDB when supported. On reload Sorotte checks permission before scanning. Use **Allow access** if permission expired, **Rescan** after adding files or **Remove** to forget a folder. **Add folder for this tab** works without persistent handles and lasts until the tab reloads or closes. Individual file selections are cleared on leaving. Scanning a folder never adds its contents to the room playlist.
 
 **Browse Plex** opens a sign-in flow using Plex's PIN service. After authorizing in the other tab, choose a server, then search for a movie, show or episode. Each viewer needs their own access. The prototype uses HTTPS `*.plex.direct` connections and the original, single-part media file. Direct Play depends on the browser's codec, track and container support. Secure server reachability, browser local-network permission, cross-origin access and Plex remote access policy can also affect playback. No transcoding, subtitle conversion, watch-history updates or Plex relay support is included.
 
@@ -96,4 +103,4 @@ node --test scripts/web-plex-match.test.mjs
 node scripts/web-smoke.cjs
 ```
 
-Build the WebAssembly player before running the smoke test. Use Node 22 or later with Playwright available to Node, Chromium, FFmpeg with libvpx, and mpv 0.42 or newer. The optional `CHROMIUM`, `FFMPEG` and `MPV` variables select executables. The smoke test creates a synthetic clip, uses isolated loopback ports, runs a real CLI and mpv with null audio and video outputs, exercises two browser contexts, restarts the gateway and tests Plex through intercepted fixture responses. Screenshots and test media are left under `target/web-smoke-*`.
+Install the web dependencies and build the WebAssembly player before running the smoke test. Use Node 22 or later with Playwright available to Node, Chromium, FFmpeg with libvpx and E-AC-3, and mpv 0.42 or newer. The optional `CHROMIUM`, `FFMPEG` and `MPV` variables select executables. The smoke test uses isolated loopback ports, synthetic clips, temporary browser profiles and a real CLI and mpv with null outputs. It exercises folder persistence, late joins, audio levels, source priority, gateway restarts and intercepted Plex responses. Screenshots and test media are left under `target/web-smoke-*`.

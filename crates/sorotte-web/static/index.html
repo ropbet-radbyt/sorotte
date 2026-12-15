@@ -11,6 +11,7 @@
 <body>
   <header>
     <div class="brand"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M3 4Q3 1 6 3L26 14Q30 16 26 18L6 29Q3 31 3 28Z"/><path d="M13 4Q13 1 16 3L33 14Q37 16 33 18L16 29Q13 31 13 28Z"/></svg>Sorotte</div>
+    <button id="manageSources">Media sources</button>
     <div id="roomBar" hidden>
       <span id="connection" role="status"></span>
       <button id="leave" class="quiet">Leave room</button>
@@ -68,6 +69,7 @@
           <div class="actions" id="sourceBar" hidden>
             <button id="replace">Change my copy</button>
             <button class="plex">Browse Plex</button>
+            <small id="usingSource"></small>
             <small id="audioStatus" role="status"></small>
             <button id="enableSound" hidden>Enable sound</button>
           </div>
@@ -96,13 +98,29 @@
       </div>
     </section>
   </main>
+  <dialog id="sources" aria-labelledby="sourcesTitle">
+    <div class="heading"><h2 id="sourcesTitle">Media sources</h2><button class="quiet" id="closeSources">Done</button></div>
+    <p>Sorotte looks for the room’s video in your folders first, then on your connected Plex server.</p>
+    <h3>Local folders</h3>
+    <p>Subfolders are included. The room sees each matched file’s name, size and duration. Your folder paths and other files stay private.</p>
+    <ul id="folders"></ul>
+    <div class="actions">
+      <button id="addFolder" class="primary">Add folder</button>
+      <button id="sessionFolder">Add folder for this tab</button>
+      <input type="file" id="directory" webkitdirectory multiple hidden>
+    </div>
+    <p id="folderInfo" role="status"></p>
+    <h3>Plex</h3>
+    <p id="serverInfo"></p>
+    <div class="actions"><button id="configurePlex">Connect Plex</button></div>
+  </dialog>
   <dialog id="library">
     <div class="heading"><h2>Plex</h2><button class="quiet" id="closePlex">Close</button></div>
     <p id="plexStatus" role="status"></p>
     <div class="actions"><button id="linkPlex" class="primary">Sign in with Plex</button><a id="authorize" target="_blank" rel="noopener noreferrer" hidden>Continue on Plex</a><button id="unlink" hidden>Disconnect</button></div>
     <form id="search" hidden>
       <label>Server<select id="servers"></select></label>
-      <div class="actions"><input type="search" required maxlength="120" aria-label="Search Plex" id="query" placeholder="Movie or episode title"><button>Search</button></div>
+      <div class="actions" id="plexQuery"><input type="search" required maxlength="120" aria-label="Search Plex" id="query" placeholder="Movie or episode title"><button>Search</button></div>
     </form>
     <div id="results"></div>
   </dialog>

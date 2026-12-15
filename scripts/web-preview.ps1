@@ -1,7 +1,7 @@
 #requires -Version 7.4
 # Keep the local experiment independent of the user's running server and client settings.
 [CmdletBinding()]
-param([switch]$Stop, [switch]$SkipBuild, [switch]$Alongside)
+param([switch]$Stop, [switch]$SkipBuild, [switch]$Alongside, [switch]$GatewayOnly)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Use the manual launch commands in docs/WEB.md on this platform.' }
@@ -11,6 +11,7 @@ $server = Join-Path $preview 'sorotte-server.exe'
 $second = Join-Path $preview 'alongside'
 $assets = if ($Alongside) { $second } else { $preview }
 $port = if ($Alongside) { 8091 } else { 8090 }
+$reuseServer = $GatewayOnly -or $Alongside
 $web = Join-Path $assets 'sorotte-web.exe'
 $player = Join-Path $assets 'player.wasm'
 
@@ -20,15 +21,15 @@ $existing = @(Get-Process -Name 'sorotte-web', 'sorotte-server' -ErrorAction Sil
     Where-Object { $_.Path -in $copies })
 if ($Stop) {
     foreach ($process in $existing) {
-        if ($Alongside -and $process.Path -ne $web) { continue }
+        if ($reuseServer -and $process.Path -ne $web) { continue }
         Stop-Process -InputObject $process
         $process.WaitForExit()
     }
     return
 }
-if ($Alongside) {
+if ($reuseServer) {
     if ($server -notin $existing.Path) { throw 'Start the main preview first.' }
-    if ($web -in $existing.Path) { throw 'The second gateway is already running. Use -Alongside -Stop to end it.' }
+    if ($web -in $existing.Path) { throw "The gateway on port $port is already running. Stop it first." }
 } elseif ($existing.Count) { throw 'Preview already running. Use -Stop before restarting.' }
 
 Push-Location $root
@@ -48,7 +49,7 @@ try {
     if ($LASTEXITCODE) { throw 'Could not find Cargo build output.' }
     $build = $metadata.target_directory
     New-Item -ItemType Directory -Path $assets -Force | Out-Null
-    if (-not $Alongside) {
+    if (-not $reuseServer) {
         Copy-Item -LiteralPath (Join-Path $build 'debug\sorotte-server.exe') -Destination $server -Force
     }
     Copy-Item -LiteralPath (Join-Path $build 'debug\sorotte-web.exe') -Destination $web -Force
@@ -71,7 +72,7 @@ $launch = @{
 }
 $started = @()
 try {
-    if (-not $Alongside) {
+    if (-not $reuseServer) {
         $started += Start-Process @launch -FilePath $server -ArgumentList @(
             '--port', '8999', '--ipv4-only', '--interface-ipv4', '127.0.0.1', '--isolate-rooms'
         ) -RedirectStandardError (Join-Path $preview 'server.log')
