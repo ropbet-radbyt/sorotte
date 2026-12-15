@@ -1,6 +1,8 @@
 # Client Guide
 
-`sorotte` provides two client entrypoints:
+For the experimental browser client, see the [Sorotte Web preview](WEB.md).
+
+The two native clients are
 
 - `sorotte-gui`: desktop client for normal interactive use
 - `sorotte-cli`: headless client for terminal, script, and automation workflows

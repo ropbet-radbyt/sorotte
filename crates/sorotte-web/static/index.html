@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d111b">
+  <title>Sorotte</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M3 4Q3 1 6 3L26 14Q30 16 26 18L6 29Q3 31 3 28Z"/><path d="M13 4Q13 1 16 3L33 14Q37 16 33 18L16 29Q13 31 13 28Z"/></svg>Sorotte</div>
+    <div id="roomBar" hidden>
+      <span id="connection" role="status"></span>
+      <button id="leave" class="quiet">Leave room</button>
+    </div>
+  </header>
+  <main>
+    <section id="lobby">
+      <div class="art" aria-hidden="true"></div>
+      <form id="join">
+        <h1>Join a room</h1>
+        <p>Use the same room name as your friends, or start a new one.</p>
+        <label>Display name<input id="name" required autocomplete="nickname" maxlength="16" placeholder="Your name"></label>
+        <label>Room<input id="room" required autocomplete="off" maxlength="35" placeholder="Room name"></label>
+        <button class="primary" id="connect" disabled>Join room<span aria-hidden="true">→</span></button>
+        <p id="joinError" role="alert"></p>
+      </form>
+    </section>
+    <section id="session" hidden>
+      <div class="heading">
+        <h1 id="roomTitle"></h1>
+        <button id="invite">Copy invite link</button>
+      </div>
+      <div class="workspace">
+        <div class="screen">
+          <div id="stage">
+            <video id="video" playsinline hidden></video>
+            <div id="empty" class="art">
+              <h2 id="waiting">Choose what to watch</h2>
+              <p>Everyone plays their own copy. The room sees your file name, size and duration.</p>
+              <div class="actions">
+                <button class="primary" id="choose">Open video</button>
+                <button class="plex">Browse Plex</button>
+              </div>
+            </div>
+            <div id="transport" hidden>
+              <button id="resume" class="primary" hidden>Enable playback</button>
+              <div class="controls">
+                <input id="position" type="range" min="0" max="1" step="0.1" value="0" aria-label="Seek room">
+                <div class="actions">
+                  <button id="toggle" class="primary">Play</button>
+                  <button id="back" aria-label="Seek back ten seconds">−10s</button>
+                  <button id="ahead" aria-label="Seek ahead ten seconds">+10s</button>
+                  <span id="clock"></span>
+                  <button id="mute" class="quiet">Mute</button>
+                  <input type="range" id="volume" aria-label="Volume" min="0" max="1" step="0.05" value="1">
+                  <button id="full" class="quiet" aria-label="Toggle fullscreen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15"/></svg></button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="heading">
+            <div class="media"><h2 id="title">No video selected</h2><p id="status" role="status"></p></div>
+            <button id="ready" aria-pressed="false" disabled>Ready</button>
+          </div>
+          <div class="actions" id="sourceBar" hidden>
+            <button id="replace">Change video</button>
+            <button class="plex">Browse Plex</button>
+            <button id="sharePlex" hidden>Start room playlist with this Plex item</button>
+          </div>
+          <input id="file" type="file" accept="video/*,.mp4,.mkv,.m4v,.webm,.mov,.ogv" hidden>
+          <p id="notice" role="alert"></p>
+          <div id="playlist" hidden>
+            <h2>Room playlist</h2>
+            <ol id="items"></ol>
+          </div>
+        </div>
+        <aside>
+          <div class="section-title"><h2>In the room</h2><span id="count"></span></div>
+          <ul id="people"></ul>
+          <h2 class="section-title">Chat</h2>
+          <div id="log" role="log" aria-label="Room chat"><p id="hint">Messages appear here while you're in the room.</p></div>
+          <form id="chat">
+            <input id="message" aria-label="Chat message" maxlength="150" placeholder="Message the room" autocomplete="off">
+            <button aria-label="Send message" class="quiet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4M4 12L12 4L20 12"/></svg></button>
+          </form>
+        </aside>
+      </div>
+    </section>
+  </main>
+  <dialog id="library">
+    <div class="heading"><h2>Plex</h2><button class="quiet" id="closePlex">Close</button></div>
+    <p id="plexStatus" role="status"></p>
+    <div class="actions"><button id="linkPlex" class="primary">Sign in with Plex</button><a id="authorize" target="_blank" rel="noopener noreferrer" hidden>Continue on Plex</a><button id="unlink" hidden>Disconnect</button></div>
+    <form id="search" hidden>
+      <label>Server<select id="servers"></select></label>
+      <div class="actions"><input type="search" required maxlength="120" aria-label="Search Plex" id="query" placeholder="Movie or episode title"><button>Search</button></div>
+    </form>
+    <div id="results"></div>
+  </dialog>
+</body>
+</html>

@@ -38,6 +38,7 @@ Server state owns shared room order and canonical playback. Client-core maps tha
 | [sorotte-plex](../crates/sorotte-plex/Cargo.toml) | Credentialed Plex discovery, bounded requests, and logical media resolution. |
 | [sorotte-cli](../crates/sorotte-cli/Cargo.toml) | CLI startup, session ownership, user commands, and bounded readers. |
 | [sorotte-gui](../crates/sorotte-gui/Cargo.toml) | GUI intent/projection, worker ownership, native accessibility, and update staging. |
+| [sorotte-web](../crates/sorotte-web/Cargo.toml) | Experimental browser playback adapter, web interface and bounded WebSocket gateway. |
 | [sorotte-sim](../crates/sorotte-sim/Cargo.toml) | Deterministic simulations and generated lifecycle histories. |
 | [sorotte-compat](../crates/sorotte-compat/Cargo.toml) | Pinned independent Python interoperability and honest prerequisite accounting. |
 

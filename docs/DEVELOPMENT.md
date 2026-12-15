@@ -22,6 +22,7 @@ separates executed validation from pending hosted or native acceptance.
 - `sorotte-player-mpv`: `mpv` JSON IPC adapter
 - `sorotte-cli`: headless client binary
 - `sorotte-gui`: desktop client
+- `sorotte-web`: [browser client, gateway and mixed-player smoke test](WEB.md)
 - `sorotte-compat`: Python Syncplay interop and compatibility support
 - `sorotte-sim`: deterministic simulation helpers
 

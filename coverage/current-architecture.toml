@@ -56,6 +56,10 @@ name = "sorotte-gui"
 responsibility = "GUI intent/projection, worker ownership, native accessibility, and update staging."
 
 [[crate]]
+name = "sorotte-web"
+responsibility = "Experimental browser playback adapter, web interface and bounded WebSocket gateway."
+
+[[crate]]
 name = "sorotte-sim"
 responsibility = "Deterministic simulations and generated lifecycle histories."
 

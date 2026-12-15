@@ -1,0 +1,76 @@
+# Sorotte Web preview
+
+Sorotte Web lets a guest use a browser in the same room as a Sorotte desktop client. The host runs the existing server and a separate HTTP/WebSocket gateway. Viewers need a browser and access to the video. No Sorotte installation or permanent account is needed in the browser.
+
+## Try it on one computer
+
+Use the workspace Rust toolchain and add the WebAssembly target once.
+
+```powershell
+rustup target add wasm32-unknown-unknown
+```
+
+On Windows with PowerShell 7.4 or later, run the following from the repository root.
+
+```powershell
+pwsh -File scripts/web-preview.ps1
+```
+
+1. Open [the local preview](http://127.0.0.1:8090/#room=Screening) and join as a guest. The browser remembers the display name if site storage is available.
+2. Open the invite in another tab, or connect the desktop client to `127.0.0.1:8999` in room `Screening`. Choose a different name for each participant.
+3. Open the same video on each client. A browser-compatible MP4 or WebM is a good first test. Mark yourself ready, then press Play on one client. Pause and seek from either client.
+4. To end the preview, run `pwsh -File scripts/web-preview.ps1 -Stop`. It stops the two copies under `target/web-preview` and leaves other installations alone.
+
+The launcher binds both services to loopback and isolates the room lists. Links only work on this machine. If either port is in use, the launcher exits. Pass `-SkipBuild` to reuse local builds. Restart after changes.
+
+## Manual launch
+
+Build both components. The browser player is a separate build because it runs on WebAssembly. The gateway embeds the other web assets at compile time.
+
+```sh
+cargo build --locked --release -p sorotte-web --lib --target wasm32-unknown-unknown
+cargo build --locked -p sorotte-server -p sorotte-web
+```
+
+Run each command below in its own terminal. Stop each with Ctrl+C.
+
+```sh
+cargo run --locked -p sorotte-server -- --ipv4-only --interface-ipv4 127.0.0.1 --port 8999 --isolate-rooms
+cargo run --locked -p sorotte-web
+```
+
+The gateway supports the following environment variables.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SOROTTE_WEB_LISTEN` | `127.0.0.1:8090` | HTTP socket address |
+| `SOROTTE_WEB_SERVER` | `127.0.0.1:8999` | Fixed upstream Sorotte TCP address |
+| `SOROTTE_WEB_ORIGIN` | HTTP origin of the loopback listener | Exact browser origin allowed to upgrade, without a trailing slash |
+| `SOROTTE_WEB_WASM` | `target/wasm32-unknown-unknown/release/sorotte_web_player.wasm` | Player binary located relative to Cargo's target directory by default |
+
+This is a local prototype. The invitation contains a room name, which anyone who knows it can enter. Use a dedicated, trusted server with no password and no sensitive rooms. The gateway speaks plain TCP upstream. It does not handle Syncplay STARTTLS or server passwords. A remote trial would require an access-controlled HTTPS reverse proxy with WebSocket upgrades at `/session`, a matching HTTPS origin and a private upstream connection. Keep the gateway and server off the public internet. Browser origin checks alone do not authenticate visitors.
+
+## Media and privacy
+
+The local video stays on the viewer's machine. The tab sends the server its display name, the selected file's base name, size and duration, readiness, messages and playback requests. File selection lasts until the tab closes or leaves. There is no folder indexing, streaming from another viewer or native mpv control from a website.
+
+**Browse Plex** opens a sign-in flow using Plex's PIN service. After authorizing in the other tab, choose a server, then search for a movie, show or episode. Each viewer needs their own access. The prototype uses HTTPS `*.plex.direct` connections and the original, single-part media file. Direct Play depends on the browser's codec, track and container support. Secure server reachability, browser local-network permission, cross-origin access and Plex remote access policy can also affect playback. No transcoding, subtitle conversion, watch-history updates or Plex relay support is included.
+
+Plex credentials are kept in the current tab. The browser remembers a random Plex device identifier so that signing in again does not register another device. The video request to Plex includes a token in its URL, so treat browser network traces and Plex access logs as private. Disconnecting clears the tab's Plex connection and unloads its Plex video. It does not revoke an authorization on plex.tv.
+
+With an empty playlist, a viewer can explicitly start the room playlist with a Plex selection. This shares a logical item reference and file metadata. Other viewers can open the selected row using their own access, or choose a matching local file. Changing to another playlist row changes the selection for the room. Opening its media is a separate local action. The prototype cannot edit existing playlists.
+
+## Implementation and checks
+
+The gateway forwards one bounded text frame per protocol line, with one upstream connection per tab and a 64-connection limit. The server retains playback authority. The browser uses the Syncplay-compatible guest protocol, including ping replies, state acknowledgements, transport revisions, roster, chat and manual readiness. Coordinated starts, participant telemetry, controlled-room administration and advanced recovery remain desktop features. A reconnect pauses local playback until fresh room state arrives. Browser autoplay restrictions may require a click to resume.
+
+The WebAssembly adapter compiles the existing Rust playback coordinator source directly because the complete client-core dependency graph includes native HTTP, SQLite and extraction tools. Native adapter tests use the public client-core API. JavaScript applies commands and returns observations from the media element. The thin browser session and steady-state drift threshold are specific to this prototype.
+
+```sh
+cargo test --locked -p sorotte-web
+cargo clippy --locked -p sorotte-web --lib --release --target wasm32-unknown-unknown -- -D warnings
+cargo build --locked -p sorotte-cli -p sorotte-web -p sorotte-server
+node scripts/web-smoke.cjs
+```
+
+Build the WebAssembly player before running the smoke test. Use Node 22 or later with Playwright available to Node, Chromium, FFmpeg with libvpx, and mpv 0.42 or newer. The optional `CHROMIUM`, `FFMPEG` and `MPV` variables select executables. The smoke test creates a synthetic clip, uses isolated loopback ports, runs a real CLI and mpv with null audio and video outputs, exercises two browser contexts, restarts the gateway and tests Plex through intercepted fixture responses. Screenshots and test media are left under `target/web-smoke-*`.

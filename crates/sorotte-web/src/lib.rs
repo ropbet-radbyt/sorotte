@@ -1,0 +1,243 @@
+//! The browser adapter exports a small numeric interface. Each Wasm instance
+//! owns one viewer. JS drains actions synchronously, then reports the actual
+//! HTMLMediaElement observations. A successful call is not evidence of playback.
+#![cfg(any(target_arch = "wasm32", test))]
+
+use sorotte_player_api::PlayerTransportPhase;
+use std::{cell::RefCell, collections::VecDeque};
+
+// The desktop runtime pulls in SQLite, blocking Plex HTTP and native media
+// extraction. Compile the same dependency-free coordinator source on the web
+// until client-core exposes a portable build. Tests use its public native API.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+mod core_playback {
+    include!("../../sorotte-client-core/src/playback_coordinator.rs");
+}
+use core_playback::{
+    CoordinatorCommandId, CoordinatorPlayerCommand as Command, DesiredRoomPlayback,
+    DesiredRoomPlaybackUpdateKind, LogicalMediaId, MediaTransportKind, PlaybackCoordinator,
+    PlaybackCoordinatorAction as Action, PlaybackCoordinatorConfig, PlayerTransportObservation,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use sorotte_client_core as core_playback;
+
+struct Viewer {
+    player: PlaybackCoordinator,
+    generation: u64,
+    revision: u64,
+    paused: Option<bool>,
+    outbox: VecDeque<Action>,
+}
+
+impl Viewer {
+    fn new(streaming: bool) -> Self {
+        // The browser asks to correct a delayed pause at 180 ms. The default
+        // 350 ms desktop tolerance would mark that request complete too early.
+        let mut player = PlaybackCoordinator::new(PlaybackCoordinatorConfig {
+            position_tolerance_seconds: 0.15,
+            ..Default::default()
+        });
+        let kind = if streaming {
+            MediaTransportKind::NetworkVod
+        } else {
+            MediaTransportKind::LocalFile
+        };
+        // Media is scoped by instance reset. Paths and Plex URLs stay in the browser.
+        let generation = player
+            .prepare_media(LogicalMediaId::new("selection").unwrap(), kind, 0.0)
+            .media_generation;
+        Self {
+            player,
+            generation,
+            revision: 0,
+            paused: None,
+            outbox: VecDeque::new(),
+        }
+    }
+
+    fn room(&mut self, now: f64, position: f64, paused: bool, seek: bool) {
+        if !position.is_finite() || position < 0.0 || !now.is_finite() {
+            return;
+        }
+        if seek || self.paused != Some(paused) {
+            self.revision += 1;
+            self.paused = Some(paused);
+        }
+        self.outbox
+            .extend(self.player.update_desired_room_state_with_kind(
+                DesiredRoomPlayback {
+                    media_generation: self.generation,
+                    state_revision: self.revision,
+                    paused,
+                    anchor_position_seconds: position,
+                    anchor_observed_at_seconds: now,
+                    force_seek: seek,
+                },
+                if seek {
+                    DesiredRoomPlaybackUpdateKind::ExplicitSeek
+                } else {
+                    DesiredRoomPlaybackUpdateKind::Ordinary
+                },
+            ));
+    }
+
+    fn sample(
+        &mut self,
+        now: f64,
+        position: f64,
+        flags: u32,
+        rate: f64,
+        restarts: u32,
+        buffered: f64,
+    ) {
+        let paused = flags & 1 != 0;
+        let seeking = flags & 2 != 0;
+        let waiting = flags & 4 != 0;
+        let phase = if seeking {
+            PlayerTransportPhase::Seeking
+        } else if waiting {
+            PlayerTransportPhase::Rebuffering
+        } else if paused {
+            PlayerTransportPhase::ReadyPaused
+        } else {
+            PlayerTransportPhase::Playing
+        };
+        let observation = PlayerTransportObservation::new(self.generation, now)
+            .with_phase(phase)
+            .with_position(position)
+            .with_logical_pause(paused)
+            .with_cache_pause(waiting)
+            .with_seeking(seeking)
+            .with_seekable(true)
+            .with_playback_rate(rate)
+            .with_restart_sequence(restarts.into())
+            .with_buffered_ahead_seconds(buffered);
+        self.outbox.extend(self.player.observe(observation));
+        self.outbox.extend(self.player.tick(now));
+    }
+}
+
+thread_local! {static VIEWER: RefCell<Viewer> = RefCell::new(Viewer::new(false));}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn reset(streaming: bool) {
+    VIEWER.with_borrow_mut(|v| *v = Viewer::new(streaming))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn room(now: f64, position: f64, paused: bool, seek: bool) {
+    VIEWER.with_borrow_mut(|v| v.room(now, position, paused, seek))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sample(
+    now: f64,
+    position: f64,
+    flags: u32,
+    rate: f64,
+    restarts: u32,
+    buffered: f64,
+) {
+    VIEWER.with_borrow_mut(|v| v.sample(now, position, flags, rate, restarts, buffered))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn can_correct() -> bool {
+    VIEWER.with_borrow(|v| !v.player.ordinary_correction_blocked())
+}
+
+// Action tags correspond to the dispatch loop in player.js.
+#[unsafe(no_mangle)]
+pub extern "C" fn action() -> u32 {
+    VIEWER.with_borrow(|v| match v.outbox.front() {
+        None => 0,
+        Some(Action::Execute { command, .. }) => match command {
+            Command::SetPaused(true) => 1,
+            Command::SetPaused(false) | Command::Play(_) => 2,
+            Command::SetPosition(_) => 3,
+            Command::SetPlaybackRate(_) => 4,
+        },
+        Some(Action::Degraded { .. }) => 5,
+        Some(_) => 6,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn argument() -> f64 {
+    VIEWER.with_borrow(|v| match v.outbox.front() {
+        Some(Action::Execute {
+            command: Command::SetPosition(p) | Command::SetPlaybackRate(p),
+            ..
+        }) => *p,
+        _ => 0.0,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dispatch() -> u64 {
+    VIEWER.with_borrow_mut(|v| match v.outbox.pop_front() {
+        Some(Action::Execute { command_id, .. }) => {
+            v.player.command_accepted(command_id);
+            command_id.get()
+        }
+        _ => 0,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn failed(id: u64, now: f64) {
+    VIEWER.with_borrow_mut(|v| {
+        v.player.command_failed(CoordinatorCommandId::new(id), now);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn drain() -> Vec<(u32, f64)> {
+        let mut result = Vec::new();
+        while action() != 0 {
+            result.push((action(), argument()));
+            dispatch();
+        }
+        result
+    }
+
+    #[test]
+    fn paused_seek_waits_for_observed_target_and_survives_heartbeat() {
+        reset(false);
+        room(0., 42., true, true);
+        sample(0.01, 0., 1, 1., 0, 1.);
+        assert!(drain().contains(&(3, 42.)));
+        assert!(!can_correct());
+        room(0.1, 42., true, false);
+        sample(0.11, 0., 3, 1., 0, 1.);
+        assert!(!drain().iter().any(|a| a.0 == 3));
+        sample(0.2, 42., 1, 1., 0, 1.);
+        drain();
+        assert!(can_correct());
+    }
+
+    #[test]
+    fn late_pause_corrects_a_quarter_second_of_overshoot() {
+        reset(false);
+        room(0., 20., true, true);
+        sample(0.01, 20.25, 1, 1., 0, 1.);
+        assert!(drain().contains(&(3, 20.)));
+        sample(0.1, 20., 1, 1., 0, 1.);
+        drain();
+        assert!(can_correct());
+    }
+
+    #[test]
+    fn loading_another_file_discards_old_actions() {
+        reset(false);
+        room(0., 0., false, false);
+        sample(0.01, 0., 1, 1., 0, 1.);
+        assert_eq!(action(), 2);
+        reset(true);
+        assert_eq!(action(), 0);
+        assert_eq!(dispatch(), 0);
+    }
+}

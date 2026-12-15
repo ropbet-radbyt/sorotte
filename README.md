@@ -3,10 +3,11 @@
 `sorotte` is a Rust implementation of Syncplay with:
 
 - `sorotte-gui`: desktop client for watching together with `mpv`
+- `sorotte-web`: [experimental browser client and local WebSocket gateway](docs/WEB.md)
 - `sorotte-cli`: headless client for `mpv` automation and terminal workflows
 - `sorotte-server`: Syncplay-compatible server with persistence, TLS, MOTD, Docker, and release packaging support
 
-The current supported client target is `mpv` 0.42.0 or newer. Older mpv releases are outside this Rust release line's supported compatibility floor. Other player backends from the Python Syncplay project are not part of this Rust release line yet.
+The desktop clients target `mpv` 0.42.0 or newer. The experimental browser client uses the browser's own video player.
 
 ## Quick Start
 
@@ -68,6 +69,7 @@ cargo run --release -p sorotte-cli -- --no-gui
 ## Repository Layout
 
 - `crates/sorotte-gui`: desktop GUI client
+- `crates/sorotte-web`: browser UI, WebAssembly playback adapter and web gateway
 - `crates/sorotte-cli`: headless client binary
 - `crates/sorotte-server`: server library and executable
 - `crates/sorotte-client-core`: shared client session/runtime logic
