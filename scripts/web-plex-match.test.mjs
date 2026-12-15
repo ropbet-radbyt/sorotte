@@ -1,12 +1,16 @@
+import { readFile } from "node:fs/promises";
+import { loadCore, call } from "../crates/sorotte-web/static/core.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { findCopy, roomVideo } from "../crates/sorotte-web/static/plex-match.js";
 import { indexFile, localMatch } from "../crates/sorotte-web/static/folders.js";
 
+const core = await loadCore(await readFile(new URL("../target/wasm32-unknown-unknown/release/sorotte_web_player.wasm", import.meta.url)));
+
 const file = { name: "Episode.mkv", size: 1200321, duration: 123.25 };
 const target = roomVideo(null, [file]);
 function part(id, filename, ms = 123250, size = file.size) {
-    return { type: "episode", ratingKey: id, duration: ms, Media: [{ Part: [
+    return { type: "episode", ratingKey: id, duration: ms, Media: [{ duration: ms, Part: [
         { key: "/library/parts/" + id + "/file.mkv", file: filename, size },
     ] }] };
 }
@@ -49,10 +53,24 @@ test("virtual filenames need a unique size and matching duration", async () => {
     assert.equal((await findCopy(target, results([], [different]))).match, undefined);
     assert.equal((await findCopy(target, results([], [renamed, different]))).match, undefined);
     assert.equal((await findCopy(target, results([], [renamed], 52))).match, undefined);
+    const wrongSize = part(3, file.name, 123250, 444);
+    assert.equal((await findCopy(target, results([wrongSize], [renamed]))).match.name, "Renamed.mkv");
+    assert.equal((await findCopy(target, results([part(4, file.name), part(5, file.name)], [renamed]))).match, undefined);
 });
 
 const uri = "plex://home/metadata/42?file=Season%201%2FEpisode.mkv&size=1200321&duration=123250";
 const selection = roomVideo({ name: "Episode title", key: uri, plex: uri }, []);
+
+test("a Plex filename takes precedence over the fallback title in the local index", async () => {
+    const key = uri + "&title=Fallback.mkv";
+    const video = roomVideo({ key, plex: key }, []);
+    const root = { name: "Shows", index: new Map() };
+    const fallback = { ...file, name: "Fallback.mkv" };
+    indexFile(root.index, fallback);
+    assert.equal((await localMatch(video, [root])).copy.file, fallback);
+    indexFile(root.index, file, 3);
+    assert.equal((await localMatch(video, [root])).copy.file, file);
+});
 
 test("a Plex row resolves a local file from its filename hint, before opening any unrelated handles", async () => {
     const root = { name: "Shows", index: new Map() };
@@ -69,7 +87,7 @@ test("a Plex row resolves a local file from its filename hint, before opening an
     assert.equal((await localMatch(conflicting, [root])).copy, undefined);
 });
 
-test("prefer exact case, reject stale hits and never choose between equal local copies by scan order", async () => {
+test("exact case precedes configured folder order, and equal ranks are ambiguous", async () => {
     const root = { name: "Local", index: new Map() };
     const other = { name: "Also local", index: new Map() };
     const folded = { ...file, name: "EPISODE.MKV" };
@@ -78,6 +96,8 @@ test("prefer exact case, reject stale hits and never choose between equal local 
     assert.equal((await localMatch(selection, [root])).copy.file, folded);
     indexFile(other.index, file);
     assert.equal((await localMatch(selection, [root, other])).copy.file, file);
+    indexFile(root.index, file);
+    assert.equal((await localMatch(selection, [root, other])).copy.folder, "Local");
     indexFile(root.index, file);
     assert.deepEqual(await localMatch(selection, [root, other]), { ambiguous: true });
     indexFile(root.index, { name: "private.txt", size: 20 });
@@ -98,4 +118,71 @@ test("Plex metadata keys are server-specific and the matching version can be las
     }), "home");
     assert(!tie.match);
     assert.equal(tie.candidates.length, 2);
+});
+
+test("desktop Plex part ranking prefers exact case and uses duration to break a remaining tie", async () => {
+    const first = part(1, "EPISODE.MKV", 123250);
+    const second = part(2, file.name, 123800);
+    const third = part(3, file.name, 123300);
+    const get = async () => ({ Metadata: [{ type: "episode", Media: [
+        ...first.Media, ...second.Media, ...third.Media,
+    ] }] });
+    const { match } = await findCopy(selection, get, "home");
+    assert.equal(match.path, "/library/parts/3/file.mkv");
+});
+
+test("an unfinished local scan blocks streaming and a resolved local copy wins", () => {
+    const source = (scanning, local, plex) => call("source", { scanning, local, plex });
+    assert.equal(source(true, false, true), "wait");
+    assert.equal(source(false, true, true), "local");
+    assert.equal(source(false, false, true), "plex");
+    assert.equal(source(false, false, false), "missing");
+});
+
+const receive = (message, now = 1) => call("receive", { line: JSON.stringify(message), now })[0];
+const hello = { username: "Viewer", room: { name: "Movies" }, version: "1.7.5",
+    features: { sharedPlaylists: true, sorottePlexPlaylistUris: true,
+        readiness: true, sorotteReadinessV2: true, chat: true } };
+
+test("a guest uses its offered readiness mode and keeps the pre-Hello playlist and epoch", () => {
+    const request = call("join", { name: "Viewer", room: "Movies" });
+    assert.equal(request.Hello.features.sorotteReadinessV2, undefined);
+    receive({ Set: { playlistChange: { files: ["a.mkv", file.name],
+        sorottePlexPlaylistUris: [null, uri], sorottePlaylistEpoch: 4 } } });
+    const { playlist } = receive({ Set: { playlistIndex: { index: 1, sorottePlaylistEpoch: 5 } } });
+    assert.equal(playlist.items[1].key, uri);
+    receive({ Hello: hello });
+    assert.equal(call("ready").Set.ready.isReady, true);
+    assert.equal(call("chat", { text: "one\ntwo" }).Chat, "onetwo");
+    assert.equal(call("select", { index: 99 }), null);
+    assert.deepEqual(call("select", { index: 0 }).Set.playlistIndex,
+        { index: 0, sorotteExpectedPlaylistIndex: 1, sorotteExpectedPlaylistEpoch: 5 });
+    const { message } = call("append", { files: [{ name: "c.mkv" }] });
+    assert.deepEqual(message.Set.playlistChange.sorottePlexPlaylistUris, [null, uri, null]);
+    assert.equal(message.Set.playlistIndex, undefined);
+});
+
+test("late or untagged updates cannot replace an accepted playback revision, even on the same clock tick", () => {
+    call("join", { name: "Viewer", room: "Movies" });
+    receive({ Hello: hello });
+    const state = (revision, position) => receive({ State: { playstate: {
+        paused: true, position, sorotteTransportRevision: revision,
+    } } });
+    assert.equal(state(9, 61).playback.position, 61);
+    assert.equal(state(8, 4).playback, undefined);
+    assert.equal(state(undefined, 6).playback, undefined);
+    const [command] = call("transport", { paused: true, position: 75, seek: true });
+    assert.equal(command.State.playstate.sorotteTransportRevision, 9);
+    call("join", { name: "Viewer", room: "New" });
+    receive({ Hello: { ...hello, room: { name: "New" } } });
+    assert.equal(state(1, 0).playback.position, 0);
+});
+
+test("the session projects the running room clock and holds a pause during a media load", () => {
+    call("join", { name: "Viewer", room: "Movies" });
+    receive({ Hello: hello });
+    const { playback } = receive({ State: { playstate: { paused: false, position: 11 } } }, 2);
+    assert.equal(core.room_position(5), playback.position + 3);
+    receive({ State: { playstate: { paused: true, position: 15 } } }, 6);
+    assert.equal(core.room_position(12), 15);
 });

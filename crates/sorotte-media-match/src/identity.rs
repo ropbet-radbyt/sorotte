@@ -1,10 +1,12 @@
 use std::{
     ffi::OsStr,
-    fmt::Write,
     path::{Component, Path},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use sha2::{Digest, Sha256};
+#[cfg(not(target_arch = "wasm32"))]
+use std::fmt::Write;
 
 pub(crate) fn duration_seconds_to_millis(duration_seconds: f64) -> Option<u32> {
     duration_seconds
@@ -44,6 +46,7 @@ fn normalize_path_component(component: &OsStr) -> String {
     component.to_string_lossy().into_owned()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn container_fingerprint_from_metadata(
     normalized_path: &str,
     modified_unix_millis: u64,

@@ -513,14 +513,27 @@ async function savedFolderFixture(url, context) {
         const season = await shows.getDirectoryHandle("Season", { create: true });
         await season.getFileHandle("One.mkv", { create: true });
         await season.getFileHandle("notes.txt", { create: true });
-        window.showDirectoryPicker = async () => shows;
+        const archive = await root.getDirectoryHandle("Archive", { create: true });
+        await archive.getFileHandle("One.mkv", { create: true });
+        const choices = [shows, archive];
+        window.showDirectoryPicker = async () => choices.shift();
+        // Make key order the reverse of the user's chosen source priority.
+        const ids = ["z-first", "a-second"];
+        crypto.randomUUID = () => ids.shift();
     });
     await page.click("#manageSources");
     await page.click("#addFolder");
     await page.locator("#folders").getByText("1 video").waitFor();
+    await page.click("#addFolder");
+    await page.locator("#folders li").nth(1).getByText("1 video").waitFor();
     await page.reload();
     await page.click("#manageSources");
-    await page.locator("#folders").getByText("1 video").waitFor();
+    await page.locator("#folders li").nth(1).getByText("1 video").waitFor();
+    const folders = page.locator("#folders li");
+    assert.match(await folders.first().innerText(), /^Shows/);
+    assert.match(await folders.last().innerText(), /^Archive/);
+    await folders.last().getByRole("button", { name: "Remove" }).click();
+    await folders.nth(1).waitFor({ state: "detached" });
     await page.evaluate(async () => {
         const root = await navigator.storage.getDirectory();
         const shows = await root.getDirectoryHandle("Shows");
@@ -535,7 +548,7 @@ async function savedFolderFixture(url, context) {
     await page.waitForFunction(() => document.querySelector("#serverInfo").textContent.length);
     assert.equal(await page.locator("#folders li").count(), 0);
     await page.close();
-    console.log("Saved folder restore, nested scans, rescan and removal passed.");
+    console.log("Saved folder priority, nested scans, rescan and removal passed.");
 }
 
 async function run() {

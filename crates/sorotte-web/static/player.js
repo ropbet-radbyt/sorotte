@@ -1,3 +1,4 @@
+import { loadCore } from "./core.js";
 import { createSound } from "./sound.js";
 
 // Only the server supplies a playback target. Media events are observations,
@@ -13,8 +14,7 @@ export const formatTime = seconds => {
 };
 
 export async function createPlayer(video, events) {
-    const { instance } = await WebAssembly.instantiateStreaming(fetch("/player.wasm"));
-    const core = instance.exports;
+    const core = await loadCore();
     const sound = createSound(events.sound);
     let media = null;
     let target = null;
@@ -24,10 +24,9 @@ export async function createPlayer(video, events) {
     let blocked = false;
     let loaded = false;
     let waiting = false;
-    let lastCorrection = -Infinity;
 
     function position() {
-        return target ? target.position + (target.paused ? 0 : now() - target.at) : 0;
+        return target ? core.room_position(now()) : 0;
     }
 
     function reject(id, error, captured) {
@@ -94,16 +93,9 @@ export async function createPlayer(video, events) {
         }
         if (blocked) return;
         const desired = Math.min(position(), video.duration);
-        const drift = Math.abs(desired - video.currentTime);
-        // Reuse the same revision on ordinary heartbeats. The coordinator owns
-        // correction during a load, a seek, or buffer recovery.
-        // A pause can arrive late from another player. Settle on the paused
-        // frame even when the last seek was recent. Allow more jitter during play.
         const settle = pauseChanged || (target.paused && !video.seeking);
-        if (!seek && drift > (settle ? 0.18 : 0.8) &&
-            (settle || now() - lastCorrection > 4) && core.can_correct()) seek = true;
-        if (seek) lastCorrection = now();
-        core.room(now(), desired, target.paused, seek);
+        const rate = core.align(now(), desired, video.currentTime, target.paused, seek, settle);
+        if (rate > 0) video.playbackRate = rate;
         drain();
         observe();
     }
@@ -111,7 +103,6 @@ export async function createPlayer(video, events) {
     function reset() {
         epoch++;
         restarts = 0;
-        lastCorrection = -Infinity;
         blocked = false;
         waiting = false;
         sound.stop();
@@ -193,11 +184,10 @@ export async function createPlayer(video, events) {
             reset();
             if (target) startSampling();
         },
-        receive(state, delay) {
+        receive(state) {
             const first = !target;
             const pauseChanged = target?.paused !== state.paused;
-            target = { paused: state.paused, position: state.position + (state.paused ? 0 : delay),
-                revision: state.sorotteTransportRevision, at: now() };
+            target = state;
             if (loaded) {
                 if (first) startSampling();
                 else align(Boolean(state.doSeek), pauseChanged);

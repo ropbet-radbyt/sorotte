@@ -168,6 +168,10 @@ fn router(site: Site) -> Router {
             asset!("app.js", "text/javascript; charset=utf-8"),
         )
         .route(
+            "/core.js",
+            asset!("core.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
             "/folders.js",
             asset!("folders.js", "text/javascript; charset=utf-8"),
         )

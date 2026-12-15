@@ -17,6 +17,11 @@ crate-type = ["cdylib", "rlib"]
 sorotte-protocol = { path = "../sorotte-protocol" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+serde_json.workspace = true
+serde.workspace = true
+sorotte-plex = { path = "../sorotte-plex" }
+sorotte-media-match = { path = "../sorotte-media-match" }
+sorotte-client-core = { path = "../sorotte-client-core" }
 sorotte-player-api = { path = "../sorotte-player-api" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -26,5 +31,9 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tokio = { workspace = true, features = ["io-util", "net", "signal"] }
 
 [dev-dependencies]
-sorotte-player-api = { path = "../sorotte-player-api" }
+serde_json.workspace = true
+serde.workspace = true
+sorotte-plex = { path = "../sorotte-plex" }
+sorotte-media-match = { path = "../sorotte-media-match" }
 sorotte-client-core = { path = "../sorotte-client-core" }
+sorotte-player-api = { path = "../sorotte-player-api" }

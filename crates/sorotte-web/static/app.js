@@ -1,3 +1,4 @@
+import { call } from "./core.js";
 import { createPlayer, formatTime } from "./player.js";
 import { createLibrary } from "./plex.js";
 import { roomVideo } from "./plex-match.js";
@@ -13,7 +14,6 @@ el("room").value = (params.get("room") || "").slice(0, 35);
 el("name").value = localName() || "Guest" + Math.floor(Math.random() * 9000 + 1000);
 let socket, player, identity, joined, retry, refresh, joining, features = {};
 let members = new Map(), playlist = [], selected = null, dragging = false;
-let playlistEpoch = null;
 // Files and authorized media URLs are local to this tab. A room entry is
 // only a reference. Never use a URL sent by another viewer as a video source.
 const copies = new Map();
@@ -27,7 +27,7 @@ const library = createLibrary(sourcesChanged, () => {
 const folders = createFolders(sourcesChanged);
 
 function send(message) {
-    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    if (message && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 
 function connected() {
@@ -55,7 +55,7 @@ function setControls() {
 function shareMedia() {
     if (!connected() || !player.media) return;
     const { name, size } = player.media;
-    send({ Set: { file: { name, size, duration: player.video.duration } } });
+    send(call("publish", { file: { name, size, duration: player.video.duration } }));
     requestRoster();
 }
 
@@ -69,14 +69,14 @@ function openMedia(media) {
     el("title").textContent = media.name;
     el("usingSource").textContent = media.plex ? "Plex" : media.folder ? "Local · " + media.folder : "Local file";
     el("status").textContent = "Opening video…";
-    if (player.media && connected()) send({ Set: { file: {} } });
+    if (player.media && connected()) send(call("publish"));
     player.open(media);
     el("mute").textContent = player.sound.muted ? "Unmute" : "Mute";
     setControls();
 }
 
 function retireMedia(message) {
-    if (player.media && connected()) send({ Set: { file: {} } });
+    if (player.media && connected()) send(call("publish"));
     player.unload();
     clearMedia(message);
 }
@@ -94,10 +94,8 @@ function clearMedia(warning) {
 
 function requestPlayback(paused, position, seek = false) {
     if (!connected() || !player.media || !player.target) return;
-    const revision = player.target.revision;
-    const playstate = { position: Math.max(0, Math.min(position, player.video.duration)), paused, doSeek: seek };
-    if (Number.isSafeInteger(revision) && revision > 0) playstate.sorotteTransportRevision = revision;
-    send({ State: { playstate } });
+    const target = Math.max(0, Math.min(position, player.video.duration));
+    for (const frame of call("transport", { paused, position: target, seek })) send(frame);
 }
 
 function toggle() {
@@ -136,7 +134,7 @@ function mediaEvents() {
             el("enableSound").hidden = !blocked;
         },
         error(message, media) {
-            if (connected()) send({ Set: { file: {} } });
+            if (connected()) send(call("publish"));
             if (media.plex) {
                 copies.delete(media.roomKey);
                 message = "Plex found the video, but this browser could not play the original file. Check server access or try a compatible version.";
@@ -178,21 +176,7 @@ function roster() {
 
 function requestRoster() {
     clearTimeout(refresh);
-    refresh = setTimeout(() => { if (connected()) send({ List: null }); }, 80);
-}
-
-function roomEntry(file, plex) {
-    const name = file.split(/[\\/]/).pop().split("?")[0] || "Video";
-    return { file, name, plex, key: plex || file };
-}
-
-function entryForCopy(copy) {
-    if (!copy.plex) return roomEntry(copy.name);
-    const { machine, key } = copy.plex;
-    if (!features.sorottePlexPlaylistUris || !/^[a-zA-Z0-9_-]+$/.test(machine) || !/^\d+$/.test(key)) return null;
-    const hints = new URLSearchParams({ file: copy.name, size: copy.size });
-    if (copy.duration > 0) hints.set("duration", Math.round(copy.duration));
-    return roomEntry(copy.name, "plex://" + machine + "/metadata/" + key + "?" + hints);
+    refresh = setTimeout(() => { if (connected()) send(call("list")); }, 80);
 }
 
 function loadCopy(item, copy) {
@@ -201,28 +185,13 @@ function loadCopy(item, copy) {
 
 function addToRoom(sources) {
     if (!connected() || !sources.length) return;
-    const next = [...playlist];
-    const additions = new Map();
-    for (const copy of sources) {
-        const item = entryForCopy(copy);
-        if (!item) return note("This server cannot share that Plex item.");
-        if (next.some(entry => entry.key === item.key)) continue;
-        next.push(item);
-        additions.set(item.key, copy);
-    }
-    if (!additions.size) return note("Those videos are already in the room playlist.");
-    if (next.length > 250 || next.reduce((n, item) => n + Array.from(item.key).length, 0) > 10000) {
-        return note("The room playlist is too long. Try adding fewer videos.");
-    }
-    for (const [key, copy] of additions) copies.set(key, copy);
-    // Keep desktop entries intact, including Plex identifiers, when appending.
-    // Only a new list needs an index. Resending the current index can replay it.
-    const playlistChange = { files: next.map(item => item.file) };
-    if (next.some(item => item.plex)) playlistChange.sorottePlexPlaylistUris = next.map(item => item.plex || null);
-    const set = { playlistChange };
-    if (!playlist.length) set.playlistIndex = { index: 0 };
+    const files = sources.map(({ name, size, duration, plex }) => ({ name, size, duration, plex }));
+    const { message, added, error } = call("append", { files });
+    if (error) return note(error);
+    if (!message) return;
+    for (const [key, index] of added) copies.set(key, sources[index]);
     note("");
-    send({ Set: set });
+    send(message);
 }
 
 function useCopies(sources) {
@@ -248,14 +217,7 @@ function useCopies(sources) {
 
 function selectItem(index) {
     if (!connected()) return;
-    const playlistIndex = { index };
-    // Guard the change against a concurrent edit. Sorotte resets transport
-    // to paused at zero for an accepted, guarded selection.
-    if (playlist[selected] && Number.isSafeInteger(playlistEpoch)) {
-        playlistIndex.sorotteExpectedPlaylistIndex = selected;
-        playlistIndex.sorotteExpectedPlaylistEpoch = playlistEpoch;
-    }
-    send({ Set: { playlistIndex } });
+    send(call("select", { index }));
 }
 
 function followSelection() {
@@ -301,7 +263,8 @@ function sourcesChanged() {
 function resolveCurrent(skipLocal = false) {
     if (!connected() || player.selection || !haveRoster) return;
     const video = roomTarget();
-    if (!video || folders.busy) {
+    const source = local => call("source", { scanning: folders.busy, local, plex: Boolean(library.server) });
+    if (!video || source(false) === "wait") {
         cancelLookup();
         if (video) el("sourceHint").textContent = "Scanning your media folders…";
         return;
@@ -321,7 +284,7 @@ function resolveCurrent(skipLocal = false) {
         hint("Checking your media folders…");
         let outcome = skipLocal ? {} : await folders.match(video);
         if (!current()) return;
-        if (!outcome.copy && library.server) {
+        if (source(Boolean(outcome.copy)) === "plex") {
             hint("Looking on " + library.server + "…");
             outcome = await library.find(video, request.controller.signal);
             if (!current()) return;
@@ -398,41 +361,6 @@ function showPlaylist() {
     revealSelection();
 }
 
-function settings(set) {
-    if (set.user || set.ready) requestRoster();
-    if (set.playlistChange) {
-        const change = set.playlistChange;
-        playlist = change.files.map((file, i) => roomEntry(file, change.sorottePlexPlaylistUris?.[i]));
-        if (!playlist.length) selected = null;
-    }
-    if (set.playlistIndex) selected = set.playlistIndex.index;
-    if (set.playlistIndex || set.playlistChange) {
-        playlistEpoch = (set.playlistIndex || set.playlistChange).sorottePlaylistEpoch;
-        showPlaylist();
-        if (joined) followSelection();
-        setControls();
-    }
-}
-
-function roomState(state) {
-    const ping = state.ping;
-    const reply = {};
-    const stamp = performance.now() / 1000;
-    if (ping) {
-        reply.ping = { latencyCalculation: ping.latencyCalculation, clientLatencyCalculation: stamp };
-        const rtt = stamp - ping.clientLatencyCalculation;
-        if (Number.isFinite(rtt) && rtt >= 0 && rtt < 30) reply.ping.clientRtt = rtt;
-    }
-    if (state.ignoringOnTheFly?.server) reply.ignoringOnTheFly = { server: state.ignoringOnTheFly.server };
-    // Never echo a paused/loading player as a new room command.
-    if (ping || reply.ignoringOnTheFly) send({ State: reply });
-    const control = state.playstate;
-    if (!Number.isFinite(control?.position) || typeof control.paused !== "boolean") return;
-    const delay = Math.max(0, Math.min((ping?.serverRtt || 0) / 2, 1));
-    player.receive(control, delay);
-    setControls();
-}
-
 function chat(message) {
     const log = el("log");
     el("hint")?.remove();
@@ -467,23 +395,31 @@ function handle(message) {
         revealSelection();
         history.replaceState(null, "", location.pathname + "#" + new URLSearchParams({ room: identity.room }));
         document.title = identity.room + " · Sorotte";
-        send({ List: null });
+        send(call("list"));
         followSelection();
         shareMedia();
         setControls();
     }
-    // The initial playlist snapshot precedes Hello on the native server.
-    if (!joined) {
-        if (message.Set) settings(message.Set);
-        return;
+    // The shared session can accept a playlist snapshot before Hello.
+    if (message.playlist) {
+        playlist = message.playlist.items;
+        selected = message.playlist.index;
+        showPlaylist();
+        if (joined) followSelection();
+        setControls();
     }
-    if (message.List) {
+    if (!joined) return;
+    if (message.refresh) requestRoster();
+    if (message.users) {
         haveRoster = true;
-        members = new Map(Object.entries(message.List[identity.room] || {}));
+        members = new Map(Object.entries(message.users));
         roster();
     }
-    if (message.Set) settings(message.Set);
-    if (message.State) roomState(message.State);
+    if (message.reply) send(message.reply);
+    if (message.playback) {
+        player.receive(message.playback);
+        setControls();
+    }
     if (message.Chat) chat(message.Chat);
 }
 
@@ -493,15 +429,14 @@ function connect() {
     joining = setTimeout(() => current.close(), 10000);
     current.onopen = () => {
         if (socket !== current) return;
-        send({ Hello: { username: identity.name, room: { name: identity.room }, version: "1.2.255", realversion: "1.7.5",
-            features: { chat: true, readiness: true, sharedPlaylists: true, uiMode: "Web",
-                sorottePlexPlaylistUris: true, sorotteLargeProtocolFramesV1: true } } });
+        send(call("join", identity));
     };
     current.onmessage = event => {
         if (socket !== current) return;
-        let message;
-        try { message = JSON.parse(event.data); } catch { current.close(); return; }
-        handle(message);
+        let events;
+        try { events = call("receive", { line: event.data, now: performance.now() / 1000 }); }
+        catch { current.close(); return; }
+        for (const message of events) handle(message);
     };
     current.onclose = () => {
         if (current !== socket) return;
@@ -535,7 +470,6 @@ function leave(error = "") {
     members.clear();
     copies.clear();
     playlist = [];
-    playlistEpoch = null;
     selected = null;
     showPlaylist();
     clearMedia("");
@@ -581,13 +515,11 @@ el("chat").onsubmit = event => {
     event.preventDefault();
     const text = el("message").value.trim();
     if (connected() && text) {
-        send({ Chat: text });
+        send(call("chat", { text }));
         el("message").value = "";
     }
 };
-el("ready").onclick = () => {
-    send({ Set: { ready: { isReady: !members.get(identity.name)?.isReady, manuallyInitiated: true } } });
-};
+el("ready").onclick = () => send(call("ready"));
 el("choose").onclick = el("replace").onclick = () => el("file").click();
 el("addFiles").onclick = () => el("moreFiles").click();
 el("addPlex").onclick = () => library.open(null, media => addToRoom([media]));

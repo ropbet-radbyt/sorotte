@@ -4094,8 +4094,12 @@ version = "0.2.22"
 dependencies = [
  "anyhow",
  "axum",
+ "serde",
+ "serde_json",
  "sorotte-client-core",
+ "sorotte-media-match",
  "sorotte-player-api",
+ "sorotte-plex",
  "sorotte-protocol",
  "tokio",
  "url",

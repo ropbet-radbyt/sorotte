@@ -70,7 +70,7 @@ impl ClientSession {
         *receipt_sequence = receipt_sequence.wrapping_add(1).max(1);
     }
 
-    pub(crate) fn with_current_transport_revision(
+    pub fn with_current_transport_revision(
         &self,
         mut playstate: PlaystatePayload,
     ) -> PlaystatePayload {

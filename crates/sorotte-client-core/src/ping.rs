@@ -9,8 +9,7 @@ pub struct ClientPingMetrics {
 }
 
 impl ClientPingMetrics {
-    #[cfg(test)]
-    pub(crate) fn observe_inbound_state_at(&mut self, state: &StatePayload, now_seconds: f64) {
+    pub fn observe_inbound_state_at(&mut self, state: &StatePayload, now_seconds: f64) {
         let state = normalize_client_state_payload(state.clone());
         self.observe_normalized_inbound_state_at(&state, now_seconds);
     }
@@ -66,6 +65,12 @@ impl ClientPingMetrics {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn unix_wall_clock_time_seconds() -> f64 {
+    crate::platform::unix_seconds()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn unix_wall_clock_time_seconds() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

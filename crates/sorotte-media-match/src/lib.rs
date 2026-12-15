@@ -1,21 +1,30 @@
 mod anchors;
+#[cfg(not(target_arch = "wasm32"))]
 mod audio_v3;
+#[cfg(not(target_arch = "wasm32"))]
 mod diagnostic_harness;
+#[cfg(not(target_arch = "wasm32"))]
 mod diagnostics;
+mod exact;
+#[cfg(not(target_arch = "wasm32"))]
 mod extraction;
 mod identity;
 mod matching;
+#[cfg(not(target_arch = "wasm32"))]
 mod media_index;
+#[cfg(not(target_arch = "wasm32"))]
 mod report_compare;
 mod settings;
 mod timeline_v3;
 mod tuning;
 mod types;
+#[cfg(not(target_arch = "wasm32"))]
 mod v3_index;
 mod wire;
 
 // Anchor row types are public because they are part of `MediaFingerprintRecord`.
 pub use anchors::AudioAnchor;
+#[cfg(not(target_arch = "wasm32"))]
 pub use diagnostic_harness::{
     MediaMatchV3DiagnosticCandidateReport, MediaMatchV3DiagnosticCaseReport,
     MediaMatchV3DiagnosticDecisionReport, MediaMatchV3DiagnosticExpectation,
@@ -31,10 +40,13 @@ pub use diagnostic_harness::{
     resolve_media_match_v3_diagnostic_manifest, run_media_match_v3_diagnostic_manifest,
     validate_media_match_v3_diagnostic_manifest,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use diagnostics::{
     MediaMatchV3DiagnosticSummary, summarize_decision_v3_diagnostics,
     summarize_instrumented_record_v3_diagnostics, summarize_record_v3_diagnostics,
 };
+pub use exact::{ExactMatch, ExactMatches};
+#[cfg(not(target_arch = "wasm32"))]
 pub use extraction::{
     InstrumentedMediaFingerprint, MediaAudioStreamMetrics, MediaExtractionTimings,
     MediaFingerprintError, MediaFingerprintExtractionReport, MediaMatchToolPaths,
@@ -43,11 +55,13 @@ pub use extraction::{
 };
 pub use identity::normalize_media_path;
 pub use matching::{MediaMatchCandidateDecision, decide_media_match, rank_media_match_candidates};
+#[cfg(not(target_arch = "wasm32"))]
 pub use media_index::{
     MediaIndexBuildTransaction, MediaIndexCommitError, MediaIndexCommitOutcome,
     MediaIndexInventoryEntry, MediaIndexRecordReader, MediaIndexService, MediaIndexSession,
     MediaIndexSummary,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use report_compare::{
     MediaMatchV3ReportComparison, MediaMatchV3ReportComparisonSummary,
     MediaMatchV3ReportCompatibility, MediaMatchV3ReportCompatibilityOptions,
@@ -72,6 +86,7 @@ pub use types::{
 };
 // These result types are part of public diagnostic and service responses. Raw SQLite/index
 // operations remain private behind `MediaIndexService` and `MediaIndexSession`.
+#[cfg(not(target_arch = "wasm32"))]
 pub use v3_index::{
     MediaMatchV3RetrievalStats, MediaMatchV3RetrievedCandidate, MediaMatchV3SaveStats,
     MediaMatchV3SqliteObjectBytes, MediaMatchV3SqliteRowCount, MediaMatchV3SqliteSizeReport,

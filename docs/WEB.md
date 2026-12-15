@@ -72,7 +72,7 @@ The first local video or Plex selection starts the room playlist automatically. 
 
 Configure **Media sources** before or after joining. Sorotte checks the current selection on join, when the room changes videos and when a source becomes available. Explicit copies chosen for a row take precedence. Otherwise the tab waits for local scans to finish and checks the following sources in order.
 
-1. **Local folders** are scanned recursively. A Plex entry supplies the original filename even if the playlist shows a title. Sorotte checks the byte count when available, prefers an exact filename and accepts a unique case-insensitive match. It skips unavailable files and ambiguous matches.
+1. **Local folders** are scanned recursively. Sorotte tries the original filename in a Plex entry before its title. It skips inaccessible files and checks the byte count when available. For each name the browser prefers an exact case match, then the earlier folder in the list, then the shallower path. If equally ranked files remain, Sorotte leaves the choice open and checks Plex.
 2. **Plex** uses the viewer’s selected server. A Plex reference on that server identifies a specific library item. Sorotte checks its versions against the file details. For another server or a local playlist entry, it searches the selected server by filename. A renamed file can match by unique byte count and a duration within one second. When the server returns several possible copies or incomplete results, choose a version or search by title.
 
 The selected Plex server can receive the filename and byte count. Automatic matching also works for older hosts sharing one unambiguous filename. Resolving a video leaves the playlist and room clock alone. To override the result, use **Change my copy** or **Browse Plex**. The browser preview has no content fingerprinting or fuzzy episode matching.
@@ -93,14 +93,17 @@ Plex credentials are kept in the current tab. The browser remembers a random Ple
 
 The gateway forwards one bounded text frame per protocol line, with one upstream connection per tab and a 64-connection limit. The server retains playback authority. The browser uses the Syncplay-compatible guest protocol, including ping replies, state acknowledgements, transport revisions, roster, chat and manual readiness. Coordinated starts, participant telemetry, controlled-room administration and advanced recovery remain desktop features. A reconnect pauses local playback until fresh room state arrives. Browser autoplay restrictions may require a click to resume.
 
-The WebAssembly adapter compiles the existing Rust playback coordinator source directly because the complete client-core dependency graph includes native HTTP, SQLite and extraction tools. Native adapter tests use the public client-core API. JavaScript applies commands and returns observations from the media element. The thin browser session and steady-state drift threshold are specific to this prototype.
+Each tab runs the desktop Rust client libraries compiled to WebAssembly. `sorotte-protocol` decodes room messages. `ClientSession` in `sorotte-client-core` maintains playlist and playback revisions, projects the room clock and handles local commands and drift correction. Both players use `PlaybackCoordinator` to track commands against observed playback. The browser adapter sets its own tolerance for settling after a pause.
+
+Both clients use `sorotte-client-core::media_resolution` for source priority and search names, `sorotte-media-match::ExactMatches` for local ranking and `sorotte-plex` for playlist references, filename matching and version selection. The web adapter requires complete Plex search results and skips automatic selection when file details conflict. Browser JavaScript handles permissions, folder enumeration, HTTP requests, WebSockets and audio and video playback. Native HTTP, SQLite, fingerprint extraction and mpv IPC stay on desktop.
 
 ```sh
 cargo test --locked -p sorotte-web
 cargo clippy --locked -p sorotte-web --lib --release --target wasm32-unknown-unknown -- -D warnings
+cargo build --locked --release -p sorotte-web --lib --target wasm32-unknown-unknown
 cargo build --locked -p sorotte-cli -p sorotte-web -p sorotte-server
 node --test scripts/web-plex-match.test.mjs
 node scripts/web-smoke.cjs
 ```
 
-Install the web dependencies and build the WebAssembly player before running the smoke test. Use Node 22 or later with Playwright available to Node, Chromium, FFmpeg with libvpx and E-AC-3, and mpv 0.42 or newer. The optional `CHROMIUM`, `FFMPEG` and `MPV` variables select executables. The smoke test uses isolated loopback ports, synthetic clips, temporary browser profiles and a real CLI and mpv with null outputs. It exercises folder persistence, late joins, audio levels, source priority, gateway restarts and intercepted Plex responses. Screenshots and test media are left under `target/web-smoke-*`.
+Both Node checks use the release WebAssembly build. Rebuild it after changing the shared Rust code. The session and matching tests load it directly in Node. The smoke test also needs the web dependencies, Node 22 or later with Playwright available to Node, Chromium, FFmpeg with libvpx and E-AC-3, and mpv 0.42 or newer. The optional `CHROMIUM`, `FFMPEG` and `MPV` variables select executables. The smoke test uses isolated loopback ports, synthetic clips, temporary browser profiles and a real CLI and mpv with null outputs. It exercises folder persistence, late joins, audio levels, source priority, gateway restarts and intercepted Plex responses. Screenshots and test media are left under `target/web-smoke-*`.

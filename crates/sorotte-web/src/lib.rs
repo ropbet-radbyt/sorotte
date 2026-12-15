@@ -3,24 +3,17 @@
 //! HTMLMediaElement observations. A successful call is not evidence of playback.
 #![cfg(any(target_arch = "wasm32", test))]
 
-use sorotte_player_api::PlayerTransportPhase;
+mod browser;
+mod matching;
+
+use sorotte_player_api::{PlayerPlaybackTelemetryUpdate, PlayerTransportPhase};
 use std::{cell::RefCell, collections::VecDeque};
 
-// The desktop runtime pulls in SQLite, blocking Plex HTTP and native media
-// extraction. Compile the same dependency-free coordinator source on the web
-// until client-core exposes a portable build. Tests use its public native API.
-#[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
-mod core_playback {
-    include!("../../sorotte-client-core/src/playback_coordinator.rs");
-}
-use core_playback::{
+use sorotte_client_core::{
     CoordinatorCommandId, CoordinatorPlayerCommand as Command, DesiredRoomPlayback,
     DesiredRoomPlaybackUpdateKind, LogicalMediaId, MediaTransportKind, PlaybackCoordinator,
     PlaybackCoordinatorAction as Action, PlaybackCoordinatorConfig, PlayerTransportObservation,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use sorotte_client_core as core_playback;
 
 struct Viewer {
     player: PlaybackCoordinator,
@@ -94,6 +87,14 @@ impl Viewer {
         let paused = flags & 1 != 0;
         let seeking = flags & 2 != 0;
         let waiting = flags & 4 != 0;
+        browser::BROWSER.with_borrow_mut(|app| {
+            app.session.apply_player_playback_telemetry_update(
+                &PlayerPlaybackTelemetryUpdate::default()
+                    .with_paused(paused)
+                    .with_position_seconds(position)
+                    .with_playback_rate(rate),
+            );
+        });
         let phase = if seeking {
             PlayerTransportPhase::Seeking
         } else if waiting {
@@ -142,9 +143,55 @@ pub extern "C" fn sample(
     VIEWER.with_borrow_mut(|v| v.sample(now, position, flags, rate, restarts, buffered))
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn can_correct() -> bool {
+fn can_correct() -> bool {
     VIEWER.with_borrow(|v| !v.player.ordinary_correction_blocked())
+}
+
+/// Use the desktop desync policy between explicit seeks. During a media
+/// change, seek or buffer recovery the coordinator owns the correction.
+#[unsafe(no_mangle)]
+pub extern "C" fn align(
+    now: f64,
+    desired: f64,
+    current: f64,
+    paused: bool,
+    mut seek: bool,
+    settle: bool,
+) -> f64 {
+    let mut position = desired;
+    let mut rate = 0.0;
+    if !seek && can_correct() {
+        if settle && (current - desired).abs() > 0.18 {
+            seek = true;
+        } else if !paused {
+            browser::BROWSER.with_borrow_mut(|app| {
+                let session = &mut app.session;
+                let Some(mut state) = session.current_room_playstate().cloned() else {
+                    return;
+                };
+                state.position = Some(desired);
+                for action in session.runtime_actions_for_desync_correction_against_room_playstate(
+                    state,
+                    now,
+                    current,
+                    session.local_can_control().unwrap_or(false),
+                    false,
+                    true,
+                ) {
+                    match action {
+                        sorotte_client_core::ClientRuntimeAction::SetPosition(p) => {
+                            position = p;
+                            seek = true;
+                        }
+                        sorotte_client_core::ClientRuntimeAction::SetPlaybackRate(r) => rate = r,
+                        _ => {}
+                    }
+                }
+            });
+        }
+    }
+    room(now, position, paused, seek);
+    rate
 }
 
 // Action tags correspond to the dispatch loop in player.js.
