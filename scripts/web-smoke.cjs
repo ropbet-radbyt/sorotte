@@ -1,6 +1,7 @@
 // Real Sorotte server, two independent browser contexts, and the CLI attached to mpv.
 // All media and client settings are synthetic. Requires local debug builds.
 const { chromium } = require("playwright");
+const { dropFixture, dropFolder, plexLoginFixture } = require("./web-sources.cjs");
 const { spawn, execFileSync } = require("node:child_process");
 const { once } = require("node:events");
 const { createInterface } = require("node:readline");
@@ -406,12 +407,17 @@ async function plexFixture(url, tcp) {
             fs.copyFileSync(video, path.join(library, "Season 1", file));
         }
         await late.click("#manageSources");
-        await late.setInputFiles("#directory", library);
-        await late.getByText("3 videos", { exact: false }).waitFor();
         await late.click("#configurePlex");
         await late.click("#linkPlex");
         await late.waitForSelector("#search");
-        await late.click("#closePlex");
+        guestRequests.length = 0;
+        await late.reload();
+        await late.click("#manageSources");
+        await late.locator("#serverInfo").filter({ hasText: "Test server" }).waitFor();
+        assert(!guestRequests.includes("/api/v2/pins"));
+        await late.uncheck("#rememberFolder");
+        await dropFolder(late, library);
+        await late.getByText("3 videos", { exact: false }).waitFor();
         await late.click("#closeSources");
         await page.click("#ahead");
         await page.waitForFunction(() => document.querySelector("video").currentTime > 9);
@@ -503,7 +509,6 @@ async function audioFixture(url) {
 async function savedFolderFixture(url, context) {
     const page = await context.newPage();
     page.setDefaultTimeout(6000);
-    page.on("pageerror", error => errors.push(error.message));
     await page.goto(url);
     // Real browser directory handles, without granting a headless test access
     // to a user's filesystem. Only the native picker interaction is replaced.
@@ -526,12 +531,21 @@ async function savedFolderFixture(url, context) {
     await page.locator("#folders").getByText("1 video").waitFor();
     await page.click("#addFolder");
     await page.locator("#folders li").nth(1).getByText("1 video").waitFor();
+    // Simulate a restored directory that needs the user's permission again.
+    await page.addInitScript(() => {
+        const query = FileSystemHandle.prototype.queryPermission;
+        FileSystemHandle.prototype.queryPermission = function (mode) {
+            return this.name === "Shows" ? Promise.resolve("prompt") : query.call(this, mode);
+        };
+    });
     await page.reload();
     await page.click("#manageSources");
     await page.locator("#folders li").nth(1).getByText("1 video").waitFor();
     const folders = page.locator("#folders li");
     assert.match(await folders.first().innerText(), /^Shows/);
     assert.match(await folders.last().innerText(), /^Archive/);
+    await folders.first().getByRole("button", { name: "Allow access" }).click();
+    await folders.first().getByText("1 video").waitFor();
     await folders.last().getByRole("button", { name: "Remove" }).click();
     await folders.nth(1).waitFor({ state: "detached" });
     await page.evaluate(async () => {
@@ -576,7 +590,13 @@ async function run() {
     // Exercise handle storage in a normal profile. An empty path creates a
     // temporary profile that Playwright removes when this context closes.
     const context = await chromium.launchPersistentContext("", options);
-    try { await savedFolderFixture(url, context); }
+    context.setDefaultTimeout(8000);
+    context.on("page", page => page.on("pageerror", error => errors.push(error.message)));
+    try {
+        await savedFolderFixture(url, context);
+        await dropFixture(url, context, output);
+        await plexLoginFixture(url, context, output);
+    }
     finally { await context.close(); }
     browser = await chromium.launch(options);
     await audioFixture(url);

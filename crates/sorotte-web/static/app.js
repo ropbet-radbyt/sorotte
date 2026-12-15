@@ -21,7 +21,7 @@ let reconnects = 0;
 let lookup, haveRoster = false;
 const library = createLibrary(sourcesChanged, () => {
     for (const [key, copy] of copies) if (copy.plex) copies.delete(key);
-    if (player.selection?.plex) retireMedia("Disconnected from Plex.");
+    if (player?.selection?.plex) retireMedia("Disconnected from Plex.");
     sourcesChanged();
 });
 const folders = createFolders(sourcesChanged);
@@ -252,9 +252,7 @@ function cancelLookup() {
 }
 
 function sourcesChanged() {
-    el("serverInfo").textContent = library.server ? "Connected to " + library.server + " for this tab." :
-        library.connected ? "Choose a server to enable matching." :
-            "When connected, the selected server receives the room filename and, if needed, its size.";
+    el("serverInfo").textContent = library.status;
     el("configurePlex").textContent = library.connected ? "Manage Plex" : "Connect Plex";
     cancelLookup();
     resolveCurrent();
@@ -465,7 +463,6 @@ function leave(error = "") {
     cancelLookup();
     player.suspend();
     player.unload();
-    library.disconnect();
     sourcesChanged();
     members.clear();
     copies.clear();

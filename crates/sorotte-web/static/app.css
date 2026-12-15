@@ -95,7 +95,31 @@ dialog{width:min(510px,94%);padding:24px;color:var(--light)}
 dialog::backdrop{background:#03060bbd}
 dialog .heading{margin-top:0}
 dialog .actions{margin-top:16px}
-#sources h3{font-size:15px;margin:24px 0 4px}
+#sources .heading{margin-bottom:14px}
+#sources h2{font-size:19px}
+#sources h3{font-size:16px;margin:0}
+#sources p,#sources details,#plexStorage,.remember{font-size:14px}
+#sources p{overflow-wrap:anywhere;text-wrap:pretty}
+#folderDrop{display:grid;justify-items:center;gap:9px;padding:20px 18px;border:1.5px dashed #50958e;background:#13282f;border-radius:12px;text-align:center}
+#folderDrop.active{background:#203f42;outline:2px solid var(--mint);outline-offset:2px}
+#folderDrop svg{color:var(--mint)}
+#folderDrop h3{font-size:17px;font-weight:600}
+#folderDrop p{color:#b7d1d4;max-width:360px}
+#addFolder{margin:4px 0}
+.remember{display:flex;gap:8px;align-items:center;cursor:pointer;color:var(--light);margin:0;font-weight:500}
+.remember input[type=checkbox]{flex:none;width:16px;height:16px;margin:0;accent-color:var(--mint)}
+#sources .sharing,#sources details,#plexPreference{margin-top:14px}
+#sources summary{color:var(--mint);cursor:pointer;width:fit-content}
+#sources summary:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+#sources details p{margin:9px 0}
+#braveHelp ol{list-style:decimal;padding-left:22px;color:var(--soft)}
+#braveHelp li{display:list-item;margin:6px 0;overflow-wrap:anywhere}
+#braveHelp strong{font-weight:550;color:var(--light)}
+#sources code{color:var(--light);user-select:all}
+#sources .plexSource{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:18px;margin-top:22px}
+.plexSource div{flex:1;min-width:155px}
+.plexSource button,#sessionFolder{font-size:14px;padding:8px 13px}
+#plexStorage:not(:empty){margin-top:8px}
 #folders li{padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
 #folders div{flex:1;min-width:110px;overflow-wrap:anywhere}
 #folders small{display:block}
@@ -113,6 +137,8 @@ aside{height:480px}
 header{height:68px}
 }
 @media(max-width:640px){
+#sources{padding:18px}
+#sources .plexSource{align-items:flex-start;flex-direction:column}
 header:has(#roomBar:not([hidden])){height:auto;flex-wrap:wrap;padding:12px 0}
 #roomBar{width:100%;justify-content:space-between}
 :root{font-size:14px}

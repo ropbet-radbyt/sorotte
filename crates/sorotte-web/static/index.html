@@ -100,24 +100,44 @@
   </main>
   <dialog id="sources" aria-labelledby="sourcesTitle">
     <div class="heading"><h2 id="sourcesTitle">Media sources</h2><button class="quiet" id="closeSources">Done</button></div>
-    <p>Sorotte looks for the room’s video in your folders first, then on your connected Plex server.</p>
-    <h3>Local folders</h3>
-    <p>Subfolders are included. The room sees each matched file’s name, size and duration. Your folder paths and other files stay private.</p>
-    <ul id="folders"></ul>
-    <div class="actions">
-      <button id="addFolder" class="primary">Add folder</button>
-      <button id="sessionFolder">Add folder for this tab</button>
-      <input type="file" id="directory" webkitdirectory multiple hidden>
+    <div id="folderDrop">
+      <svg viewBox="0 0 40 36" width="38" height="34" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 28V7Q3 4 6 4H15L20 9H34Q37 9 37 12V28Q37 31 34 31H6Q3 31 3 28Z"/><path d="M4 14H36"/></svg>
+      <h3>Drop a media folder here</h3>
+      <p>Sorotte can read the folder and its subfolders. Your files and folder list stay on this device.</p>
+      <p id="temporaryFolders" hidden>Dropped folders last until you reload or close this tab.</p>
+      <button id="addFolder" class="primary" hidden>Choose folder</button>
+      <label class="remember" id="folderPreference" hidden><input type="checkbox" id="rememberFolder" checked>Remember folders in this browser</label>
     </div>
+    <p class="sharing">The room sees the current video’s name, size and duration.</p>
+    <ul id="folders"></ul>
     <p id="folderInfo" role="status"></p>
-    <h3>Plex</h3>
-    <p id="serverInfo"></p>
-    <div class="actions"><button id="configurePlex">Connect Plex</button></div>
+    <details id="braveHelp">
+      <summary>Remembering folders in Brave</summary>
+      <p>Brave has an optional browser-wide setting that lets sites ask for file access.</p>
+      <ol>
+        <li>In a new tab, paste <code>brave://flags/#file-system-access-api</code> into the address bar.</li>
+        <li>Set <strong>File System Access API</strong> to <strong>Enabled</strong> and relaunch Brave.</li>
+        <li>Return here, check <strong>Remember folders in this browser</strong> and use <strong>Choose folder</strong>.</li>
+      </ol>
+      <p>If Brave needs permission again, select <strong>Allow access</strong> next to the folder.</p>
+    </details>
+    <details id="alternatePicker">
+      <summary>Use the folder picker instead</summary>
+      <p>Your browser may ask to “Upload” every file in the folder. Confirming lets this page read them. Sorotte scans them on this device for this tab only.</p>
+      <button id="sessionFolder">Choose a folder for this tab</button>
+      <input type="file" id="directory" webkitdirectory multiple hidden>
+    </details>
+    <div class="plexSource">
+      <div><h3>Plex</h3><p id="serverInfo" role="status"></p></div>
+      <button id="configurePlex">Connect Plex</button>
+    </div>
   </dialog>
   <dialog id="library">
     <div class="heading"><h2>Plex</h2><button class="quiet" id="closePlex">Close</button></div>
     <p id="plexStatus" role="status"></p>
-    <div class="actions"><button id="linkPlex" class="primary">Sign in with Plex</button><a id="authorize" target="_blank" rel="noopener noreferrer" hidden>Continue on Plex</a><button id="unlink" hidden>Disconnect</button></div>
+    <label class="remember" id="plexPreference" hidden><input type="checkbox" id="rememberPlex" checked>Stay signed in on this browser</label>
+    <p id="plexStorage"></p>
+    <div class="actions"><button id="linkPlex" class="primary" hidden>Sign in with Plex</button><a id="authorize" target="_blank" rel="noopener noreferrer" hidden>Continue on Plex</a><button id="retryPlex" hidden>Retry connection</button><button id="unlink" hidden>Disconnect</button></div>
     <form id="search" hidden>
       <label>Server<select id="servers"></select></label>
       <div class="actions" id="plexQuery"><input type="search" required maxlength="120" aria-label="Search Plex" id="query" placeholder="Movie or episode title"><button>Search</button></div>

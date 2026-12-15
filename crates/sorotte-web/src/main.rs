@@ -176,6 +176,10 @@ fn router(site: Site) -> Router {
             asset!("folders.js", "text/javascript; charset=utf-8"),
         )
         .route(
+            "/storage.js",
+            asset!("storage.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
             "/player.js",
             asset!("player.js", "text/javascript; charset=utf-8"),
         )

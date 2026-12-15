@@ -1,4 +1,6 @@
 import { call } from "./core.js";
+import { savedFolders } from "./storage.js";
+
 // Index basenames only. Resolve a file handle when its name is requested, so
 // scanning a large library doesn't have to open every video to read its size.
 const video = /\.(?:mkv|mp4|m4v|mov|webm|ogv|avi|mpg|mpeg|ts|m2ts|wmv|flv)$/i;
@@ -30,30 +32,57 @@ export async function localMatch(target, roots) {
     return match.index == null ? match : { copy: copies[match.index] };
 }
 
-// Only directory handles are stored. The index lives in memory and is rebuilt
-// after the browser confirms read permission for this origin.
-function savedFolders(action) {
-    return new Promise((resolve, reject) => {
-        const request = indexedDB.open("sorotte-folders", 1);
-        request.onupgradeneeded = () => request.result.createObjectStore("folders");
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-            const db = request.result;
-            try {
-                const tx = db.transaction("folders", "readwrite");
-                const result = action(tx.objectStore("folders"));
-                tx.oncomplete = () => resolve(result.result);
-                tx.onabort = () => reject(tx.error);
-            } catch (error) { reject(error); }
-            finally { db.close(); }
-        };
-    });
+// Adapt dropped directory entries in browsers without File System Access.
+// A reader can return small batches. Only an empty batch ends the directory.
+function tabDirectory(directory) {
+    return {
+        kind: "directory", name: directory.name,
+        async *values() {
+            const reader = directory.createReader();
+            while (true) {
+                const entries = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+                if (!entries.length) return;
+                for (const entry of entries) {
+                    if (entry.isDirectory) yield tabDirectory(entry);
+                    else if (entry.isFile) yield {
+                        kind: "file", name: entry.name,
+                        getFile: () => new Promise((resolve, reject) => entry.file(resolve, reject)),
+                    };
+                }
+            }
+        },
+    };
+}
+
+// Ask for both representations while the drop event is live. A browser may
+// expose the handle API but leave it pending even for a readable folder.
+function droppedDirectory(item, remember) {
+    const entry = item.webkitGetAsEntry?.();
+    const fallback = entry?.isDirectory ? tabDirectory(entry) : null;
+    if (entry?.isFile || (!remember && fallback) || !item.getAsFileSystemHandle) {
+        return Promise.resolve(fallback);
+    }
+    try {
+        const handle = item.getAsFileSystemHandle();
+        return new Promise(resolve => {
+            const timeout = setTimeout(() => resolve(fallback), 2000);
+            handle.then(value => resolve(value?.kind === "directory" ? value : fallback),
+                () => resolve(fallback)).finally(() => clearTimeout(timeout));
+        });
+    } catch { return Promise.resolve(fallback); }
 }
 
 export function createFolders(changed) {
     const el = id => document.getElementById(id);
     const roots = [];
+    const canPick = typeof window.showDirectoryPicker === "function";
+    // Brave exposes getAsFileSystemHandle when the picker flag is enabled,
+    // but on a drop it can stall and block further input. Use directory
+    // entries for this tab and reserve persistent access for the picker.
+    const brave = Boolean(navigator.brave);
+    const remember = () => canPick && el("rememberFolder").checked;
     let restoring = true;
+    let adding = 0;
     let lastOrder = 0;
     const info = text => { el("folderInfo").textContent = text; };
 
@@ -72,7 +101,7 @@ export function createFolders(changed) {
             const name = document.createElement("div");
             name.textContent = root.name;
             const status = document.createElement("small");
-            status.textContent = root.status;
+            status.textContent = root.status + (root.busy || root.removing ? "" : root.saved ? " · Saved" : " · This tab");
             name.append(status);
             row.append(name);
             if (root.handle && !root.busy && !root.removing) {
@@ -80,11 +109,15 @@ export function createFolders(changed) {
             }
             if (!root.removing && !root.saving) row.append(button("Remove", async () => {
                 root.removing = true;
-                root.status = "Removing…";
                 render();
-                if (root.handle) {
+                if (root.saved) {
                     try { await savedFolders(store => store.delete(root.id)); }
-                    catch { info("Couldn’t remove this folder from browser storage."); }
+                    catch {
+                        root.removing = false;
+                        info("Couldn’t forget this folder. Check browser storage and try again.");
+                        render();
+                        return;
+                    }
                 }
                 roots.splice(roots.indexOf(root), 1);
                 render();
@@ -112,11 +145,13 @@ export function createFolders(changed) {
         }
         try {
             const mode = { mode: "read" };
-            const permission = await (prompt ? root.handle.requestPermission(mode) : root.handle.queryPermission(mode));
+            const handle = root.handle;
+            const permission = !handle.queryPermission ? "granted" :
+                await (prompt ? handle.requestPermission(mode) : handle.queryPermission(mode));
             root.needsAccess = permission !== "granted";
             if (root.needsAccess) root.status = "Waiting for permission";
             else {
-                await walk(root.handle);
+                await walk(handle);
                 root.status = count + (count === 1 ? " video" : " videos");
             }
         } catch {
@@ -128,30 +163,95 @@ export function createFolders(changed) {
         }
     }
 
-    async function add() {
-        info("");
-        try {
-            const handle = await window.showDirectoryPicker({ id: "sorotte-media", mode: "read" });
-            await restored;
-            for (const root of roots) {
-                if (root.handle && await handle.isSameEntry(root.handle)) return scan(root);
+    async function add(handle, persist) {
+        let root;
+        for (const candidate of roots) {
+            if (candidate.handle?.isSameEntry && handle.isSameEntry && await handle.isSameEntry(candidate.handle)) {
+                if (candidate.busy || candidate.removing) return;
+                root = candidate;
+                break;
             }
-            lastOrder = Math.max(lastOrder + 1, Date.now());
-            const root = { id: crypto.randomUUID(), handle, name: handle.name, index: new Map(),
-                order: lastOrder, saving: true, busy: true, status: "Saving…" };
+        }
+        if (!root) {
+            root = { handle, name: handle.name, index: new Map() };
             roots.push(root);
+        }
+        if (persist && !root.saved && handle.queryPermission) {
+            lastOrder = Math.max(lastOrder + 1, Date.now());
+            root.id = crypto.randomUUID();
+            root.busy = true;
+            root.status = "Saving…";
+            root.saving = true;
             render();
-            try { await savedFolders(store => store.put({ handle, id: root.id, order: root.order }, root.id)); }
-            catch { info("This browser can only keep the folder in this tab."); }
+            const record = { handle, id: root.id, order: lastOrder };
+            try {
+                await savedFolders(store => store.put(record, root.id));
+                root.saved = true;
+            } catch { info("Couldn’t save folder access. This folder is available in this tab only."); }
             root.saving = false;
-            scan(root);
-        } catch (error) {
-            if (error.name !== "AbortError") info("Couldn’t open that folder. Try adding it for this tab.");
+        } else if (persist && !root.saved) {
+            info("Dropped folder available in this tab only. Try Choose folder to remember it.");
+        }
+        scan(root);
+    }
+
+    async function addAll(promises, persist) {
+        adding++;
+        info("Opening folders…");
+        render();
+        try {
+            const directories = (await Promise.all(promises)).filter(Boolean);
+            await restored;
+            info(directories.length ? "" : "Drop a folder here. To add individual videos, use the room playlist.");
+            for (const folder of directories) await add(folder, persist);
+        } catch {
+            info("Couldn’t open that folder. Check access or try the folder picker.");
+            el("alternatePicker").hidden = false;
+        } finally {
+            adding--;
+            render();
         }
     }
 
-    el("addFolder").hidden = !window.showDirectoryPicker;
-    el("addFolder").onclick = add;
+    el("addFolder").hidden = el("folderPreference").hidden = !canPick;
+    el("alternatePicker").hidden = canPick;
+    el("braveHelp").hidden = canPick && !brave;
+    el("temporaryFolders").hidden = canPick && !brave;
+    if (canPick && brave) {
+        el("temporaryFolders").textContent = "Drops last for this tab only. Use Choose folder to remember a folder in Brave.";
+    }
+    el("addFolder").onclick = async () => {
+        info("");
+        try {
+            const handle = await window.showDirectoryPicker({ id: "sorotte-media", mode: "read" });
+            await addAll([handle], remember());
+        } catch (error) {
+            if (error.name !== "AbortError") {
+                el("alternatePicker").hidden = false;
+                info("Couldn’t open that folder. Try dropping it here or use the tab-only picker.");
+            }
+        }
+    };
+
+    const drop = el("folderDrop");
+    const sources = el("sources");
+    sources.ondragover = event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        drop.classList.add("active");
+    };
+    sources.ondragleave = event => {
+        if (!sources.contains(event.relatedTarget)) drop.classList.remove("active");
+    };
+    sources.ondrop = event => {
+        event.preventDefault();
+        drop.classList.remove("active");
+        const persist = remember() && !brave;
+        const items = Array.from(event.dataTransfer.items).filter(item => item.kind === "file");
+        addAll(items.map(item => droppedDirectory(item, persist)), persist);
+    };
+
     el("sessionFolder").onclick = () => el("directory").click();
     el("directory").onchange = event => {
         const files = event.target.files;
@@ -161,18 +261,18 @@ export function createFolders(changed) {
         for (const file of files) indexFile(index, file, file.webkitRelativePath.split("/").length - 1);
         event.target.value = "";
         const count = [...index.values()].reduce((n, items) => n + items.length, 0);
-        roots.push({ name, index, status: count + (count === 1 ? " video" : " videos") + " · This tab" });
+        roots.push({ name, index, status: count + (count === 1 ? " video" : " videos") });
+        info("");
         render();
     };
 
     const restored = savedFolders(store => store.getAll()).then(rows => {
-        // IndexedDB returns UUID key order. Keep older rows in their previous
-        // order and restore new folders by the priority used during setup.
+        // IndexedDB returns UUID key order. Existing folders keep their order.
         rows.sort((a, b) => (a.order || 0) - (b.order || 0));
         for (const { id, handle, order = 0 } of rows) {
             lastOrder = Math.max(lastOrder, order);
             if (!handle || roots.some(root => root.id === id)) continue;
-            const root = { id, handle, name: handle.name, index: new Map() };
+            const root = { id, handle, name: handle.name, saved: true, index: new Map() };
             roots.push(root);
             scan(root);
         }
@@ -180,7 +280,7 @@ export function createFolders(changed) {
         .finally(() => { restoring = false; render(); });
 
     return {
-        get busy() { return restoring || roots.some(root => root.busy || root.removing); },
+        get busy() { return restoring || adding > 0 || roots.some(root => root.busy || root.removing); },
         get needsAccess() { return roots.some(root => root.needsAccess); },
         match: target => localMatch(target, roots),
     };

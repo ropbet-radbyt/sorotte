@@ -83,11 +83,23 @@ The browser supports adding and selecting items. Use the desktop client to reord
 
 The local video and folder index stay on the viewer's machine. The tab sends the room server its display name, playlist entries, the playing file's base name, size and duration, readiness, messages and playback requests. Someone in the room can request a filename by selecting it, so choose folders and rooms you trust. The browser cannot stream from another viewer or control native mpv.
 
-**Add folder** saves a read-only directory handle in this browser’s IndexedDB when supported. On reload Sorotte checks permission before scanning. Use **Allow access** if permission expired, **Rescan** after adding files or **Remove** to forget a folder. **Add folder for this tab** works without persistent handles and lasts until the tab reloads or closes. Individual file selections are cleared on leaving. Scanning a folder never adds its contents to the room playlist.
+### Local folders
+
+Drop a folder into **Media sources** or use **Choose folder**. Sorotte scans subfolders and opens matching videos locally. Scanning never adds files to the playlist. Each row shows **Saved** or **This tab**. To use a folder until the tab reloads or closes, turn off **Remember folders in this browser** before adding it.
+
+Where supported, Sorotte saves a read-only folder reference in IndexedDB. The browser decides whether it needs permission again. Use **Allow access** to reconnect a folder, **Rescan** after adding files or **Remove** to forget the folder. A browser without reusable folder references can still scan a dropped folder. The alternative picker may ask to “Upload” the entire folder. Confirming gives the page access to those files. Sorotte keeps the scan on this device.
+
+Brave drops last for this tab only. To remember a folder in desktop Brave, paste `brave://flags/#file-system-access-api` into the address bar, set **File System Access API** to **Enabled** and relaunch Brave. This [optional Brave flag](https://github.com/brave/brave-browser/issues/18979) lets sites ask for file access across the browser. Return to **Media sources**, check **Remember folders in this browser** and use **Choose folder**.
+
+### Plex
 
 **Browse Plex** opens a sign-in flow using Plex's PIN service. After authorizing in the other tab, choose a server, then search for a movie, show or episode. Each viewer needs their own access. The prototype uses HTTPS `*.plex.direct` connections and the original, single-part media file. Direct Play depends on the browser's codec, track and container support. Secure server reachability, browser local-network permission, cross-origin access and Plex remote access policy can also affect playback. No transcoding, subtitle conversion, watch-history updates or Plex relay support is included.
 
-Plex credentials are kept in the current tab. The browser remembers a random Plex device identifier so that signing in again does not register another device. The video request to Plex includes a token in its URL, so treat browser network traces and Plex access logs as private. Disconnecting clears the tab's Plex connection and unloads its Plex video. It does not revoke an authorization on plex.tv.
+**Stay signed in on this browser** is on by default. Turn it off on a shared computer to keep access in this tab only. Leaving a room keeps Plex connected. Reopening the same Sorotte address restores the account and asks Plex for fresh server access. If the previously selected server is missing, choose a replacement before automatic searches resume. A temporary network error leaves the saved login available for **Retry connection**. If Plex rejects the account token, sign in again.
+
+Sorotte stores the selected server identifier and an encrypted account token with a non-extractable Web Crypto key in this site's IndexedDB. Code running on the same origin can use that key. Only save access in a trusted browser and on a trusted Sorotte site. The browser also remembers a random Plex device identifier. Server tokens and playback URLs stay in memory. Video requests to Plex include a token in the URL, so keep network traces and Plex access logs private. The Sorotte gateway and room server do not receive Plex credentials.
+
+Use **Media sources → Manage Plex → Disconnect** to remove the saved sign-in and stop Plex playback in tabs using that login. This does not revoke the device authorization on Plex. Clearing this site's data removes both remembered folders and the saved account. Changing the host, scheme or port opens a separate set of browser settings.
 
 ## Implementation and checks
 
