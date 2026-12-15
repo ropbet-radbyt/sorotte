@@ -11,8 +11,13 @@ el("room").value = (params.get("room") || "").slice(0, 35);
 el("name").value = localName() || "Guest" + Math.floor(Math.random() * 9000 + 1000);
 let socket, player, identity, joined, retry, refresh, joining, features = {};
 let members = new Map(), playlist = [], selected = null, dragging = false;
+let playlistEpoch = null;
+// Files and authorized media URLs are local to this tab. A room entry is
+// only a reference. Never use a URL sent by another viewer as a video source.
+const copies = new Map();
 let reconnects = 0;
-const library = createLibrary(openMedia, () => {
+const library = createLibrary(media => useCopies([media]), () => {
+    for (const [key, copy] of copies) if (copy.plex) copies.delete(key);
     if (player.selection?.plex) retireMedia("Disconnected from Plex.");
 });
 
@@ -30,8 +35,10 @@ function setControls() {
     el("ready").textContent = ready ? "Ready ✓" : "Ready";
     el("ready").setAttribute("aria-pressed", String(ready));
     el("ready").disabled = !active || features.readiness === false;
-    el("sharePlex").hidden = !(active && player.media.plex && !playlist.length &&
-        features.sharedPlaylists && features.sorottePlexPlaylistUris);
+    el("addPlex").hidden = !features.sorottePlexPlaylistUris;
+    for (const id of ["choose", "replace", "addFiles", "addPlex"]) {
+        el(id).disabled = !connected();
+    }
     for (const id of ["position", "toggle", "back", "ahead"]) {
         el(id).disabled = !active || !player.target;
     }
@@ -72,7 +79,7 @@ function clearMedia(warning) {
     el("empty").hidden = false;
     el("transport").hidden = true;
     el("sourceBar").hidden = true;
-    el("title").textContent = "No video selected";
+    el("title").textContent = emptyTitle();
     el("status").textContent = "";
     setControls();
     note(warning);
@@ -154,43 +161,144 @@ function requestRoster() {
     refresh = setTimeout(() => { if (connected()) send({ List: null }); }, 80);
 }
 
+function roomEntry(file, plex) {
+    const name = file.split(/[\\/]/).pop().split("?")[0] || "Video";
+    return { file, name, plex, key: plex || file };
+}
+
+function entryForCopy(copy) {
+    if (!copy.plex) return roomEntry(copy.name);
+    const { machine, key } = copy.plex;
+    if (!features.sorottePlexPlaylistUris || !/^[a-zA-Z0-9_-]+$/.test(machine) || !/^\d+$/.test(key)) return null;
+    const hints = new URLSearchParams({ file: copy.name, size: copy.size });
+    if (copy.duration > 0) hints.set("duration", Math.round(copy.duration));
+    return roomEntry(copy.name, "plex://" + machine + "/metadata/" + key + "?" + hints);
+}
+
+function loadCopy(item, copy) {
+    openMedia({ ...copy, roomKey: item?.key, url: copy.file ? URL.createObjectURL(copy.file) : copy.url });
+}
+
+function addToRoom(sources) {
+    if (!connected() || !sources.length) return;
+    const next = [...playlist];
+    const additions = new Map();
+    for (const copy of sources) {
+        const item = entryForCopy(copy);
+        if (!item) return note("This server cannot share that Plex item.");
+        if (next.some(entry => entry.key === item.key)) continue;
+        next.push(item);
+        additions.set(item.key, copy);
+    }
+    if (!additions.size) return note("Those videos are already in the room playlist.");
+    if (next.length > 250 || next.reduce((n, item) => n + Array.from(item.key).length, 0) > 10000) {
+        return note("The room playlist is too long. Try adding fewer videos.");
+    }
+    for (const [key, copy] of additions) copies.set(key, copy);
+    // Keep desktop entries intact, including Plex identifiers, when appending.
+    // Only a new list needs an index. Resending the current index can replay it.
+    const playlistChange = { files: next.map(item => item.file) };
+    if (next.some(item => item.plex)) playlistChange.sorottePlexPlaylistUris = next.map(item => item.plex || null);
+    const set = { playlistChange };
+    if (!playlist.length) set.playlistIndex = { index: 0 };
+    note("");
+    send({ Set: set });
+}
+
+function useCopies(sources) {
+    if (!connected() || !sources.length) return;
+    if (!features.sharedPlaylists) return loadCopy(null, sources[0]);
+    if (!playlist.length) return addToRoom(sources);
+    const current = playlist[selected];
+    // An explicit single choice can be a differently named local version.
+    // A batch only binds matching filenames. Unmatched names stay private.
+    if (sources.length === 1 && current) {
+        copies.set(current.key, sources[0]);
+    } else {
+        const byName = new Map(sources.map(copy => [copy.name, copy]));
+        for (const item of playlist) {
+            if (byName.has(item.name)) copies.set(item.key, byName.get(item.name));
+        }
+    }
+    if (!current) return note("Choose a row in the room playlist.");
+    const copy = copies.get(current.key);
+    if (!copy) return note("Choose your copy of " + current.name + " to play the room selection.");
+    loadCopy(current, copy);
+}
+
+function selectItem(index) {
+    if (!connected()) return;
+    const playlistIndex = { index };
+    // Guard the change against a concurrent edit. Sorotte resets transport
+    // to paused at zero for an accepted, guarded selection.
+    if (playlist[selected] && Number.isSafeInteger(playlistEpoch)) {
+        playlistIndex.sorotteExpectedPlaylistIndex = selected;
+        playlistIndex.sorotteExpectedPlaylistEpoch = playlistEpoch;
+    }
+    send({ Set: { playlistIndex } });
+}
+
+function followSelection() {
+    const item = playlist[selected];
+    if (!item || item.key === player.selection?.roomKey) return;
+    if (player.selection) {
+        player.suspend();
+        retireMedia("");
+    }
+    const copy = copies.get(item.key);
+    if (copy) loadCopy(item, copy);
+    else note("");
+}
+
+function emptyTitle() {
+    return playlist[selected] ? "Waiting for your copy" : "No video selected";
+}
+
+function revealSelection() {
+    const list = el("items");
+    const row = list.children[selected];
+    if (row) list.scrollTop = row.offsetTop - list.offsetTop;
+}
+
 function showPlaylist() {
     el("items").replaceChildren();
     el("playlist").hidden = !playlist.length;
-    el("waiting").textContent = playlist[selected] ? "Room selection: " + playlist[selected].name : "Choose what to watch";
+    el("itemCount").textContent = playlist.length;
+    const current = playlist[selected];
+    if (!player.selection) el("title").textContent = emptyTitle();
+    el("waiting").textContent = current?.name || (playlist.length ? "Choose a playlist item" : "Choose what to watch");
+    el("choose").textContent = playlist.length ? "Open local copy" : "Open videos";
+    el("empty").querySelector(".plex").textContent = current?.plex ? "Open with Plex" : "Browse Plex";
+    el("sourceHint").textContent = playlist.length
+        ? "Open your copy or select several matching files at once. The room sees the file name, size and duration."
+        : "Open one or more videos to start the room playlist. Everyone plays their own copy. File names, sizes and durations are shared.";
     for (const [index, item] of playlist.entries()) {
         const row = document.createElement("li");
         const button = textNode("button", (index + 1) + ". " + item.name + (item.plex ? " · Plex" : ""));
         button.setAttribute("aria-current", String(index === selected));
         button.onclick = () => {
-            if (index !== selected) {
-                send({ Set: { playlistIndex: { index } } });
-            } else if (item.plex) library.open(item.plex);
+            if (index !== selected) selectItem(index);
+            else if (item.plex) library.open(item.plex);
             else el("file").click();
         };
         row.append(button);
         el("items").append(row);
     }
+    revealSelection();
 }
 
 function settings(set) {
     if (set.user || set.ready) requestRoster();
-    const previous = playlist[selected];
     if (set.playlistChange) {
         const change = set.playlistChange;
-        playlist = change.files.map((file, i) => ({
-            name: String(file).split(/[\\/]/).pop().split("?")[0] || "Video",
-            plex: change.sorottePlexPlaylistUris?.[i],
-        }));
+        playlist = change.files.map((file, i) => roomEntry(file, change.sorottePlexPlaylistUris?.[i]));
+        if (!playlist.length) selected = null;
     }
     if (set.playlistIndex) selected = set.playlistIndex.index;
     if (set.playlistIndex || set.playlistChange) {
-        const item = playlist[selected];
-        if (item && player.selection && item.name !== player.selection.name &&
-            (previous?.name !== item.name || previous?.plex !== item.plex)) {
-            retireMedia("The room changed video. Choose your copy to continue.");
-        }
+        playlistEpoch = (set.playlistIndex || set.playlistChange).sorottePlaylistEpoch;
         showPlaylist();
+        if (joined) followSelection();
         setControls();
     }
 }
@@ -244,9 +352,11 @@ function handle(message) {
         el("message").maxLength = features.maxChatMessageLength || 150;
         el("lobby").hidden = true;
         el("roomBar").hidden = el("session").hidden = false;
+        revealSelection();
         history.replaceState(null, "", location.pathname + "#" + new URLSearchParams({ room: identity.room }));
         document.title = identity.room + " · Sorotte";
         send({ List: null });
+        followSelection();
         shareMedia();
         setControls();
     }
@@ -307,7 +417,9 @@ function leave(error = "") {
     player.unload();
     library.disconnect();
     members.clear();
+    copies.clear();
     playlist = [];
+    playlistEpoch = null;
     selected = null;
     showPlaylist();
     clearMedia("");
@@ -357,23 +469,16 @@ el("chat").onsubmit = event => {
 el("ready").onclick = () => {
     send({ Set: { ready: { isReady: !members.get(identity.name)?.isReady, manuallyInitiated: true } } });
 };
-// Only seed an empty playlist. Never rewrite someone else's list or use a
-// credential-bearing Direct Play URL as an item identifier.
-el("sharePlex").onclick = () => {
-    const media = player.media;
-    if (!connected() || !media?.plex || playlist.length) return;
-    const { machine, key } = media.plex;
-    if (!/^[a-zA-Z0-9_-]+$/.test(machine) || !/^\d+$/.test(key)) return;
-    const hints = new URLSearchParams({ file: media.name, size: media.size, duration: Math.round(player.video.duration * 1000) });
-    const uri = "plex://" + machine + "/metadata/" + key + "?" + hints;
-    send({ Set: { playlistChange: { files: [media.name], sorottePlexPlaylistUris: [uri] }, playlistIndex: { index: 0 } } });
-};
 el("choose").onclick = el("replace").onclick = () => el("file").click();
-el("file").onchange = event => {
-    const file = event.target.files[0];
-    if (file) openMedia({ file, name: file.name, size: file.size, url: URL.createObjectURL(file) });
-    event.target.value = "";
-};
+el("addFiles").onclick = () => el("moreFiles").click();
+el("addPlex").onclick = () => library.open(null, media => addToRoom([media]));
+for (const [id, action] of [["file", useCopies], ["moreFiles", addToRoom]]) {
+    el(id).onchange = event => {
+        const files = Array.from(event.target.files, file => ({ file, name: file.name, size: file.size }));
+        event.target.value = "";
+        action(files);
+    };
+}
 for (const button of document.querySelectorAll(".plex")) button.onclick = () => library.open(playlist[selected]?.plex);
 el("resume").onclick = () => player.enable();
 el("toggle").onclick = toggle;

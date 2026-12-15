@@ -39,9 +39,9 @@
             <video id="video" playsinline hidden></video>
             <div id="empty" class="art">
               <h2 id="waiting">Choose what to watch</h2>
-              <p>Everyone plays their own copy. The room sees your file name, size and duration.</p>
+              <p id="sourceHint">Open one or more videos to start the room playlist. Everyone plays their own copy. File names, sizes and durations are shared.</p>
               <div class="actions">
-                <button class="primary" id="choose">Open video</button>
+                <button class="primary" id="choose">Open videos</button>
                 <button class="plex">Browse Plex</button>
               </div>
             </div>
@@ -66,18 +66,22 @@
             <button id="ready" aria-pressed="false" disabled>Ready</button>
           </div>
           <div class="actions" id="sourceBar" hidden>
-            <button id="replace">Change video</button>
+            <button id="replace">Change my copy</button>
             <button class="plex">Browse Plex</button>
-            <button id="sharePlex" hidden>Start room playlist with this Plex item</button>
           </div>
-          <input id="file" type="file" accept="video/*,.mp4,.mkv,.m4v,.webm,.mov,.ogv" hidden>
+          <input id="file" type="file" multiple accept="video/*,.mp4,.mkv,.m4v,.webm,.mov,.ogv" hidden>
+          <input id="moreFiles" type="file" multiple accept="video/*,.mp4,.mkv,.m4v,.webm,.mov,.ogv" hidden>
           <p id="notice" role="alert"></p>
-          <div id="playlist" hidden>
-            <h2>Room playlist</h2>
-            <ol id="items"></ol>
-          </div>
         </div>
         <aside>
+          <div id="playlist" hidden>
+            <div class="section-title"><h2>Room playlist</h2><span id="itemCount"></span></div>
+            <ol id="items" aria-label="Room playlist"></ol>
+            <div class="actions">
+              <button id="addFiles">Add videos</button>
+              <button id="addPlex">Add from Plex</button>
+            </div>
+          </div>
           <div class="section-title"><h2>In the room</h2><span id="count"></span></div>
           <ul id="people"></ul>
           <h2 class="section-title">Chat</h2>

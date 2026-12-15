@@ -98,6 +98,13 @@ async function viewer(url, name, width) {
     await page.fill("#name", name);
     await page.click("#connect");
     await page.waitForSelector("#session");
+    // The late joiner has not picked any files. The server must already have
+    // the first viewer's playlist and selection, independent of the roster.
+    if (name === "Bob") {
+        await page.waitForSelector('#items button[aria-current="true"]');
+        assert.deepEqual(await page.locator("#items button").allTextContents(), ["1. test.webm"]);
+        assert(await page.locator("#video").isHidden());
+    }
     await page.screenshot({ path: path.join(output, name + ".png"), fullPage: true });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setInputFiles("#file", video);
@@ -105,6 +112,65 @@ async function viewer(url, name, width) {
     await page.click("#ready");
     await page.waitForSelector('#ready[aria-pressed="true"]');
     return page;
+}
+
+async function playlistFixture(url) {
+    const files = ["One.webm", "Two.webm", "Three.webm", "Private.webm"].map(name =>
+        ({ name, mimeType: "video/webm", buffer: fs.readFileSync(video) }));
+    const first = await browser.newPage(), second = await browser.newPage();
+    const edits = [];
+    const row = (page, index) => page.locator("#items button").nth(index);
+    const current = (page, name) => page.waitForFunction(name =>
+        document.querySelector('#items button[aria-current="true"]')?.textContent.endsWith(name) &&
+        document.querySelector("#title").textContent === name && !document.querySelector("#toggle").disabled, name);
+    for (const page of [first, second]) {
+        page.setDefaultTimeout(6000);
+        page.on("pageerror", e => errors.push(e.message));
+        page.on("websocket", ws => ws.on("framesent", ({ payload }) => {
+            if (payload.includes("Private.webm")) errors.push("Unmatched local file disclosed");
+            const edit = JSON.parse(payload).Set?.playlistChange;
+            if (edit) edits.push(edit.files);
+        }));
+        await page.goto(url + "/#room=Episodes");
+        await page.fill("#name", page === first ? "Owner" : "Guest");
+        await page.click("#connect");
+        await page.waitForSelector("#session");
+        if (page === first) {
+            await page.setInputFiles("#file", files.slice(0, 2));
+            await current(page, "One.webm");
+            await row(page, 1).click();
+            await current(page, "Two.webm");
+            await page.click("#ahead");
+            await until("seek in second episode", () => page.evaluate(() => document.querySelector("video").currentTime > 9));
+        }
+    }
+    assert.deepEqual(await second.locator("#items button").allTextContents(), ["1. One.webm", "2. Two.webm"]);
+    assert.equal(await second.innerText("#waiting"), "Two.webm");
+    assert(await second.locator("#video").isHidden());
+    await second.setInputFiles("#file", [files[1], files[3], files[0]]);
+    await current(second, "Two.webm");
+    await until("late join at room time", () => second.evaluate(() => document.querySelector("video").currentTime > 9));
+    await second.setInputFiles("#moreFiles", [files[1], files[2]]);
+    await row(first, 2).waitFor();
+    assert.deepEqual(edits, [["One.webm", "Two.webm"], ["One.webm", "Two.webm", "Three.webm"]]);
+    assert.equal(await row(first, 1).getAttribute("aria-current"), "true");
+    assert(await first.evaluate(() => document.querySelector("video").currentTime > 9));
+    await first.screenshot({ path: path.join(output, "playlist.png") });
+    await row(second, 0).click();
+    for (const page of [first, second]) {
+        await current(page, "One.webm");
+        assert(await page.evaluate(() => document.querySelector("video").paused && document.querySelector("video").currentTime < 0.25));
+    }
+    await row(first, 2).click();
+    await current(second, "Three.webm");
+    await first.waitForSelector("#empty");
+    assert.equal(await first.innerText("#waiting"), "Three.webm");
+    await first.setInputFiles("#file", files[2]);
+    await current(first, "Three.webm");
+    assert.equal(edits.length, 2);
+    await first.close();
+    await second.close();
+    console.log("Late join at a nonzero row and position, local matching, append, shared selection and missing copy passed.");
 }
 
 async function plexFixture(url, tcp) {
@@ -115,9 +181,10 @@ async function plexFixture(url, tcp) {
         await once(host, "connect");
         const lines = createInterface({ input: host });
         const send = message => host.write(JSON.stringify(message) + "\n");
-        let selected = false;
+        let selected = false, shared;
         lines.on("line", line => {
             const message = JSON.parse(line);
+            if (message.Set?.playlistChange) shared = message.Set.playlistChange;
             if (message.Hello) send({ Set: {
                 playlistChange: { files: ["Example.webm"], sorottePlexPlaylistUris: ["plex://unitserver/metadata/321?file=Example.webm"] },
                 playlistIndex: { index: 0 },
@@ -160,9 +227,12 @@ async function plexFixture(url, tcp) {
                 }
                 if (req.headers()["x-plex-token"] === "server-secret") {
                     if (u.pathname === "/hubs/search") return respond({ MediaContainer: { Hub: [
-                        { Metadata: [{ title: "A movie", ratingKey: "321", type: "movie" }] }] } });
+                        { Metadata: [{ title: "A movie", ratingKey: "321", type: "movie" },
+                            { title: "The sequel", ratingKey: "456", type: "movie" }] }] } });
                     if (u.pathname === "/library/metadata/321") return respond({ MediaContainer: { Metadata: [
                         { Media: [{ Part: [{ file: "/private/Example.webm", key: "/library/parts/2/stream.webm", size: 1024 }] }] }] } });
+                    if (u.pathname === "/library/metadata/456") return respond({ MediaContainer: { Metadata: [
+                        { Media: [{ Part: [{ file: "/private/Sequel.webm", key: "/library/parts/3/stream.webm", size: 2048 }] }] }] } });
                 }
             }
             errors.push("Unexpected request for " + u.pathname);
@@ -177,20 +247,44 @@ async function plexFixture(url, tcp) {
         await page.getByText("Open room selection").click();
         await page.waitForSelector("#toggle:enabled");
         await page.waitForFunction(() => document.querySelector("#people").textContent.includes("Example.webm"));
-        send({ Set: { playlistChange: { files: [] } } });
-        await page.click("#sharePlex");
-        await page.waitForSelector('#items button[aria-current="true"]');
-        assert(sent.some(frame => frame.includes("plex://unitserver/metadata/321?")));
+        assert(!sent.some(frame => frame.includes("playlistChange")));
+        send({ Set: { playlistChange: { files: [] }, playlistIndex: { index: null } } });
+        await page.waitForSelector("#playlist", { state: "hidden" });
         await page.click("#sourceBar .plex");
         await page.fill("#query", "movie");
         await page.press("#query", "Enter");
-        await page.getByText("A movie").waitFor();
+        await page.getByText("A movie").click();
+        await page.waitForSelector('#items button[aria-current="true"]');
+        await until("Plex selection received by desktop", () =>
+            shared?.sorottePlexPlaylistUris?.[0]?.startsWith("plex://unitserver/metadata/321?file=Example.webm&size="));
+        const reference = shared.sorottePlexPlaylistUris[0];
+        await page.setInputFiles("#moreFiles", video);
+        await until("append preserves Plex identifier", () => shared.files.length === 2);
+        assert.deepEqual(shared.sorottePlexPlaylistUris, [reference, null]);
+        await page.click("#addPlex");
+        await page.fill("#query", "sequel");
+        await page.press("#query", "Enter");
+        await page.getByText("The sequel").click();
+        await until("append Plex to mixed playlist", () => shared.files.length === 3);
+        assert.equal(shared.sorottePlexPlaylistUris[0], reference);
+        assert.match(shared.sorottePlexPlaylistUris[2], /^plex:\/\/unitserver\/metadata\/456\?/);
+        assert.equal(await page.innerText("#title"), "Example.webm");
+        const late = await browser.newPage();
+        late.setDefaultTimeout(6000);
+        await late.goto(page.url());
+        await late.click("#connect");
+        await late.waitForSelector('#items button[aria-current="true"]');
+        assert.deepEqual(await late.locator("#items button").allTextContents(),
+            ["1. Example.webm · Plex", "2. test.webm", "3. Sequel.webm · Plex"]);
+        assert(await late.getByText("Open with Plex").isVisible());
+        await late.close();
+        await page.click("#sourceBar .plex");
         await page.click("#unlink");
         await page.waitForSelector("#video", { state: "hidden" });
         await page.close();
         assert(requests.includes("/library/parts/2/stream.webm"));
         assert(!/account-secret|server-secret|plex\.direct|\/private\//.test(sent.join("")));
-        console.log("Plex fixture passed: pre-join playlist, PIN, discovery, Direct Play, search and private credentials.");
+        console.log("Plex fixture passed: desktop and browser playlists, late join, PIN, Direct Play and private credentials.");
     } finally {
         host.destroy();
     }
@@ -218,6 +312,8 @@ async function run() {
     assert.equal(response.statusCode, 403);
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, headless: true,
         args: ["--mute-audio", "--disable-gpu"] });
+    await playlistFixture(url);
+    await plexFixture(url, tcp);
     const alice = await viewer(url, "Alice", 1350);
     const bob = await viewer(alice.url(), "Bob", 390);
     await until("two ready guests", () => alice.locator("#people .yes").count().then(n => n === 2));
@@ -237,9 +333,13 @@ async function run() {
     const pipe = process.platform === "win32" ? "\\\\.\\pipe\\sorotte-web-" + process.pid : path.join(output, "mpv.sock");
     const command = await mpv(pipe);
     start(bin("sorotte-cli"), ["--no-gui", "--no-store", "--config-root", output, "-a", "127.0.0.1:" + tcp,
-        "-n", "Desktop", "-r", "Screening", video], { SOROTTE_CLIENT_MPV_IPC_PATH: pipe,
+        "-n", "Desktop", "-r", "Screening"], { SOROTTE_CLIENT_MPV_IPC_PATH: pipe,
             SOROTTE_CLIENT_MAX_CONNECTED_RUNTIME_SECONDS: "90", SOROTTE_CLIENT_READY_AT_START: "1" });
     await until("desktop participant", async () => (await alice.innerText("#people")).includes("Desktop"));
+    // mpv must find the shared basename in its own directory. There is no
+    // startup file argument to bypass the playlist.
+    await until("desktop playlist file", async () =>
+        (await alice.locator("#people li").filter({ hasText: "Desktop" }).innerText()).includes("test.webm"));
     const mpvTime = () => command("get_property", "time-pos");
     const mpvPaused = () => command("get_property", "pause");
     // Wait for sustained agreement with fresh server samples. A single play
@@ -302,8 +402,8 @@ async function run() {
     await alice.waitForSelector("#toggle:enabled");
     await until("reconnected guest", async () => (await alice.innerText("#people")).includes("Desktop"));
     await playingTogether("reconnected video", [alice]);
+    assert.deepEqual(await alice.locator("#items button").allTextContents(), ["1. test.webm"]);
     console.log("Gateway restart and rejoin passed.");
-    await plexFixture(url, tcp);
     assert.deepEqual(errors, []);
     console.log("Screenshots saved to", output);
 }

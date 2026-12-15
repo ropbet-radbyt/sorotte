@@ -17,11 +17,14 @@ pwsh -File scripts/web-preview.ps1
 ```
 
 1. Open [the local preview](http://127.0.0.1:8090/#room=Screening) and join as a guest. The browser remembers the display name if site storage is available.
-2. Open the invite in another tab, or connect the desktop client to `127.0.0.1:8999` in room `Screening`. Choose a different name for each participant.
-3. Open the same video on each client. A browser-compatible MP4 or WebM is a good first test. Mark yourself ready, then press Play on one client. Pause and seek from either client.
-4. To end the preview, run `pwsh -File scripts/web-preview.ps1 -Stop`. It stops the two copies under `target/web-preview` and leaves other installations alone.
+2. Choose **Open videos** and pick one or more browser-compatible MP4 or WebM files. The room playlist appears beside the player. Select the second item if you have one.
+3. Open the invite in another tab, or connect the desktop client to `127.0.0.1:8999` in room `Screening`. Choose a different name for each participant. The playlist and current selection should already be visible.
+4. Choose **Open local copy** in the second tab and select the matching videos. Press Play on one client, pause and seek from either client, then pick another playlist row.
+5. To end the preview, run `pwsh -File scripts/web-preview.ps1 -Stop`. It stops the preview processes under `target/web-preview` and leaves other installations alone.
 
 The launcher binds both services to loopback and isolates the room lists. Links only work on this machine. If either port is in use, the launcher exits. Pass `-SkipBuild` to reuse local builds. Restart after changes.
+
+To try a new browser build while people are connected, run `pwsh -File scripts/web-preview.ps1 -Alongside`. This starts a second gateway on port 8091 sharing the original room server. Open the new link in both tabs. Use `-Alongside -Stop` to close just the second gateway.
 
 ## Manual launch
 
@@ -50,15 +53,21 @@ The gateway supports the following environment variables.
 
 This is a local prototype. The invitation contains a room name, which anyone who knows it can enter. Use a dedicated, trusted server with no password and no sensitive rooms. The gateway speaks plain TCP upstream. It does not handle Syncplay STARTTLS or server passwords. A remote trial would require an access-controlled HTTPS reverse proxy with WebSocket upgrades at `/session`, a matching HTTPS origin and a private upstream connection. Keep the gateway and server off the public internet. Browser origin checks alone do not authenticate visitors.
 
+## Shared playlists
+
+The first local video or Plex selection starts the room playlist automatically. **Add videos** and **Add from Plex** append items without restarting playback. Selecting a different row changes the video for the whole room. Guests who join later receive the current list, selection and position from the server.
+
+Each viewer supplies their own media. Select multiple files to match rows by filename. The tab remembers those copies for subsequent row changes. To match a differently named version, select a single file for the current row. **Change my copy** changes the local source without editing the playlist. An unmatched row prompts for a file or Plex access. A Plex entry shares a logical item reference and metadata so each viewer can use their own credentials.
+
+The browser supports adding and selecting items. Use the desktop client to reorder or remove them. As with other full-list edits, simultaneous appends from different clients can overwrite one another.
+
 ## Media and privacy
 
-The local video stays on the viewer's machine. The tab sends the server its display name, the selected file's base name, size and duration, readiness, messages and playback requests. File selection lasts until the tab closes or leaves. There is no folder indexing, streaming from another viewer or native mpv control from a website.
+The local video stays on the viewer's machine. The tab sends the server its display name, the names of files added to the playlist, the playing file's base name, size and duration, readiness, messages and playback requests. File selection lasts until the tab closes, reloads or leaves. There is no folder indexing, streaming from another viewer or native mpv control from a website.
 
 **Browse Plex** opens a sign-in flow using Plex's PIN service. After authorizing in the other tab, choose a server, then search for a movie, show or episode. Each viewer needs their own access. The prototype uses HTTPS `*.plex.direct` connections and the original, single-part media file. Direct Play depends on the browser's codec, track and container support. Secure server reachability, browser local-network permission, cross-origin access and Plex remote access policy can also affect playback. No transcoding, subtitle conversion, watch-history updates or Plex relay support is included.
 
 Plex credentials are kept in the current tab. The browser remembers a random Plex device identifier so that signing in again does not register another device. The video request to Plex includes a token in its URL, so treat browser network traces and Plex access logs as private. Disconnecting clears the tab's Plex connection and unloads its Plex video. It does not revoke an authorization on plex.tv.
-
-With an empty playlist, a viewer can explicitly start the room playlist with a Plex selection. This shares a logical item reference and file metadata. Other viewers can open the selected row using their own access, or choose a matching local file. Changing to another playlist row changes the selection for the room. Opening its media is a separate local action. The prototype cannot edit existing playlists.
 
 ## Implementation and checks
 

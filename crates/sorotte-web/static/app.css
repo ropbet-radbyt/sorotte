@@ -62,7 +62,15 @@ label input{font-weight:400}
 #resume{position:absolute;top:40%;left:50%;transform:translateX(-50%)}
 .actions{flex-wrap:wrap;gap:8px}
 .media p{margin-top:4px;font-size:14px}
-#notice,#playlist{margin-top:18px}
+#notice{margin-top:18px}
+#playlist{border-bottom:1px solid var(--line);padding-bottom:12px;min-width:0}
+#items{max-height:144px;overflow:auto;padding:0 10px}
+#items button{font-size:14px;padding:7px 10px}
+#items button[aria-current=true]{font-weight:600}
+#playlist .actions{margin:10px 18px 0}
+#playlist .actions button{font-size:13px;padding:6px 10px}
+#playlist:not([hidden])~#people{max-height:22%}
+aside:has(#playlist:not([hidden])){height:clamp(620px,75vh,900px)}
 aside,dialog{background:var(--panel);border:1px solid var(--line);border-radius:15px}
 aside{align-self:start;height:clamp(470px,68vh,810px);display:flex;flex-direction:column;min-width:0}
 .section-title{padding:18px 20px 10px}
@@ -87,11 +95,11 @@ dialog::backdrop{background:#03060bbd}
 dialog .heading{margin-top:0}
 dialog .actions{margin-top:16px}
 #query{flex:1}
-#items,#results{margin-top:10px}
+#results{margin-top:10px}
 #items button,#results button{display:block;white-space:normal;overflow-wrap:anywhere;width:100%;background:transparent;text-align:left;border:none;font-weight:400}
 #items button[aria-current=true],#items button:hover,#results button:hover{color:var(--mint);background:#1c2d36}
 @media(max-width:930px){
-.workspace{grid-template-columns:1fr;gap:18px}
+.workspace{grid-template-columns:minmax(0,1fr);gap:18px}
 aside{height:480px}
 #lobby{grid-template-columns:40% 60%}
 header{height:68px}
@@ -108,7 +116,7 @@ header{height:68px}
 .heading{margin:13px 0}
 #stage{min-height:0;aspect-ratio:auto}
 #stage:fullscreen #video{flex:1}
-#empty{min-height:275px}
+#empty{min-height:285px}
 .controls{padding:6px 7px}
 .controls .actions{gap:4px}
 .controls button{padding:6px}

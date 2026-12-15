@@ -32,6 +32,7 @@ function servers(resources) {
 
 export function createLibrary(play, stop) {
     let discovered = [], requested, client, active, poll;
+    let choose;
     const dialog = el("library");
     const clear = () => el("results").replaceChildren();
 
@@ -167,7 +168,7 @@ export function createLibrary(play, stop) {
                     const name = String(part.file || item.title || "Video").split(/[\\/]/).pop().split("?")[0];
                     const plex = { machine: server.machine, key: String(key) };
                     dialog.close();
-                    play({ name, size: Number(part.size) || 0, url: url.href, plex });
+                    choose({ name, size: Number(part.size) || 0, duration: Number(item.duration) || 0, url: url.href, plex });
                     return;
                 }
                 const rows = container.Metadata || (container.Hub || []).flatMap(hub => hub.Metadata || []);
@@ -198,7 +199,8 @@ export function createLibrary(play, stop) {
     };
 
     return {
-        open(uri) {
+        open(uri, onChoose = play) {
+            choose = onChoose;
             requested = reference(uri);
             if (discovered.length) offer();
             else disconnect();
