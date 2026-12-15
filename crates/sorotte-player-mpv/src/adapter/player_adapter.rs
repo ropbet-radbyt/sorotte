@@ -7,6 +7,23 @@ const SYNCPLAYINTF_HEARTBEAT_COMMAND_TOKEN: u64 = 3;
 const IPC_EVENT_FENCE_COMMAND_TOKEN: u64 = 4;
 const CACHE_PAUSE_READBACK_COMMAND_TOKEN: u64 = 5;
 
+// The shared playlist contains basenames, while mpv can report an absolute
+// filename for the same load. Use the player's working directory, which may
+// differ from the client's, and keep exact load identity matching intact.
+fn absolute_playlist_file(
+    name: &str,
+    working_directory: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if matches!(name, "" | "-" | "." | "..") || name.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let directory = PathBuf::from(working_directory()?);
+    if !directory.is_absolute() {
+        return None;
+    }
+    directory.join(name).into_os_string().into_string().ok()
+}
+
 impl MpvAdapter {
     fn is_nonblocking_runtime_lease_event(event: &Value) -> bool {
         crate::ipc::is_sorotte_control_event(event)
@@ -868,6 +885,14 @@ impl PlayerAdapter for MpvAdapter {
     }
 
     fn open_file(&mut self, path: &str) -> Result<(), PlayerError> {
+        let absolute = absolute_playlist_file(path, || {
+            self.ipc_client
+                .as_mut()?
+                .get_property_string(MPV_PROPERTY_WORKING_DIRECTORY)
+                .ok()
+                .flatten()
+        });
+        let path = absolute.as_deref().unwrap_or(path);
         let baseline_playlist_entry_ids = self.capture_authoritative_playlist_baseline();
         let generation = self.allocate_media_generation();
         self.stream_recovery.interrupted_network_stream_recovery = None;
@@ -1340,6 +1365,34 @@ mod nonblocking_maintenance_tests {
             atomic::{AtomicUsize, Ordering},
         },
     };
+
+    #[test]
+    fn playlist_basename_uses_the_attached_players_directory() {
+        let directory = std::env::temp_dir().join("other-player");
+        assert_eq!(
+            absolute_playlist_file("Episode 1.webm", || Some(directory.display().to_string())),
+            Some(directory.join("Episode 1.webm").display().to_string())
+        );
+        assert_eq!(absolute_playlist_file("movie.mp4", || None), None);
+        assert_eq!(
+            absolute_playlist_file("movie.mp4", || Some(".".into())),
+            None
+        );
+        for name in [
+            "-",
+            "..",
+            "../test",
+            r"D:\file.mkv",
+            "/tmp/a",
+            "https://host/a",
+            "fd:3",
+        ] {
+            assert_eq!(
+                absolute_playlist_file(name, || panic!("unexpected lookup")),
+                None
+            );
+        }
+    }
 
     struct RejectingHeartbeatTransport {
         responses: VecDeque<String>,

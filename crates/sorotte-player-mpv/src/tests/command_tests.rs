@@ -868,8 +868,10 @@ fn acknowledged_batch_includes_events_generated_by_file_metadata_readback() {
 #[test]
 fn replacement_load_supersedes_obsolete_tracked_load() {
     let mut adapter = adapter_with_registered_observers(&[
-        r#"{"request_id":1,"error":"success"}"#,
+        r#"{"request_id":1,"error":"property unavailable"}"#,
         r#"{"request_id":2,"error":"success"}"#,
+        r#"{"request_id":3,"error":"property unavailable"}"#,
+        r#"{"request_id":4,"error":"success"}"#,
     ]);
     let first = adapter
         .execute_tracked(PlayerCommand::OpenFile("first.mkv".to_owned()))
@@ -890,12 +892,13 @@ fn replacement_load_supersedes_obsolete_tracked_load() {
 
 fn exercise_buffered_b_terminal_after_c_submission(reason: &str) {
     let (transport, state) = fake_transport_with_reads(&[
+        r#"{"request_id":1,"error":"property unavailable"}"#,
         r#"{"event":"start-file","playlist_entry_id":10}"#,
         r#"{"event":"file-loaded"}"#,
-        r#"{"request_id":1,"error":"success"}"#,
-        r#"{"request_id":2,"error":"success","data":"a.mkv"}"#,
-        r#"{"request_id":3,"error":"success","data":1200.0}"#,
-        r#"{"request_id":4,"error":"success","data":4096}"#,
+        r#"{"request_id":2,"error":"success"}"#,
+        r#"{"request_id":3,"error":"success","data":"a.mkv"}"#,
+        r#"{"request_id":4,"error":"success","data":1200.0}"#,
+        r#"{"request_id":5,"error":"success","data":4096}"#,
     ]);
     let mut adapter = MpvAdapter::with_test_transport_and_registered_observers(transport);
     adapter
@@ -917,9 +920,13 @@ fn exercise_buffered_b_terminal_after_c_submission(reason: &str) {
             .unwrap_or(0)
             .saturating_add(1)
     };
-    let b_request_id = next_request_id(&state);
+    let directory_id = next_request_id(&state);
+    let b_request_id = directory_id + 1;
     let b_response = format!(r#"{{"request_id":{b_request_id},"error":"success"}}"#);
-    state.queue_reads(&[&b_response]);
+    state.queue_reads(&[
+        &format!(r#"{{"request_id":{directory_id},"error":"property unavailable"}}"#),
+        &b_response,
+    ]);
     let command_b = adapter
         .execute_tracked(PlayerCommand::OpenFile("b.mkv".to_owned()))
         .unwrap_or_else(|error| {
@@ -945,9 +952,11 @@ fn exercise_buffered_b_terminal_after_c_submission(reason: &str) {
     } else {
         r#"{"event":"end-file","playlist_entry_id":11,"reason":"stop"}"#
     };
-    let c_request_id = next_request_id(&state);
+    let directory_id = next_request_id(&state);
+    let c_request_id = directory_id + 1;
     let c_response = format!(r#"{{"request_id":{c_request_id},"error":"success"}}"#);
     state.queue_reads(&[
+        &format!(r#"{{"request_id":{directory_id},"error":"property unavailable"}}"#),
         r#"{"event":"start-file","playlist_entry_id":11}"#,
         terminal,
         &c_response,
@@ -1045,7 +1054,10 @@ fn buffered_b_stop_after_c_submission_never_publishes_a_c_terminal() {
 
 #[test]
 fn ambiguous_load_lifecycle_reacquires_playlist_ownership_on_later_maintenance() {
-    let (transport, state) = fake_transport_with_reads(&[r#"{"request_id":1,"error":"success"}"#]);
+    let (transport, state) = fake_transport_with_reads(&[
+        r#"{"request_id":1,"error":"property unavailable"}"#,
+        r#"{"request_id":2,"error":"success"}"#,
+    ]);
     state.synthesize_path_queries();
     let mut adapter = MpvAdapter::with_test_transport_and_registered_observers(transport);
     let command_b = adapter
@@ -1070,10 +1082,14 @@ fn ambiguous_load_lifecycle_reacquires_playlist_ownership_on_later_maintenance()
             .unwrap_or(0)
             .saturating_add(1)
     };
-    let c_request_id = next_request_id(&state);
+    let directory_id = next_request_id(&state);
+    let c_request_id = directory_id + 1;
     let c_response = format!(r#"{{"request_id":{c_request_id},"error":"success"}}"#);
     state.queue_playlist_query_unavailable();
-    state.queue_reads(&[&c_response]);
+    state.queue_reads(&[
+        &format!(r#"{{"request_id":{directory_id},"error":"property unavailable"}}"#),
+        &c_response,
+    ]);
     let command_c = adapter
         .execute_tracked(PlayerCommand::OpenFile("c.mkv".to_owned()))
         .expect("C should be accepted despite the missing initial playlist snapshot");
@@ -1202,8 +1218,10 @@ fn ambiguous_load_lifecycle_reacquires_playlist_ownership_on_later_maintenance()
 #[test]
 fn rejected_replacement_restores_the_previous_accepted_load_transition() {
     let mut adapter = adapter_with_registered_observers(&[
-        r#"{"request_id":1,"error":"success"}"#,
-        r#"{"request_id":2,"error":"invalid parameter"}"#,
+        r#"{"request_id":1,"error":"property unavailable"}"#,
+        r#"{"request_id":2,"error":"success"}"#,
+        r#"{"request_id":3,"error":"property unavailable"}"#,
+        r#"{"request_id":4,"error":"invalid parameter"}"#,
     ]);
     let first = adapter
         .execute_tracked(PlayerCommand::OpenFile("first.mkv".to_owned()))
