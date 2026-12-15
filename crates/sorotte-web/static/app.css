@@ -95,6 +95,7 @@ dialog::backdrop{background:#03060bbd}
 dialog .heading{margin-top:0}
 dialog .actions{margin-top:16px}
 #query{flex:1}
+#plexStatus{overflow-wrap:anywhere}
 #results{margin-top:10px}
 #items button,#results button{display:block;white-space:normal;overflow-wrap:anywhere;width:100%;background:transparent;text-align:left;border:none;font-weight:400}
 #items button[aria-current=true],#items button:hover,#results button:hover{color:var(--mint);background:#1c2d36}

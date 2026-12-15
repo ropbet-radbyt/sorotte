@@ -154,7 +154,7 @@ export async function createPlayer(video, events) {
         });
         function fail() {
             unload();
-            events.error("This browser could not play that video. Try a different file or a compatible Plex version.");
+            events.error("This browser could not play that video. Try a different file or a compatible Plex version.", selection);
         }
         listen("error", fail);
         listen("loadeddata", () => {

@@ -1,5 +1,7 @@
 // Plex credentials stay in this tab. Only account-discovered HTTPS origins
 // receive a server token. A room entry can identify an item, never a request URL.
+import { findCopy, playableParts } from "./plex-match.js";
+
 const el = id => document.getElementById(id);
 const account = "https://plex.tv/api/v2";
 const setStatus = text => { el("plexStatus").textContent = text; };
@@ -32,7 +34,7 @@ function servers(resources) {
 
 export function createLibrary(play, stop) {
     let discovered = [], requested, client, active, poll;
-    let choose;
+    let choose, target, latest;
     const dialog = el("library");
     const clear = () => el("results").replaceChildren();
 
@@ -116,6 +118,10 @@ export function createLibrary(play, stop) {
                         return;
                     }
                     el("servers").replaceChildren(...discovered.map((s, i) => new Option(s.name, String(i))));
+                    if (discovered.length > 1) {
+                        el("servers").prepend(new Option("Choose a server", ""));
+                        el("servers").value = "";
+                    }
                     el("unlink").hidden = el("search").hidden = false;
                     offer();
                 } catch { fail(signal); }
@@ -134,6 +140,14 @@ export function createLibrary(play, stop) {
 
     function offer() {
         clear();
+        if (target && !requested) {
+            if (!el("servers").value) {
+                setStatus("Choose a server to find " + target.name + ".");
+                return;
+            }
+            matchRoomVideo();
+            return;
+        }
         const index = requested ? discovered.findIndex(s => s.machine === requested.machine) : -1;
         if (index < 0) {
             setStatus(requested ? "The room’s server is unavailable. Search your own library for a matching copy." :
@@ -145,7 +159,52 @@ export function createLibrary(play, stop) {
         result("Open room selection", () => browse("item", requested.key));
     }
 
+    function openPart(server, origin, part, name, key) {
+        const url = new URL(part.path, origin);
+        if (url.origin !== origin || !url.pathname.startsWith("/library/parts/")) throw Error("Invalid part");
+        url.searchParams.set("X-Plex-Token", server.token);
+        dialog.close();
+        choose({ name: part.name || name || "Video", size: part.size, duration: part.duration,
+            url: url.href, plex: { machine: server.machine, key: String(key) } });
+    }
+
+    async function matchRoomVideo() {
+        const server = discovered[Number(el("servers").value)];
+        const signal = begin();
+        // The roster may supply byte count and duration while the viewer
+        // is authorizing Plex in a separate tab.
+        const video = latest();
+        if (video?.key !== target.key || video.legacy !== target.legacy) {
+            setStatus("The room selection changed. Reopen Plex to find the current video.");
+            return;
+        }
+        clear();
+        setStatus("Finding " + video.name + " on " + server.name + "…");
+        for (const { origin } of server.origins) {
+            try {
+                const { match, candidates, complete } = await findCopy(video, async route =>
+                    (await request(origin + route, signal, server.token)).MediaContainer);
+                if (signal.aborted || !dialog.open) return;
+                if (match) {
+                    openPart(server, origin, match, video.name, match.key);
+                    return;
+                }
+                for (const part of candidates.slice(0, 20)) {
+                    const label = [part.title, part.name, part.size && Math.round(part.size / 1048576) + " MB"]
+                        .filter(Boolean).join(" · ");
+                    result(label || "Video", () => openPart(server, origin, part, video.name, part.key));
+                }
+                if (candidates.length) setStatus("Check which version matches " + video.name + " before opening it.");
+                else if (!complete) setStatus("Plex returned incomplete results. Search by title to choose your copy.");
+                else setStatus("No match for " + video.name + " on " + server.name + ". Search by title or try another server.");
+                return;
+            } catch { if (signal.aborted) return; }
+        }
+        setStatus("Could not look up " + video.name + " on " + server.name + ". Try searching by title or check server access.");
+    }
+
     async function browse(kind, key) {
+        if (!el("servers").value) return setStatus("Choose a server to search.");
         const server = discovered[Number(el("servers").value)];
         if (!server || (kind !== "search" && !validKey(key))) return;
         const signal = begin();
@@ -159,16 +218,9 @@ export function createLibrary(play, stop) {
                 const container = data.MediaContainer;
                 if (kind === "item") {
                     const item = container.Metadata?.[0];
-                    const parts = (item?.Media || []).flatMap(media => media.Part?.length === 1 ? media.Part : []);
-                    const part = parts.find(p => /^\/library\/parts\/\d+\/[^?#\\]+$/.test(p.key));
+                    const [part] = playableParts(item);
                     if (!part) { setStatus("No single-file video was available."); return; }
-                    const url = new URL(part.key, origin);
-                    if (url.origin !== origin || !url.pathname.startsWith("/library/parts/")) throw Error("Invalid part");
-                    url.searchParams.set("X-Plex-Token", server.token);
-                    const name = String(part.file || item.title || "Video").split(/[\\/]/).pop().split("?")[0];
-                    const plex = { machine: server.machine, key: String(key) };
-                    dialog.close();
-                    choose({ name, size: Number(part.size) || 0, duration: Number(item.duration) || 0, url: url.href, plex });
+                    openPart(server, origin, part, item.title, key);
                     return;
                 }
                 const rows = container.Metadata || (container.Hub || []).flatMap(hub => hub.Metadata || []);
@@ -192,19 +244,29 @@ export function createLibrary(play, stop) {
     };
     el("closePlex").onclick = () => dialog.close();
     dialog.onclose = () => { if (!discovered.length) disconnect(); else begin(); };
-    el("servers").onchange = () => { begin(); clear(); setStatus("Search this server."); };
+    el("servers").onchange = () => {
+        begin();
+        clear();
+        if (target && !requested) offer();
+        else setStatus("Search this server.");
+    };
     el("search").onsubmit = event => {
         event.preventDefault();
         browse("search", el("query").value.trim());
     };
 
     return {
-        open(uri, onChoose = play) {
+        open(item, onChoose = play, current = () => item) {
             choose = onChoose;
-            requested = reference(uri);
+            latest = current;
+            target = item;
+            requested = reference(item?.plex);
+            dialog.showModal();
             if (discovered.length) offer();
             else disconnect();
-            dialog.showModal();
+            if (!discovered.length && target && !requested) {
+                setStatus("Sign in to find " + target.name + " on Plex. Only your selected server receives the file name and size.");
+            }
         },
         disconnect,
     };

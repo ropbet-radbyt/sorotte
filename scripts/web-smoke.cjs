@@ -173,6 +173,114 @@ async function playlistFixture(url) {
     console.log("Late join at a nonzero row and position, local matching, append, shared selection and missing copy passed.");
 }
 
+async function localPlexFixture(url, tcp, legacy = false) {
+    const roomName = legacy ? "Legacy" : "Local";
+    const link = url + "/#room=" + roomName;
+    const name = "Episode 02 [1080p].webm";
+    const bytes = fs.readFileSync(video);
+    const host = legacy ? new net.Socket() : await browser.newPage();
+    const guest = await browser.newPage();
+    const sent = [], lookups = [];
+    guest.setDefaultTimeout(8000);
+    guest.on("pageerror", e => errors.push(e.message));
+    guest.on("websocket", ws => ws.on("framesent", ({ payload }) => sent.push(payload)));
+    const server = "https://library.plex.direct:32400";
+    const item = (id, file, duration = 50000) => ({ ratingKey: String(id), type: "episode", title: "Episode " + id,
+        duration, Media: [
+            { Part: [{ file: "/private/wrong-version.webm", size: bytes.length + 1, key: "/library/parts/1/bad.webm" }] },
+            { Part: [{ file: "/private/" + file, size: String(bytes.length), key: "/library/parts/" + id + "/video.webm" }] },
+        ] });
+    let scenario = legacy ? "renamed" : "direct";
+    await guest.route("https://**/*", async route => {
+        const req = route.request();
+        const u = new URL(req.url());
+        const headers = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
+        const respond = json => route.fulfill({ headers, json });
+        if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        if (u.origin === "https://plex.tv") {
+            if (u.pathname === "/api/v2/pins") return respond({ id: 17, code: "test-code" });
+            if (u.pathname === "/api/v2/pins/17") return respond({ authToken: "account-secret" });
+            if (u.pathname === "/api/v2/resources") return respond([{ provides: "server", name: "Library",
+                clientIdentifier: "library", accessToken: "server-secret", connections: [{ uri: server }] }]);
+        }
+        if (u.origin === server && req.headers()["x-plex-token"] === "server-secret") {
+            if (u.pathname === "/library/sections") return respond({ MediaContainer: { Directory: [
+                { key: "1", type: "movie" }, { key: "2", type: "show" }, { key: "3", type: "artist" }] } });
+            if (/^\/library\/sections\/[12]\/all$/.test(u.pathname)) {
+                const file = u.searchParams.get("file"), size = u.searchParams.get("mediaSize");
+                lookups.push({ file, size, type: u.searchParams.get("type") });
+                let rows = [];
+                if (u.pathname.includes("/2/") && u.searchParams.get("type") === "4") {
+                    if (file === name && scenario === "direct") rows = [item(22, name)];
+                    if (file === name && scenario === "ambiguous") rows = [item(22, name), item(23, name)];
+                    if (size === String(bytes.length) && scenario === "renamed") rows = [item(22, "S01E02 [987].webm")];
+                }
+                return respond({ MediaContainer: { totalSize: rows.length, size: rows.length, Metadata: rows } });
+            }
+        }
+        if (u.origin === server && u.pathname === "/library/parts/22/video.webm" &&
+            u.searchParams.get("X-Plex-Token") === "server-secret") {
+            return route.fulfill({ status: 206, contentType: "video/webm", body: bytes,
+                headers: { ...headers, "Accept-Ranges": "bytes", "Content-Range": "bytes 0-" + (bytes.length - 1) + "/" + bytes.length } });
+        }
+        errors.push("Unexpected local match request for " + u.pathname);
+        return route.abort();
+    });
+    try {
+        if (legacy) {
+            await once(host.connect(tcp, "127.0.0.1"), "connect");
+            host.write(JSON.stringify({ Hello: { username: "First", room: { name: roomName }, version: "1.7.5" } }) + "\n");
+            host.write(JSON.stringify({ Set: { file: { name, size: bytes.length, duration: 50 } } }) + "\n");
+        } else {
+            await host.goto(link);
+            await host.click("#connect");
+            await host.waitForSelector("#session");
+            await host.setInputFiles("#file", { name, mimeType: "video/webm", buffer: bytes });
+            await host.waitForSelector("#toggle:enabled");
+            await host.waitForFunction(name => document.querySelector("#people").textContent.includes(name), name);
+            await host.click("#ahead");
+            await until("host seek", () => host.evaluate(() => document.querySelector("video").currentTime > 9));
+        }
+        await guest.goto(link);
+        await guest.fill("#name", "Second");
+        await guest.click("#connect");
+        await guest.waitForFunction(name => document.querySelector("#people").textContent.includes(name), name);
+        await guest.getByRole("button", { name: "Find on Plex" }).click();
+        await guest.click("#linkPlex");
+        await guest.waitForSelector("#toggle:enabled");
+        assert(lookups.some(q => q.file === name && q.type === "4"));
+        if (legacy) {
+            assert(lookups.some(q => q.size === String(bytes.length)));
+            assert.equal(await guest.innerText("#title"), "S01E02 [987].webm");
+        } else {
+            assert.equal(await guest.innerText("#title"), name);
+            await until("Plex joined at room time", () => guest.evaluate(() => document.querySelector("video").currentTime > 9));
+            assert.equal(await host.locator("#items button").count(), 1);
+        }
+        assert(!/playlistChange|playlistIndex|account-secret|server-secret|plex\.direct|\/private\//.test(sent.join("")));
+        console.log("Local file to Plex passed", scenario);
+        if (!legacy) {
+            scenario = "ambiguous";
+            await guest.click("#sourceBar .plex");
+            await guest.click("#unlink");
+            await guest.click("#closePlex");
+            await guest.getByRole("button", { name: "Find on Plex" }).click();
+            await guest.click("#linkPlex");
+            await guest.locator("#results button").nth(1).waitFor();
+            assert(await guest.locator("#video").isHidden());
+            await guest.getByRole("button", { name: /Episode 22/ }).click();
+            await guest.waitForSelector("#toggle:enabled");
+            assert(!sent.some(frame => frame.includes("playlistChange")));
+            console.log("Plex required a choice between equally good matches.");
+        }
+    } finally {
+        await guest.close();
+        if (legacy) host.destroy();
+        else await host.close();
+    }
+}
+
 async function plexFixture(url, tcp) {
     // Seed the initial playlist over the real desktop protocol. Plex itself is
     // intercepted entirely inside an isolated test browser context.
@@ -312,6 +420,8 @@ async function run() {
     assert.equal(response.statusCode, 403);
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, headless: true,
         args: ["--mute-audio", "--disable-gpu"] });
+    await localPlexFixture(url, tcp);
+    await localPlexFixture(url, tcp, true);
     await playlistFixture(url);
     await plexFixture(url, tcp);
     const alice = await viewer(url, "Alice", 1350);

@@ -1,5 +1,6 @@
 import { createPlayer, formatTime } from "./player.js";
 import { createLibrary } from "./plex.js";
+import { roomVideo } from "./plex-match.js";
 
 const el = id => document.getElementById(id);
 const note = text => { el("notice").textContent = text; };
@@ -79,7 +80,7 @@ function clearMedia(warning) {
     el("empty").hidden = false;
     el("transport").hidden = true;
     el("sourceBar").hidden = true;
-    el("title").textContent = emptyTitle();
+    describeSelection();
     el("status").textContent = "";
     setControls();
     note(warning);
@@ -124,8 +125,12 @@ function mediaEvents() {
             }
         },
         blocked(value) { el("resume").hidden = !value; },
-        error(message) {
+        error(message, media) {
             if (connected()) send({ Set: { file: {} } });
+            if (media.plex) {
+                copies.delete(media.roomKey);
+                message = "Plex found the video, but this browser could not play the original file. Check server access or try a compatible version.";
+            }
             clearMedia(message);
         },
         warn: note, toggle,
@@ -153,6 +158,7 @@ function roster() {
             textNode("small", member.isReady ? "Ready" : "Not ready", member.isReady ? "yes" : ""));
         el("people").append(row);
     }
+    if (!player.selection) describeSelection();
     setControls();
 }
 
@@ -241,17 +247,48 @@ function selectItem(index) {
 function followSelection() {
     const item = playlist[selected];
     if (!item || item.key === player.selection?.roomKey) return;
-    if (player.selection) {
-        player.suspend();
-        retireMedia("");
-    }
+    // The previous clock's revision cannot authorize a seek on the new row.
+    // Even the very first selection can follow a state for the empty room.
+    if (player.selection || copies.has(item.key)) player.suspend();
+    if (player.selection) retireMedia("");
     const copy = copies.get(item.key);
     if (copy) loadCopy(item, copy);
     else note("");
 }
 
-function emptyTitle() {
-    return playlist[selected] ? "Waiting for your copy" : "No video selected";
+function roomTarget() {
+    const item = playlist[selected];
+    if (!item && playlist.length) return null;
+    const peers = [...members].filter(([name]) => name !== identity?.name).map(([, peer]) => peer.file);
+    return roomVideo(item, peers);
+}
+
+function openPlex() {
+    if (!connected()) return;
+    const item = roomTarget();
+    // Browsing to change an existing local copy must not reopen it.
+    library.open(player.selection ? null : item, media => {
+        const current = roomTarget();
+        if (!connected() || current?.key !== item?.key || current?.legacy !== item?.legacy) {
+            note("The room selection changed. Open Plex again for the current video.");
+            return;
+        }
+        // A file-only guest has no playlist to edit. Attach the match to this
+        // viewer without creating a new room entry or changing the host's clock.
+        if (item?.legacy) loadCopy(item, media);
+        else useCopies([media]);
+    }, roomTarget);
+}
+
+function describeSelection() {
+    const current = roomTarget();
+    if (!player.selection) el("title").textContent = current ? "Waiting for your copy" : "No video selected";
+    el("waiting").textContent = current?.name || (playlist.length ? "Choose a playlist item" : "Choose what to watch");
+    el("choose").textContent = current || playlist.length ? "Open local copy" : "Open videos";
+    el("empty").querySelector(".plex").textContent = current?.plex ? "Open with Plex" : current ? "Find on Plex" : "Browse Plex";
+    el("sourceHint").textContent = current || playlist.length
+        ? "Open your copy or find it on Plex. The room sees the file name, size and duration."
+        : "Open one or more videos to start the room playlist. Everyone plays their own copy. File names, sizes and durations are shared.";
 }
 
 function revealSelection() {
@@ -264,21 +301,14 @@ function showPlaylist() {
     el("items").replaceChildren();
     el("playlist").hidden = !playlist.length;
     el("itemCount").textContent = playlist.length;
-    const current = playlist[selected];
-    if (!player.selection) el("title").textContent = emptyTitle();
-    el("waiting").textContent = current?.name || (playlist.length ? "Choose a playlist item" : "Choose what to watch");
-    el("choose").textContent = playlist.length ? "Open local copy" : "Open videos";
-    el("empty").querySelector(".plex").textContent = current?.plex ? "Open with Plex" : "Browse Plex";
-    el("sourceHint").textContent = playlist.length
-        ? "Open your copy or select several matching files at once. The room sees the file name, size and duration."
-        : "Open one or more videos to start the room playlist. Everyone plays their own copy. File names, sizes and durations are shared.";
+    describeSelection();
     for (const [index, item] of playlist.entries()) {
         const row = document.createElement("li");
         const button = textNode("button", (index + 1) + ". " + item.name + (item.plex ? " · Plex" : ""));
         button.setAttribute("aria-current", String(index === selected));
         button.onclick = () => {
             if (index !== selected) selectItem(index);
-            else if (item.plex) library.open(item.plex);
+            else if (item.plex) openPlex();
             else el("file").click();
         };
         row.append(button);
@@ -479,7 +509,7 @@ for (const [id, action] of [["file", useCopies], ["moreFiles", addToRoom]]) {
         action(files);
     };
 }
-for (const button of document.querySelectorAll(".plex")) button.onclick = () => library.open(playlist[selected]?.plex);
+for (const button of document.querySelectorAll(".plex")) button.onclick = openPlex;
 el("resume").onclick = () => player.enable();
 el("toggle").onclick = toggle;
 el("back").onclick = () => seek(player.video.currentTime - 10);

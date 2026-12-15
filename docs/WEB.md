@@ -59,6 +59,10 @@ The first local video or Plex selection starts the room playlist automatically. 
 
 Each viewer supplies their own media. Select multiple files to match rows by filename. The tab remembers those copies for subsequent row changes. To match a differently named version, select a single file for the current row. **Change my copy** changes the local source without editing the playlist. An unmatched row prompts for a file or Plex access. A Plex entry shares a logical item reference and metadata so each viewer can use their own credentials.
 
+If a friend opened a local video, choose **Find on Plex**. Sign in and choose a server if there is more than one. Sorotte looks for a matching filename in that server’s movie and TV libraries. For renamed files, a unique part with the same byte count and a duration within one second can also match. The browser opens a clear match at the room’s position. If it needs help, choose a result or search by title. This works with older hosts that share just their current file when everyone reports a single filename.
+
+The selected Plex server receives the filename and, if needed, the byte count. Matching does not edit the playlist. Each new local entry needs its own **Find on Plex** action, and the tab remembers completed matches until you leave, reload or disconnect Plex.
+
 The browser supports adding and selecting items. Use the desktop client to reorder or remove them. As with other full-list edits, simultaneous appends from different clients can overwrite one another.
 
 ## Media and privacy
@@ -79,6 +83,7 @@ The WebAssembly adapter compiles the existing Rust playback coordinator source d
 cargo test --locked -p sorotte-web
 cargo clippy --locked -p sorotte-web --lib --release --target wasm32-unknown-unknown -- -D warnings
 cargo build --locked -p sorotte-cli -p sorotte-web -p sorotte-server
+node --test scripts/web-plex-match.test.mjs
 node scripts/web-smoke.cjs
 ```
 

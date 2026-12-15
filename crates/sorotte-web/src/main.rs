@@ -145,6 +145,10 @@ fn router(site: Site) -> Router {
             "/plex.js",
             asset!("plex.js", "text/javascript; charset=utf-8"),
         )
+        .route(
+            "/plex-match.js",
+            asset!("plex-match.js", "text/javascript; charset=utf-8"),
+        )
         .route("/player.wasm", get(wasm))
         .route("/session", get(upgrade))
         .layer(axum::middleware::map_response(browser_headers))
