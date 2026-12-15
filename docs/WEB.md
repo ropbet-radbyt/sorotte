@@ -4,7 +4,7 @@ Sorotte Web lets a guest use a browser in the same room as a Sorotte desktop cli
 
 ## Try it on one computer
 
-Use the workspace Rust toolchain and add the WebAssembly target once.
+Use the workspace Rust toolchain, Node.js with npm and add the WebAssembly target once.
 
 ```powershell
 rustup target add wasm32-unknown-unknown
@@ -28,9 +28,12 @@ To try a new browser build while people are connected, run `pwsh -File scripts/w
 
 ## Manual launch
 
-Build both components. The browser player is a separate build because it runs on WebAssembly. The gateway embeds the other web assets at compile time.
+Install the pinned browser audio libraries and build both components. The browser player is a separate build because it runs on WebAssembly.
 
 ```sh
+cd crates/sorotte-web
+npm ci --ignore-scripts --no-audit --no-fund
+cd ../..
 cargo build --locked --release -p sorotte-web --lib --target wasm32-unknown-unknown
 cargo build --locked -p sorotte-server -p sorotte-web
 ```
@@ -52,6 +55,12 @@ The gateway supports the following environment variables.
 | `SOROTTE_WEB_WASM` | `target/wasm32-unknown-unknown/release/sorotte_web_player.wasm` | Player binary located relative to Cargo's target directory by default |
 
 This is a local prototype. The invitation contains a room name, which anyone who knows it can enter. Use a dedicated, trusted server with no password and no sensitive rooms. The gateway speaks plain TCP upstream. It does not handle Syncplay STARTTLS or server passwords. A remote trial would require an access-controlled HTTPS reverse proxy with WebSocket upgrades at `/session`, a matching HTTPS origin and a private upstream connection. Keep the gateway and server off the public internet. Browser origin checks alone do not authenticate visitors.
+
+## Browser audio
+
+When the browser lacks AC-3 or E-AC-3 support, Sorotte reads the primary audio track of an MKV and decodes it in the tab. Video still needs native browser support. A separate audio clock follows the video during seeks, pauses and speed corrections. Click **Enable sound** if the browser blocks audio. For Plex this can require a second range request stream to the same server, with CORS support and extra bandwidth. Local files stay on the device.
+
+The gateway reads the bundles from the web crate's `node_modules` at startup. Set `SOROTTE_WEB_NODE_MODULES` to use a different location. With the bundles missing, native playback still works. [Mediabunny](https://github.com/Vanilagy/mediabunny) and [its AC-3 extension](https://github.com/Vanilagy/mediabunny/tree/main/packages/ac3) use MPL-2.0. The extension includes FFmpeg under LGPL-2.1-or-later. Its README includes the exact source revision, patch, build instructions and license files.
 
 ## Shared playlists
 

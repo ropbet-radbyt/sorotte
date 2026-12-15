@@ -34,6 +34,11 @@ if ($Alongside) {
 Push-Location $root
 try {
     if (-not $SkipBuild) {
+        Push-Location crates/sorotte-web
+        try {
+            npm.cmd ci --ignore-scripts --no-audit --no-fund
+            if ($LASTEXITCODE) { throw 'Browser audio dependency install failed.' }
+        } finally { Pop-Location }
         cargo build --locked -p sorotte-web --lib --target wasm32-unknown-unknown --release
         if ($LASTEXITCODE) { throw 'Player build failed. Check rustup target add wasm32-unknown-unknown.' }
         cargo build --locked -p sorotte-server -p sorotte-web

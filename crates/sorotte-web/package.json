@@ -1,0 +1,9 @@
+{
+  "name": "sorotte-web",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@mediabunny/ac3": "1.66.7",
+    "mediabunny": "1.66.7"
+  }
+}

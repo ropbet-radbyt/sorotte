@@ -126,7 +126,37 @@ fn router(site: Site) -> Router {
             })
         };
     }
-    Router::new()
+    let mut router = Router::new();
+    // Only publish the three pinned distributions. The rest of node_modules
+    // and files named by a viewer are never addressable via the gateway.
+    let modules = env::var_os("SOROTTE_WEB_NODE_MODULES").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("node_modules"),
+        PathBuf::from,
+    );
+    for (route, bundle) in [
+        (
+            "/mediabunny.js",
+            "mediabunny/dist/bundles/mediabunny.min.cjs",
+        ),
+        (
+            "/ac3.js",
+            "@mediabunny/ac3/dist/bundles/mediabunny-ac3.min.js",
+        ),
+        (
+            "/ac3.worker.js",
+            "@mediabunny/ac3/dist/bundles/mediabunny-ac3.worker.js",
+        ),
+    ] {
+        let Ok(bytes) = std::fs::read(modules.join(bundle)).map(Bytes::from) else {
+            eprintln!("Missing {bundle}. Run npm ci in crates/sorotte-web for AC-3 playback.");
+            continue;
+        };
+        router = router.route(
+            route,
+            get(move || async move { ([(header::CONTENT_TYPE, "text/javascript")], bytes) }),
+        );
+    }
+    router
         .route(
             "/",
             get(|| async { Html(include_str!("../static/index.html")) }),
@@ -140,6 +170,10 @@ fn router(site: Site) -> Router {
         .route(
             "/player.js",
             asset!("player.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/sound.js",
+            asset!("sound.js", "text/javascript; charset=utf-8"),
         )
         .route(
             "/plex.js",

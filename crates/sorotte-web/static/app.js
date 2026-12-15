@@ -65,7 +65,7 @@ function openMedia(media) {
     el("status").textContent = "Opening video…";
     if (player.media && connected()) send({ Set: { file: {} } });
     player.open(media);
-    el("mute").textContent = player.video.muted ? "Unmute" : "Mute";
+    el("mute").textContent = player.sound.muted ? "Unmute" : "Mute";
     setControls();
 }
 
@@ -125,6 +125,10 @@ function mediaEvents() {
             }
         },
         blocked(value) { el("resume").hidden = !value; },
+        sound(text, blocked) {
+            el("audioStatus").textContent = text;
+            el("enableSound").hidden = !blocked;
+        },
         error(message, media) {
             if (connected()) send({ Set: { file: {} } });
             if (media.plex) {
@@ -510,19 +514,22 @@ for (const [id, action] of [["file", useCopies], ["moreFiles", addToRoom]]) {
     };
 }
 for (const button of document.querySelectorAll(".plex")) button.onclick = openPlex;
-el("resume").onclick = () => player.enable();
+el("enableSound").onclick = () => player.sound.enable();
+el("resume").onclick = () => { player.sound.enable(); player.enable(); };
 el("toggle").onclick = toggle;
 el("back").onclick = () => seek(player.video.currentTime - 10);
 el("ahead").onclick = () => seek(player.video.currentTime + 10);
 el("position").oninput = () => { dragging = true; };
 el("position").onchange = event => { dragging = false; seek(Number(event.target.value)); };
 el("mute").onclick = () => {
-    player.video.muted = !player.video.muted;
-    el("mute").textContent = player.video.muted ? "Unmute" : "Mute";
+    player.sound.muted = !player.sound.muted;
+    if (!player.sound.muted) player.sound.enable();
+    el("mute").textContent = player.sound.muted ? "Unmute" : "Mute";
 };
 el("volume").oninput = event => {
-    player.video.volume = Number(event.target.value);
-    player.video.muted = false;
+    player.sound.volume = Number(event.target.value);
+    player.sound.muted = false;
+    player.sound.enable();
     el("mute").textContent = "Mute";
 };
 el("full").onclick = async () => {

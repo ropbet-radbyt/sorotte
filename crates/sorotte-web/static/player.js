@@ -1,3 +1,5 @@
+import { createSound } from "./sound.js";
+
 // Only the server supplies a playback target. Media events are observations,
 // never implicit play/pause requests from this tab.
 const now = () => performance.now() / 1000;
@@ -13,6 +15,7 @@ export const formatTime = seconds => {
 export async function createPlayer(video, events) {
     const { instance } = await WebAssembly.instantiateStreaming(fetch("/player.wasm"));
     const core = instance.exports;
+    const sound = createSound(events.sound);
     let media = null;
     let target = null;
     let epoch = 0;
@@ -77,6 +80,8 @@ export async function createPlayer(video, events) {
         const flags = Number(video.paused) | (video.seeking ? 2 : 0) | (buffering ? 4 : 0);
         core.sample(now(), video.currentTime, flags, video.playbackRate, restarts, ahead);
         drain();
+        if (waiting) sound.stop();
+        else sound.sync();
         events.update(video, video.ended ? "Ended" : video.seeking ? "Seeking" :
             buffering ? "Buffering" : video.paused ? "Paused" : "Playing");
     }
@@ -109,6 +114,7 @@ export async function createPlayer(video, events) {
         lastCorrection = -Infinity;
         blocked = false;
         waiting = false;
+        sound.stop();
         video.pause();
         video.playbackRate = 1;
         core.reset(Boolean(media?.plex));
@@ -123,6 +129,7 @@ export async function createPlayer(video, events) {
 
     function unload() {
         reset();
+        sound.close();
         clearInterval(timer);
         loaded = false;
         video.removeAttribute("src");
@@ -143,8 +150,6 @@ export async function createPlayer(video, events) {
         // Replace the element so queued events from a previous source cannot
         // complete the new load or make it appear to have failed.
         const next = video.cloneNode(false);
-        next.volume = video.volume;
-        next.muted = video.muted;
         video.replaceWith(next);
         video = next;
         reset();
@@ -164,17 +169,21 @@ export async function createPlayer(video, events) {
             events.loaded(selection, next);
             if (target) startSampling();
         });
-        listen("waiting", () => { waiting = true; });
+        listen("waiting", () => { waiting = true; sound.stop(); });
+        listen("pause", sound.stop);
+        listen("seeking", sound.stop);
+        listen("ratechange", sound.sync);
         listen("canplay", () => { waiting = false; });
         listen("playing", () => { waiting = false; restarts++; observe(); });
         listen("seeked", () => { if (!next.paused) restarts++; observe(); });
         listen("ended", () => events.ended(next));
         listen("click", events.toggle);
         next.src = selection.url;
+        sound.open(next, selection);
     }
 
     return {
-        open, unload, suspend,
+        open, unload, suspend, sound,
         get selection() { return media; },
         get media() { return loaded ? media : null; },
         get video() { return video; },

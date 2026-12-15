@@ -1,4 +1,5 @@
 /target
+/crates/sorotte-web/node_modules/
 /tmp
 /.interop-cache
 __pycache__/

@@ -398,6 +398,55 @@ async function plexFixture(url, tcp) {
     }
 }
 
+async function audioFixture(url) {
+    const mkv = path.join(output, "stereo.mkv");
+    execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-i", video, "-f", "lavfi",
+        "-i", "sine=frequency=440:sample_rate=48000", "-t", "20", "-c:v", "copy", "-c:a", "eac3",
+        "-ac", "2", mkv], { windowsHide: true });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(() => {
+        // Exercise the fallback even on machines with a system Dolby decoder.
+        const native = HTMLMediaElement.prototype.canPlayType;
+        HTMLMediaElement.prototype.canPlayType = function(type) {
+            return /[ae]c-3/.test(type) ? "" : native.call(this, type);
+        };
+        const connect = AudioNode.prototype.connect;
+        AudioNode.prototype.connect = function(dest, ...args) {
+            if (dest === this.context.destination && this instanceof GainNode) {
+                const meter = this.context.createAnalyser();
+                connect.call(this, meter);
+                const samples = new Float32Array(meter.fftSize);
+                window.level = () => {
+                    meter.getFloatTimeDomainData(samples);
+                    return Math.max(...samples);
+                };
+            }
+            return connect.call(this, dest, ...args);
+        };
+    });
+    await page.goto(url + "/#room=Sound");
+    await page.click("#connect");
+    await page.waitForSelector("#session");
+    await page.setInputFiles("#file", mkv);
+    await page.click("#toggle:enabled");
+    await page.waitForFunction(() => window.level?.() > 0.05);
+    assert.equal(await page.innerText("#audioStatus"), "E-AC-3 audio");
+    await page.click("#mute");
+    await page.waitForFunction(() => window.level() === 0);
+    await page.click("#mute");
+    await page.click("#ahead");
+    await page.waitForFunction(() => document.querySelector("video").currentTime > 9 && window.level() > 0.05);
+    await page.click("#toggle");
+    await page.waitForFunction(() => document.querySelector("video").paused && window.level() === 0);
+    await page.setInputFiles("#file", video);
+    await page.waitForFunction(() => document.querySelector("#audioStatus").textContent === "" &&
+        !document.querySelector("video").muted);
+    await page.close();
+    console.log("E-AC-3 signal, mute, seek, pause and return to native sound passed.");
+}
+
 async function run() {
     execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i",
         "testsrc2=size=320x180:rate=20", "-t", "50", "-c:v", "libvpx", "-deadline", "realtime",
@@ -420,6 +469,7 @@ async function run() {
     assert.equal(response.statusCode, 403);
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, headless: true,
         args: ["--mute-audio", "--disable-gpu"] });
+    await audioFixture(url);
     await localPlexFixture(url, tcp);
     await localPlexFixture(url, tcp, true);
     await playlistFixture(url);
