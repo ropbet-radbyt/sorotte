@@ -17,7 +17,7 @@ pwsh -File scripts/web-preview.ps1
 ```
 
 1. Open [the local preview](http://127.0.0.1:8090/#room=Screening) and join as a guest. The browser remembers the display name if site storage is available.
-2. Choose **Open videos** or **Browse Plex** and add a couple of videos to the room. Select the second row and seek ahead.
+2. Choose **Open videos**, **Browse Plex** or **Add YouTube** and add a couple of videos to the room. Select the second row and seek ahead.
 3. Open the invite in another browser. Before joining, open **Media sources** and add a folder containing your copies, connect Plex, or do both. Use a different display name in each browser. You can also connect the desktop client to `127.0.0.1:8999` in room `Screening`.
 4. Join the room. The second browser should find the selected video and follow the room position. Pick another row on the first client and check the source shown under the second player.
 5. To end the preview, run `pwsh -File scripts/web-preview.ps1 -Stop`. It stops the preview processes under `target/web-preview` and leaves other installations alone.
@@ -83,7 +83,17 @@ The gateway reads the bundles from the web crate's `node_modules` at startup. Se
 
 ## Shared playlists
 
-The first local video or Plex selection starts the room playlist automatically. **Add videos** and **Add from Plex** append items without restarting playback. Selecting a different row changes the video for the whole room. Guests who join later receive the current list, selection and position from the server.
+The first video starts the room playlist automatically. **Add videos**, **Add from Plex** and **Add YouTube** append items without restarting playback. Selecting a different row changes the video for the whole room. Guests who join later receive the current list, selection and position from the server.
+
+## YouTube
+
+Choose **Add YouTube**, paste a link to one video and select **Add to playlist**. If something is already playing, select the new row when you want to switch. You can also add a YouTube link in the desktop client. Everyone follows the selected video without searching their folders or Plex. Use Sorotte’s controls below the video to play, pause and seek for the room. Choose **Enable playback** if the browser requires a click.
+
+Both clients recognize watch, youtu.be, Shorts and embed links using the same Rust parser. The browser shares a standard watch link with just the video ID. The room clock determines where to start. Whole YouTube playlists and live streams are outside this preview.
+
+Desktop playback uses mpv and its usual stream helper. On the web, selecting a video connects each viewer directly to [YouTube’s embedded player](https://developers.google.com/youtube/iframe_api_reference). The preview loads it on a separate loopback origin, `http://sorotte-player.localhost:8090`, to keep third-party scripts separate from saved folder and Plex access. Keep opening Sorotte at [the usual address](http://127.0.0.1:8090/).
+
+Each viewer needs access to the video. Some videos disallow embedding, and viewers can see different ads or buffering delays. If playback is blocked, check that the browser permits YouTube embeds, then choose **Retry YouTube** or select another video.
 
 ## Automatic matching
 
@@ -137,4 +147,4 @@ node --test scripts/web-plex-match.test.mjs
 node scripts/web-smoke.cjs
 ```
 
-Both Node checks use the release WebAssembly build. Rebuild it after changing the shared Rust code. The session and matching tests load it directly in Node. The smoke test also needs the web dependencies, Node 22 or later with Playwright available to Node, Chromium, FFmpeg with libvpx and E-AC-3, and mpv 0.42 or newer. The optional `CHROMIUM`, `FFMPEG` and `MPV` variables select executables. The smoke test uses isolated loopback ports, synthetic clips, temporary browser profiles and a real CLI and mpv with null outputs. It exercises folder persistence, late joins, audio levels, source priority, gateway restarts and intercepted Plex responses. Screenshots and test media are left under `target/web-smoke-*`.
+Both Node checks use the release WebAssembly build. Rebuild it after changing the shared Rust code. The session and matching tests load it directly in Node. The smoke test also needs the web dependencies, Node 22 or later with Playwright available to Node, Chromium, FFmpeg with libvpx and E-AC-3, and mpv 0.42 or newer. The optional `CHROMIUM`, `FFMPEG` and `MPV` variables select executables. The smoke test uses isolated loopback ports, synthetic clips, temporary browser profiles and a real CLI and mpv with null outputs. It exercises folder persistence, late joins, audio levels, source priority, gateway restarts and intercepted Plex responses. The YouTube checks use a simulated IFrame API and a local clip in mpv to test both playlist directions without contacting YouTube. Screenshots and test media are left under `target/web-smoke-*`.

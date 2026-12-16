@@ -1,6 +1,7 @@
 // Real Sorotte server, two independent browser contexts, and the CLI attached to mpv.
 // All media and client settings are synthetic. Requires local debug builds.
 const { chromium } = require("playwright");
+const { youtubeFixture } = require("./web-youtube.cjs");
 const { dropFixture, dropFolder, plexLoginFixture } = require("./web-sources.cjs");
 const { spawn, execFileSync } = require("node:child_process");
 const { once } = require("node:events");
@@ -54,8 +55,18 @@ async function port() {
 }
 
 async function mpv(endpoint) {
+    // Serve the generated test clip in place of the fixture's external URLs.
+    const hook = path.join(output, "youtube-fixture.lua");
+    fs.writeFileSync(hook, `mp.add_hook("on_load", 5, function()
+        local url = mp.get_property("path", "")
+        if string.find(url, "Fixture", 1, true) then
+            -- Network playback uses cache observations during seek preparation.
+            mp.set_property("file-local-options/cache", "yes")
+            mp.set_property("stream-open-filename", "test.webm")
+        end
+    end)`);
     start(process.env.MPV || "mpv", ["--no-config", "--idle=yes", "--vo=null", "--ao=null", "--pause",
-        "--keep-open=yes", "--input-ipc-server=" + endpoint]);
+        "--keep-open=yes", "--no-ytdl", "--script=" + hook, "--input-ipc-server=" + endpoint]);
     await until("mpv IPC", async () => {
         ipc = net.createConnection(endpoint);
         try { await once(ipc, "connect"); return true; } catch { return false; }
@@ -673,8 +684,8 @@ async function run() {
     console.log("Guest invite, roster, readiness, chat, browser play, seek and pause passed.");
     const pipe = process.platform === "win32" ? "\\\\.\\pipe\\sorotte-web-" + process.pid : path.join(output, "mpv.sock");
     const command = await mpv(pipe);
-    start(bin("sorotte-cli"), ["--no-gui", "--no-store", "--config-root", output, "-a", "127.0.0.1:" + tcp,
-        "-n", "Desktop", "-r", "Screening"], { SOROTTE_CLIENT_MPV_IPC_PATH: pipe,
+    const desktop = start(bin("sorotte-cli"), ["--no-gui", "--no-store", "--config-root", output, "-a", "127.0.0.1:" + tcp,
+        "-n", "Desktop", "-r", "Screening"], { SOROTTE_CLIENT_MPV_IPC_PATH: pipe, SOROTTE_CLIENT_STDIN: "1",
             SOROTTE_CLIENT_MAX_CONNECTED_RUNTIME_SECONDS: "90", SOROTTE_CLIENT_READY_AT_START: "1" });
     await until("desktop participant", async () => (await alice.innerText("#people")).includes("Desktop"));
     // mpv must find the shared basename in its own directory. There is no
@@ -715,7 +726,7 @@ async function run() {
     await until("browser to mpv seek", async () => Math.abs(await mpvTime() - target) < 0.6);
     await alice.click("#toggle");
     await until("browser to mpv play", async () => !(await mpvPaused()));
-    await sleep(1200);
+    await playingTogether("browser to mpv playback settled", [alice, bob]);
     const drift = Math.abs(await time(alice) - await mpvTime());
     console.log("Observed local browser/mpv offset", drift.toFixed(3), "seconds");
     assert(drift < 1);
@@ -726,7 +737,19 @@ async function run() {
         return room?.paused && sample.every(p => Math.abs(p - room.position) < 0.25);
     });
     await command("seek", 7, "absolute+exact");
-    await until("mpv to browser seek", async () => Math.abs(await time(bob) - 7) < 0.8);
+    // A seek can reach the browser before mpv finishes applying the room's
+    // acknowledgement. Start playback only after all three have settled.
+    let settled;
+    await until("mpv to browser seek", async () => {
+        const positions = await Promise.all([mpvTime(), time(alice), time(bob)]);
+        if (!room?.paused || Math.abs(room.position - 7) > 0.25 ||
+            positions.some(position => Math.abs(position - 7) > 0.25)) {
+            settled = undefined;
+            return false;
+        }
+        settled ??= performance.now();
+        return performance.now() - settled >= 1100;
+    });
     await command("set_property", "pause", false);
     await playingTogether("mpv to browser play", [alice, bob]);
     await alice.screenshot({ path: path.join(output, "mixed.png") });
@@ -746,6 +769,7 @@ async function run() {
     await playingTogether("reconnected video", [alice]);
     assert.deepEqual(await alice.locator("#items button").allTextContents(), ["1. test.webm"]);
     console.log("Gateway restart and rejoin passed.");
+    await youtubeFixture(alice, desktop, command, until);
     assert.deepEqual(errors, []);
     console.log("Screenshots saved to", output);
 }

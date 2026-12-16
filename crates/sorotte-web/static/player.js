@@ -1,5 +1,6 @@
 import { loadCore } from "./core.js";
 import { createSound } from "./sound.js";
+import { createYouTube } from "./youtube.js";
 
 // Only the server supplies a playback target. Media events are observations,
 // never implicit play/pause requests from this tab.
@@ -14,6 +15,7 @@ export const formatTime = seconds => {
 };
 
 export async function createPlayer(video, events) {
+    let element = video;
     const core = await loadCore();
     const sound = createSound(events.sound);
     let media = null;
@@ -93,8 +95,9 @@ export async function createPlayer(video, events) {
         }
         if (blocked) return;
         const desired = Math.min(position(), video.duration);
-        const settle = pauseChanged || (target.paused && !video.seeking);
-        const rate = core.align(now(), desired, video.currentTime, target.paused, seek, settle);
+        const settle = !video.seeking && (pauseChanged || target.paused);
+        const playing = !video.paused && !video.seeking && video.readyState >= 3;
+        const rate = core.align(now(), desired, video.currentTime, target.paused, seek, settle, playing);
         if (rate > 0) video.playbackRate = rate;
         drain();
         observe();
@@ -108,7 +111,7 @@ export async function createPlayer(video, events) {
         sound.stop();
         video.pause();
         video.playbackRate = 1;
-        core.reset(Boolean(media?.plex));
+        core.reset(Boolean(media?.plex), Boolean(media?.youtube));
         events.blocked(false);
     }
 
@@ -123,8 +126,14 @@ export async function createPlayer(video, events) {
         sound.close();
         clearInterval(timer);
         loaded = false;
-        video.removeAttribute("src");
-        video.load();
+        if (media?.youtube) {
+            video.destroy();
+            video = element;
+        } else {
+            video.removeAttribute("src");
+            video.load();
+        }
+        element.hidden = true;
         if (media?.file) URL.revokeObjectURL(media.url);
         media = null;
     }
@@ -138,11 +147,46 @@ export async function createPlayer(video, events) {
     function open(selection) {
         unload();
         media = selection;
+        if (selection.youtube) {
+            const active = () => media === selection && video === embed;
+            const embed = createYouTube(selection.youtube, {
+                loaded() {
+                    if (!active()) return;
+                    loaded = true;
+                    events.loaded(selection, embed);
+                    if (target) startSampling();
+                },
+                title(text) { if (active()) events.title(selection, text); },
+                playing() {
+                    if (!active()) return;
+                    restarts++;
+                    blocked = false;
+                    events.blocked(false);
+                    if (!target) embed.pause();
+                    else align(false);
+                },
+                blocked() {
+                    if (!active() || !target || target.paused) return;
+                    blocked = true;
+                    events.blocked(true);
+                },
+                ended() { if (active()) events.ended(embed); },
+                error(message) {
+                    if (!active()) return;
+                    unload();
+                    events.error(message, selection);
+                },
+            });
+            video = embed;
+            reset();
+            sound.open(embed, selection);
+            return;
+        }
         // Replace the element so queued events from a previous source cannot
         // complete the new load or make it appear to have failed.
         const next = video.cloneNode(false);
         video.replaceWith(next);
-        video = next;
+        element = video = next;
         reset();
         next.hidden = false;
         const listen = (type, handler) => next.addEventListener(type, () => {

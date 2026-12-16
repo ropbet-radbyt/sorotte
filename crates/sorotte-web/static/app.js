@@ -17,6 +17,7 @@ let members = new Map(), playlist = [], selected = null, dragging = false;
 // Files and authorized media URLs are local to this tab. A room entry is
 // only a reference. Never use a URL sent by another viewer as a video source.
 const copies = new Map();
+const youtubeTitles = new Map();
 let reconnects = 0;
 let lookup, haveRoster = false;
 const library = createLibrary(sourcesChanged, () => {
@@ -41,6 +42,11 @@ function setControls() {
     el("ready").setAttribute("aria-pressed", String(ready));
     el("ready").disabled = !active || features.readiness === false;
     el("addPlex").hidden = !features.sorottePlexPlaylistUris;
+    for (const button of document.querySelectorAll(".youtube")) {
+        button.hidden = features.sharedPlaylists === false;
+        button.disabled = !connected();
+    }
+    el("retryYoutube").disabled = !connected();
     for (const id of ["choose", "replace", "addFiles", "addPlex"]) {
         el(id).disabled = !connected();
     }
@@ -66,8 +72,9 @@ function openMedia(media) {
     el("empty").hidden = true;
     el("transport").hidden = false;
     el("sourceBar").hidden = false;
-    el("title").textContent = media.name;
-    el("usingSource").textContent = media.plex ? "Plex" : media.folder ? "Local · " + media.folder : "Local file";
+    el("title").textContent = media.youtube ? youtubeTitles.get(media.youtube) || media.title : media.name;
+    el("usingSource").textContent = media.youtube ? "YouTube · Use the room controls below the video to play, pause and seek." :
+        media.plex ? "Plex" : media.folder ? "Local · " + media.folder : "Local file";
     el("status").textContent = "Opening video…";
     if (player.media && connected()) send(call("publish"));
     player.open(media);
@@ -111,6 +118,11 @@ function seek(position) {
 
 function mediaEvents() {
     return {
+        title(media, text) {
+            youtubeTitles.set(media.youtube, text);
+            el("title").textContent = text;
+            showPlaylist();
+        },
         loaded(media, video) {
             el("position").max = video.duration;
             shareMedia();
@@ -224,13 +236,18 @@ function followSelection() {
     const item = playlist[selected];
     if (!item) {
         cancelLookup();
+        if (player.selection?.youtube) retireMedia("");
         return;
     }
     if (item.key === player.selection?.roomKey) return;
     // The previous clock's revision cannot authorize a seek on the new row.
     // Even the very first selection can follow a state for the empty room.
-    if (player.selection || copies.has(item.key)) player.suspend();
+    if (player.selection || copies.has(item.key) || item.youtube) player.suspend();
     if (player.selection) retireMedia("");
+    if (item.youtube) {
+        openMedia({ youtube: item.youtube, title: item.name, name: item.file, roomKey: item.key });
+        return;
+    }
     const copy = copies.get(item.key);
     if (copy) loadCopy(item, copy);
     else {
@@ -241,6 +258,7 @@ function followSelection() {
 
 function roomTarget() {
     const item = playlist[selected];
+    if (item?.youtube) return null;
     if (!item && playlist.length) return null;
     const peers = [...members].filter(([name]) => name !== identity?.name).map(([, peer]) => peer.file);
     return roomVideo(item, peers);
@@ -323,6 +341,14 @@ function openPlex() {
 }
 
 function describeSelection() {
+    const item = playlist[selected];
+    el("retryYoutube").hidden = !item?.youtube;
+    if (item?.youtube) {
+        if (!player.selection) el("title").textContent = "YouTube";
+        el("waiting").textContent = youtubeTitles.get(item.youtube) || item.name;
+        el("sourceHint").textContent = "Retry playback here or select another video in the playlist.";
+        return;
+    }
     const current = roomTarget();
     if (!player.selection) el("title").textContent = current ? "Waiting for your copy" : "No video selected";
     el("waiting").textContent = current?.name || (playlist.length ? "Choose a playlist item" : "Choose what to watch");
@@ -346,10 +372,15 @@ function showPlaylist() {
     describeSelection();
     for (const [index, item] of playlist.entries()) {
         const row = document.createElement("li");
-        const button = textNode("button", (index + 1) + ". " + item.name + (item.plex ? " · Plex" : ""));
+        const title = youtubeTitles.get(item.youtube);
+        const label = title ? title + " · YouTube" : item.name + (item.plex ? " · Plex" : "");
+        const button = textNode("button", (index + 1) + ". " + label);
         button.setAttribute("aria-current", String(index === selected));
         button.onclick = () => {
             if (index !== selected) selectItem(index);
+            else if (item.youtube) {
+                if (connected() && !player.selection) followSelection();
+            }
             else if (item.plex) openPlex();
             else el("file").click();
         };
@@ -472,6 +503,8 @@ function leave(error = "") {
     sourcesChanged();
     members.clear();
     copies.clear();
+    youtubeTitles.clear();
+    el("youtubeDialog").close();
     playlist = [];
     selected = null;
     showPlaylist();
@@ -531,6 +564,28 @@ el("ready").onclick = () => send(call("ready"));
 el("choose").onclick = el("replace").onclick = () => el("file").click();
 el("addFiles").onclick = () => el("moreFiles").click();
 el("addPlex").onclick = () => library.open(null, media => addToRoom([media]));
+for (const button of document.querySelectorAll(".youtube")) button.onclick = () => {
+    el("youtubeError").textContent = "";
+    el("youtubeUrl").value = "";
+    el("youtubeDialog").showModal();
+};
+el("closeYoutube").onclick = () => el("youtubeDialog").close();
+el("retryYoutube").onclick = () => { if (connected()) followSelection(); };
+el("youtubeForm").onsubmit = event => {
+    event.preventDefault();
+    if (!connected()) {
+        el("youtubeError").textContent = "Wait for the room to reconnect.";
+        return;
+    }
+    const { message, error } = call("addYoutube", { url: el("youtubeUrl").value.trim() });
+    if (!message) {
+        el("youtubeError").textContent = error || "You cannot change this room’s playlist.";
+        return;
+    }
+    el("youtubeDialog").close();
+    note("");
+    send(message);
+};
 for (const [id, action] of [["file", useCopies], ["moreFiles", addToRoom]]) {
     el(id).onchange = event => {
         const files = Array.from(event.target.files, file => ({ file, name: file.name, size: file.size }));
@@ -564,7 +619,7 @@ el("full").onclick = async () => {
     } catch { note("Fullscreen is unavailable in this browser."); }
 };
 document.addEventListener("keydown", event => {
-    if (!joined || !player.media || el("library").open || el("sources").open || event.altKey || event.ctrlKey || event.metaKey ||
+    if (!joined || !player.media || el("library").open || el("sources").open || el("youtubeDialog").open || event.altKey || event.ctrlKey || event.metaKey ||
         event.target.closest("input,button,select,a")) return;
     if (event.key === " ") toggle();
     else if (event.key === "ArrowLeft") seek(player.video.currentTime - 10);

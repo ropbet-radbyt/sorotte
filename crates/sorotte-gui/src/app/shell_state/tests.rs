@@ -230,6 +230,10 @@ fn browser_stream_target_kind_classifies_direct_and_extractor_urls() {
         GuiStreamTargetKind::ExtractorPageUrl
     );
     assert_eq!(
+        browser_stream_target_kind("https://www.youtube.com/embed/UyjIPZfygTk", None),
+        GuiStreamTargetKind::ExtractorPageUrl
+    );
+    assert_eq!(
         browser_stream_target_kind("https://cdn.example.com/watch/trailer.m3u8", None),
         GuiStreamTargetKind::DirectMediaUrl
     );

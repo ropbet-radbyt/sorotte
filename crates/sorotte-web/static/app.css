@@ -56,6 +56,13 @@ label input{font-weight:400}
 #empty p{max-width:365px;color:#e4ebf7}
 #empty .actions{justify-content:center;margin-top:8px}
 #video{flex:1;width:100%;min-height:0;object-fit:contain;cursor:pointer}
+#youtubePlayer{display:block;flex:1;width:100%;border:0;min-height:200px;aspect-ratio:16/9}
+#stage:has(#youtubePlayer){aspect-ratio:auto}
+#stage:has(#youtubePlayer) #resume{position:static;transform:none;display:block;margin:10px auto}
+#youtubeError:not(:empty){color:#ffbaab;margin-top:12px}
+#youtubeForm .actions{justify-content:flex-end}
+#empty:has(#retryYoutube:not([hidden])) #choose,#empty:has(#retryYoutube:not([hidden])) .plex{display:none}
+#stage:has(#youtubePlayer)~#sourceBar #replace,#stage:has(#youtubePlayer)~#sourceBar .plex{display:none}
 .controls{padding:8px 16px 14px;background:#111722}
 #position{width:100%;margin-bottom:8px}
 .controls button{padding:6px 10px;font-size:14px}
@@ -71,7 +78,7 @@ label input{font-weight:400}
 #items button{font-size:14px;padding:7px 10px}
 #items button[aria-current=true]{font-weight:600}
 #playlist .actions{margin:10px 18px 0}
-#playlist .actions button{font-size:13px;padding:6px 10px}
+#playlist .actions button{font-size:13px;padding:6px 9px;flex:1 0 auto}
 #playlist:not([hidden])~#people{max-height:22%}
 aside:has(#playlist:not([hidden])){height:clamp(620px,75vh,900px)}
 aside,dialog{background:var(--panel);border:1px solid var(--line);border-radius:15px}

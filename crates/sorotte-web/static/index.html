@@ -47,6 +47,8 @@
               <div class="actions">
                 <button class="primary" id="choose">Open videos</button>
                 <button class="plex">Browse Plex</button>
+                <button class="youtube">Add YouTube</button>
+                <button id="retryYoutube" class="primary" hidden>Retry YouTube</button>
               </div>
             </div>
             <div id="transport" hidden>
@@ -87,6 +89,7 @@
             <div class="actions">
               <button id="addFiles">Add videos</button>
               <button id="addPlex">Add from Plex</button>
+              <button class="youtube">Add YouTube</button>
             </div>
           </div>
           <div class="section-title"><h2>In the room</h2><span id="count"></span></div>
@@ -101,6 +104,15 @@
       </div>
     </section>
   </main>
+  <dialog id="youtubeDialog" aria-labelledby="youtubeTitle">
+    <div class="heading"><h2 id="youtubeTitle">Add a YouTube video</h2><button class="quiet" id="closeYoutube">Cancel</button></div>
+    <form id="youtubeForm">
+      <p>Everyone in the room will get this video. YouTube loads when the room selects it.</p>
+      <label>Video link<input id="youtubeUrl" type="url" required maxlength="4096" autocomplete="off" autofocus placeholder="https://www.youtube.com/watch?v=…"></label>
+      <p id="youtubeError" role="alert"></p>
+      <div class="actions"><button class="primary">Add to playlist</button></div>
+    </form>
+  </dialog>
   <dialog id="sources" aria-labelledby="sourcesTitle">
     <div class="heading"><h2 id="sourcesTitle">Media sources</h2><button class="quiet" id="closeSources">Done</button></div>
     <div id="folderDrop">

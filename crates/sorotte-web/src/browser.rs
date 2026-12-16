@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sorotte_client_core::{
     ClientPingMetrics, ClientRuntimeAction as Action, ClientSession, PrivacyMode,
-    SYNCPLAY_COMPAT_VERSION, SYNCPLAY_WIRE_VERSION,
+    SYNCPLAY_COMPAT_VERSION, SYNCPLAY_WIRE_VERSION, YoutubeVideo,
 };
 use sorotte_protocol::{
     HelloPayload, IgnoringOnTheFlyPayload, PingPayload, PlaylistIndexPayload, PlaystatePayload,
@@ -37,6 +37,9 @@ enum Request {
         paused: bool,
         position: f64,
         seek: bool,
+    },
+    AddYoutube {
+        url: String,
     },
     Append {
         files: Vec<Media>,
@@ -215,7 +218,35 @@ impl Browser {
                 let actions = session.runtime_actions_for_local_playlist_index_set(index);
                 self.commands(actions)
             }
-            Request::Append { files } => self.append(files),
+            Request::AddYoutube { url } => {
+                let Some(video) = YoutubeVideo::from_playlist_url(&url) else {
+                    return Some(
+                        json!({"error": "Paste a link to one YouTube video. Live links and playlist imports are unsupported."}),
+                    );
+                };
+                if session.current_room_playlist().is_some_and(|p| {
+                    p.files
+                        .iter()
+                        .filter_map(|key| YoutubeVideo::from_playlist_url(key))
+                        .any(|entry| entry.id() == video.id())
+                }) {
+                    return Some(json!({"error":"That video is already in the room playlist."}));
+                }
+                self.append(vec![video.watch_url()])
+            }
+            Request::Append { files } => {
+                let supports_plex = session
+                    .server_capabilities()
+                    .is_some_and(|c| c.plex_playlist_uris);
+                let Some(keys) = files
+                    .into_iter()
+                    .map(|f| f.playlist_key(supports_plex))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return Some(json!({"error": "This server cannot share that item."}));
+                };
+                self.append(keys)
+            }
             Request::Target { item, peers } => matching::target(item, peers),
             Request::Local { target, files } => matching::local(target, files),
             Request::Parts {
@@ -237,21 +268,14 @@ impl Browser {
         })
     }
 
-    fn append(&mut self, files: Vec<Media>) -> Value {
+    fn append(&mut self, files: Vec<String>) -> Value {
         let mut next = self
             .session
             .current_room_playlist()
             .map(|p| p.files.clone())
             .unwrap_or_default();
         let mut added = Vec::new();
-        for (index, file) in files.into_iter().enumerate() {
-            let Some(key) = file.playlist_key(
-                self.session
-                    .server_capabilities()
-                    .is_some_and(|c| c.plex_playlist_uris),
-            ) else {
-                return json!({"error": "This server cannot share that item."});
-            };
+        for (index, key) in files.into_iter().enumerate() {
             if !next.contains(&key) {
                 added.push((key.clone(), index));
                 next.push(key);
@@ -354,6 +378,16 @@ impl Browser {
                         .into_iter()
                         .flat_map(|p| p.files.iter())
                         .map(|key| {
+                            if let Some(video) = YoutubeVideo::from_playlist_url(key)
+                                && session.playlist_target_switch_allowed(&video.watch_url())
+                            {
+                                return json!({
+                                    "key": key,
+                                    "file": video.watch_url(),
+                                    "name": format!("YouTube · {}",video.id()),
+                                    "youtube": video.id(),
+                                });
+                            }
                             let file = syncplay_playlist_file_name(key);
                             json!({
                                 "key": key,

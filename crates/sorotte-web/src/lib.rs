@@ -13,10 +13,15 @@ use sorotte_client_core::{
     CoordinatorCommandId, CoordinatorPlayerCommand as Command, DesiredRoomPlayback,
     DesiredRoomPlaybackUpdateKind, LogicalMediaId, MediaTransportKind, PlaybackCoordinator,
     PlaybackCoordinatorAction as Action, PlaybackCoordinatorConfig, PlayerTransportObservation,
+    RecoveryPolicy,
 };
+
+// The IFrame API reports positions intermittently and only offers preset rates.
+const YOUTUBE_DRIFT_SECONDS: f64 = 0.5;
 
 struct Viewer {
     player: PlaybackCoordinator,
+    youtube: bool,
     generation: u64,
     revision: u64,
     paused: Option<bool>,
@@ -24,14 +29,22 @@ struct Viewer {
 }
 
 impl Viewer {
-    fn new(streaming: bool) -> Self {
+    fn new(streaming: bool, youtube: bool) -> Self {
         // The browser asks to correct a delayed pause at 180 ms. The default
         // 350 ms desktop tolerance would mark that request complete too early.
-        let mut player = PlaybackCoordinator::new(PlaybackCoordinatorConfig {
+        let mut config = PlaybackCoordinatorConfig {
             position_tolerance_seconds: 0.15,
             ..Default::default()
-        });
-        let kind = if streaming {
+        };
+        if youtube {
+            // YouTube can defer all buffering until play and supports only
+            // discrete rates. Settle on playability, then recover by seeking.
+            config.seek_preparation_minimum_headroom_seconds = 0.0;
+            config.recovery_policy = RecoveryPolicy::StayClosest;
+            config.negligible_lag_seconds = YOUTUBE_DRIFT_SECONDS;
+        }
+        let mut player = PlaybackCoordinator::new(config);
+        let kind = if streaming || youtube {
             MediaTransportKind::NetworkVod
         } else {
             MediaTransportKind::LocalFile
@@ -42,6 +55,7 @@ impl Viewer {
             .media_generation;
         Self {
             player,
+            youtube,
             generation,
             revision: 0,
             paused: None,
@@ -119,11 +133,11 @@ impl Viewer {
     }
 }
 
-thread_local! {static VIEWER: RefCell<Viewer> = RefCell::new(Viewer::new(false));}
+thread_local! {static VIEWER: RefCell<Viewer> = RefCell::new(Viewer::new(false, false));}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn reset(streaming: bool) {
-    VIEWER.with_borrow_mut(|v| *v = Viewer::new(streaming))
+pub extern "C" fn reset(streaming: bool, youtube: bool) {
+    VIEWER.with_borrow_mut(|v| *v = Viewer::new(streaming, youtube))
 }
 
 #[unsafe(no_mangle)]
@@ -157,11 +171,14 @@ pub extern "C" fn align(
     paused: bool,
     mut seek: bool,
     settle: bool,
+    playing: bool,
 ) -> f64 {
     let mut position = desired;
     let mut rate = 0.0;
     if !seek && can_correct() {
-        if settle && (current - desired).abs() > 0.18 {
+        let youtube = VIEWER.with_borrow(|v| v.youtube);
+        let drift = (current - desired).abs();
+        if (settle && drift > 0.18) || (youtube && playing && drift > YOUTUBE_DRIFT_SECONDS) {
             seek = true;
         } else if !paused {
             browser::BROWSER.with_borrow_mut(|app| {
@@ -176,7 +193,7 @@ pub extern "C" fn align(
                     current,
                     session.local_can_control().unwrap_or(false),
                     false,
-                    true,
+                    !youtube,
                 ) {
                     match action {
                         sorotte_client_core::ClientRuntimeAction::SetPosition(p) => {
@@ -253,7 +270,7 @@ mod tests {
 
     #[test]
     fn paused_seek_waits_for_observed_target_and_survives_heartbeat() {
-        reset(false);
+        reset(false, false);
         room(0., 42., true, true);
         sample(0.01, 0., 1, 1., 0, 1.);
         assert!(drain().contains(&(3, 42.)));
@@ -268,7 +285,7 @@ mod tests {
 
     #[test]
     fn late_pause_corrects_a_quarter_second_of_overshoot() {
-        reset(false);
+        reset(false, false);
         room(0., 20., true, true);
         sample(0.01, 20.25, 1, 1., 0, 1.);
         assert!(drain().contains(&(3, 20.)));
@@ -279,12 +296,44 @@ mod tests {
 
     #[test]
     fn loading_another_file_discards_old_actions() {
-        reset(false);
+        reset(false, false);
         room(0., 0., false, false);
         sample(0.01, 0., 1, 1., 0, 1.);
         assert_eq!(action(), 2);
-        reset(true);
+        reset(true, false);
         assert_eq!(action(), 0);
         assert_eq!(dispatch(), 0);
+    }
+
+    #[test]
+    fn youtube_ignores_sample_jitter_and_seeks_once_for_larger_drift() {
+        reset(false, true);
+        room(0., 10., false, false);
+        sample(0.1, 10.1, 0, 1., 1, 10.);
+        sample(0.2, 10.2, 0, 1., 1, 10.);
+        drain();
+        assert!(can_correct());
+        assert_eq!(align(0.4, 10.4, 10.2, false, false, false, true), 0.);
+        assert!(drain().is_empty());
+        assert_eq!(align(1., 11., 10.3, false, false, false, true), 0.);
+        sample(1., 10.3, 0, 1., 1, 10.);
+        assert!(drain().contains(&(3, 11.)));
+        align(1.1, 11.1, 10.4, false, false, false, false);
+        sample(1.1, 10.4, 2, 1., 1, 10.);
+        assert!(!drain().iter().any(|a| a.0 == 3));
+    }
+
+    #[test]
+    fn cued_youtube_seek_can_play_before_the_first_buffer() {
+        reset(false, true);
+        room(0., 10., true, true);
+        sample(0.01, 0., 1, 1., 0, 0.);
+        assert!(drain().contains(&(3, 10.)));
+        sample(0.1, 10., 1, 1., 0, 0.);
+        let mut actions = drain();
+        room(1., 10., false, false);
+        sample(1.1, 10., 1, 1., 0, 0.);
+        actions.extend(drain());
+        assert!(actions.contains(&(2, 0.)));
     }
 }

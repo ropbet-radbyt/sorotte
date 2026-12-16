@@ -125,6 +125,7 @@ async fn browser_headers(mut response: Response) -> Response {
             "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; ",
             "style-src 'self'; img-src 'self'; media-src blob: https://*.plex.direct:*; ",
             "connect-src 'self' https://plex.tv https://*.plex.direct:*; ",
+            "frame-src http://sorotte-player.localhost:*; ",
             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         )),
     );
@@ -133,6 +134,41 @@ async fn browser_headers(mut response: Response) -> Response {
 
 async fn wasm(State(site): State<Site>) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "application/wasm")], site.wasm)
+}
+
+// The IFrame API executes JavaScript in its caller. Give the player its own
+// loopback origin, with no access to the app's IndexedDB or authenticated socket.
+async fn youtube_player(State(site): State<Site>, headers: HeaderMap) -> Response {
+    let Ok(origin) = site.origin.to_str() else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Ok(url) = url::Url::parse(origin) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let host = url.port().map_or_else(
+        || "sorotte-player.localhost".to_owned(),
+        |port| format!("sorotte-player.localhost:{port}"),
+    );
+    if url.scheme() != "http"
+        || headers.get(header::HOST).and_then(|h| h.to_str().ok()) != Some(&host)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let policy = format!(
+        "default-src 'none'; frame-ancestors {origin}; base-uri 'none'; form-action 'none'; \
+         script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; \
+         frame-src https://www.youtube.com"
+    );
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, &policy),
+            (header::REFERRER_POLICY, "strict-origin"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Html(include_str!("../static/youtube-frame.html")),
+    )
+        .into_response()
 }
 
 fn router(site: Site) -> Router {
@@ -216,9 +252,18 @@ fn router(site: Site) -> Router {
             asset!("plex-match.js", "text/javascript; charset=utf-8"),
         )
         .route("/player.wasm", get(wasm))
+        .route(
+            "/youtube.js",
+            asset!("youtube.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/youtube-frame.js",
+            asset!("youtube-frame.js", "text/javascript; charset=utf-8"),
+        )
         .route("/desktop-server", get(desktop_server))
         .route("/session", get(upgrade))
         .layer(axum::middleware::map_response(browser_headers))
+        .route("/youtube-player", get(youtube_player))
         .with_state(site)
 }
 

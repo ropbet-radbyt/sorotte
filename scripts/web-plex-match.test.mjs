@@ -162,6 +162,26 @@ test("a guest uses its offered readiness mode and keeps the pre-Hello playlist a
     assert.equal(message.Set.playlistIndex, undefined);
 });
 
+test("YouTube links preserve desktop playlist keys, normalize new entries and skip media search", () => {
+    call("join", { name: "Viewer", room: "Movies" });
+    const short = "https://youtu.be/abcDEF12_3-?t=30";
+    receive({ Set: { playlistChange: { files: [short, file.name],
+        sorottePlexPlaylistUris: [null, uri], sorottePlaylistEpoch: 1 } } });
+    const { playlist } = receive({ Set: { playlistIndex: { index: 0, sorottePlaylistEpoch: 2 } } });
+    receive({ Hello: hello });
+    assert.equal(playlist.items[0].key, short);
+    assert.equal(playlist.items[0].youtube, "abcDEF12_3-");
+    assert.equal(roomVideo(playlist.items[0], [file]), null);
+    assert.equal(call("addYoutube", { url: "https://youtube.com/watch?v=abcDEF12_3-" }).message, undefined);
+    for (const url of ["file:///movie", "https://youtu.be.evil.invalid/abcDEF12_3-", "https://youtube.com/playlist?list=music"]) {
+        assert.match(call("addYoutube", { url }).error, /one YouTube video/);
+    }
+    const { message } = call("addYoutube", { url: "https://youtu.be/M7lc1UVf-VE?si=private&list=private" });
+    assert.deepEqual(message.Set.playlistChange.files, [short, file.name, "https://www.youtube.com/watch?v=M7lc1UVf-VE"]);
+    assert.deepEqual(message.Set.playlistChange.sorottePlexPlaylistUris, [null, uri, null]);
+    assert.equal(message.Set.playlistIndex, undefined);
+});
+
 test("late or untagged updates cannot replace an accepted playback revision, even on the same clock tick", () => {
     call("join", { name: "Viewer", room: "Movies" });
     receive({ Hello: hello });
