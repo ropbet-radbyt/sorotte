@@ -22,11 +22,11 @@ pwsh -File scripts/web-preview.ps1
 4. Join the room. The second browser should find the selected video and follow the room position. Pick another row on the first client and check the source shown under the second player.
 5. To end the preview, run `pwsh -File scripts/web-preview.ps1 -Stop`. It stops the preview processes under `target/web-preview` and leaves other installations alone.
 
-The launcher binds both services to loopback and isolates the room lists. Links only work on this machine. If either port is in use, the launcher exits. Pass `-SkipBuild` to reuse local builds. Restart after changes.
+Keep using [http://127.0.0.1:8090/](http://127.0.0.1:8090/) in the same browser profile. Switching to another port or to `localhost` gives Sorotte separate browser storage. Saved Plex sign-ins and folder references stay with the original address.
 
-To try a new browser build while people are connected, run `pwsh -File scripts/web-preview.ps1 -Alongside`. This starts a second gateway on port 8091 sharing the original room server. Open the new link in both tabs. Use `-Alongside -Stop` to close just the second gateway.
+The launcher binds both services to loopback and isolates the room lists. Links only work on this machine. If either port is in use by another application, the launcher exits. Pass `-SkipBuild` to reuse local builds.
 
-To replace the primary gateway while keeping the server and the second gateway running, use `-GatewayOnly -Stop` then `-GatewayOnly`. This briefly disconnects viewers on port 8090. Reload those tabs to pick up the new browser code.
+To update an existing preview, run `pwsh -File scripts/web-preview.ps1 -GatewayOnly`. It builds first, then replaces the gateway on 8090 while the room server keeps running. Playback may pause briefly while tabs reconnect. Reload the page when ready to use the new browser code.
 
 ## Manual launch
 
