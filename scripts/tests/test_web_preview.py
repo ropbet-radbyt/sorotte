@@ -45,6 +45,7 @@ function Get-Process {
 function Stop-Process($InputObject) { $calls.Add("stop $($InputObject.Path)") }
 function Start-Process($FilePath, $Environment) {
     $calls.Add("start $FilePath $($Environment.SOROTTE_WEB_LISTEN)")
+    if ($Environment.SOROTTE_WEB_DESKTOP_SERVER) { $calls.Add("desktop $($Environment.SOROTTE_WEB_DESKTOP_SERVER)") }
     [pscustomobject]@{ HasExited = $false }
 }
 function Invoke-WebRequest($Uri) { $calls.Add("check $Uri") }
@@ -70,6 +71,16 @@ Set-Content -LiteralPath 'target\wasm32-unknown-unknown\release\sorotte_web_play
 & .\scripts\web-preview.ps1 -GatewayOnly -SkipBuild
 $expected = @("stop $gateway", "start $gateway 127.0.0.1:8090", 'check http://127.0.0.1:8090/player.wasm')
 if (($calls -join ',') -ne ($expected -join ',') -or (Get-Content $gateway) -ne 'new') { throw "Unexpected refresh $calls" }
+$expectedDesktop = @($expected[0], $expected[1], 'desktop 1', $expected[2])
+$calls.Clear()
+& .\scripts\web-preview.ps1 -GatewayOnly -SkipBuild -DesktopServer
+if (($calls -join ',') -ne ($expectedDesktop -join ',')) { throw "Desktop launch failed $calls" }
+$calls.Clear()
+& .\scripts\web-preview.ps1 -GatewayOnly -SkipBuild
+if (($calls -join ',') -ne ($expectedDesktop -join ',')) { throw "Refresh forgot desktop mode $calls" }
+$calls.Clear()
+& .\scripts\web-preview.ps1 -GatewayOnly -SkipBuild -DesktopServer:$false
+if (($calls -join ',') -ne ($expected -join ',')) { throw "Desktop opt-out failed $calls" }
 """
 
 

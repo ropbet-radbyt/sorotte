@@ -15,7 +15,6 @@ use sorotte_client_app::app_boundary::{
 };
 use sorotte_client_core::{
     AUTOPLAY_TICK_INTERVAL_SECONDS, AutoplayCountdownNotification, SYNCPLAY_COMPAT_VERSION,
-    syncplay_server_password_token,
 };
 use sorotte_player_api::PlayerAdapter;
 use sorotte_player_mpv::MpvAdapter;

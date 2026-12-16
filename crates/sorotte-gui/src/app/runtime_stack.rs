@@ -33,7 +33,6 @@ use sorotte_client_core::{
     MediaLoadPlan, MediaTransportKind, PlaybackBarrierTimeoutAction, PlaybackCoordinationSnapshot,
     PlaybackCoordinatorAction, PlayerCommandCause, PrivacyMode, ProtocolLineLease,
     RoomPlaylistView, RoomPlaystateView, SYNCPLAY_COMPAT_VERSION, SYNCPLAY_WIRE_VERSION,
-    syncplay_server_password_token,
 };
 use sorotte_media_match::MediaMatchTier;
 use sorotte_player_api::{

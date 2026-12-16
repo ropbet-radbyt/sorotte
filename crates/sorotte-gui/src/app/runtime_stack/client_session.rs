@@ -270,19 +270,10 @@ impl GuiClientSession {
         let mut hello = HelloPayload::new(username, room, SYNCPLAY_WIRE_VERSION)
             .with_realversion(SYNCPLAY_COMPAT_VERSION)
             .with_features(Self::client_hello_features(runtime_settings));
-        if let Some(server_password) = runtime_settings
-            .config
-            .connection
-            .server_password
-            .as_ref()
-            .map(|password| password.expose_secret())
-            .filter(|value| !value.is_empty())
-        {
-            hello.extra.insert(
-                "password".to_owned(),
-                Value::String(syncplay_server_password_token(server_password)),
-            );
-        }
+        sorotte_client_app::app_boundary::transport::set_server_password(
+            &mut hello,
+            runtime_settings.config.connection.server_password.as_ref(),
+        );
         if let Some(reconnect_token) = readiness_reconnect_token.filter(|token| !token.is_empty()) {
             hello.extra.insert(
                 SOROTTE_READINESS_RECONNECT_TOKEN.to_owned(),

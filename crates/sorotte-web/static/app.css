@@ -34,6 +34,8 @@ p,#connection,.section-title span{color:var(--soft)}
 .art{background:#223251 url(/still.svg) center / cover}
 #join{padding:clamp(28px,4vw,54px)}
 #join p{margin-top:10px}
+#joinLabel{font-weight:inherit}
+#serverChoice{min-width:0;grid-template-columns:minmax(0,1fr)}
 label{display:grid;gap:7px;font-weight:500;margin-top:22px}
 label input{font-weight:400}
 #connect{width:100%;margin-top:28px;justify-content:space-between;padding:12px 18px}

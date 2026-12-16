@@ -12,7 +12,7 @@ const localName = () => {
 const params = new URLSearchParams(location.hash.slice(1));
 el("room").value = (params.get("room") || "").slice(0, 35);
 el("name").value = localName() || "Guest" + Math.floor(Math.random() * 9000 + 1000);
-let socket, player, identity, joined, retry, refresh, joining, features = {};
+let socket, player, identity, roomServer, joined, retry, refresh, joining, features = {};
 let members = new Map(), playlist = [], selected = null, dragging = false;
 // Files and authorized media URLs are local to this tab. A room entry is
 // only a reference. Never use a URL sent by another viewer as a video source.
@@ -386,12 +386,15 @@ function handle(message) {
         clearTimeout(joining);
         el("roomTitle").textContent = identity.room;
         el("connection").textContent = "Connected";
+        el("connection").title = el("roomServer").selectedOptions[0].textContent;
         el("connection").classList.remove("offline");
         el("message").maxLength = features.maxChatMessageLength || 150;
         el("lobby").hidden = true;
         el("roomBar").hidden = el("session").hidden = false;
         revealSelection();
-        history.replaceState(null, "", location.pathname + "#" + new URLSearchParams({ room: identity.room }));
+        const invite = new URLSearchParams({ room: identity.room });
+        if (!el("serverChoice").hidden) invite.set("server", roomServer);
+        history.replaceState(null, "", location.pathname + "#" + invite);
         document.title = identity.room + " · Sorotte";
         send(call("list"));
         followSelection();
@@ -422,9 +425,12 @@ function handle(message) {
 }
 
 function connect() {
-    const current = new WebSocket(new URL("/session", location.href));
+    const address = new URL("/session", location.href);
+    if (roomServer !== "local") address.searchParams.set("desktop", roomServer);
+    const current = new WebSocket(address);
     socket = current;
-    joining = setTimeout(() => current.close(), 10000);
+    // Allow the native TCP, STARTTLS, certificate and login deadlines to run.
+    joining = setTimeout(() => current.close(), roomServer === "local" ? 10000 : 45000);
     current.onopen = () => {
         if (socket !== current) return;
         send(call("join", identity));
@@ -478,6 +484,8 @@ function leave(error = "") {
     document.title = "Sorotte";
     el("lobby").hidden = false;
     el("roomBar").hidden = el("session").hidden = true;
+    el("roomServer").disabled = false;
+    el("joinLabel").textContent = "Join room";
     el("connect").disabled = false;
     el("joinError").textContent = error;
     if (!error) history.replaceState(null, "", location.pathname);
@@ -493,6 +501,9 @@ el("join").onsubmit = event => {
     }
     try { localStorage.setItem("sorotte.name", name); } catch { /* Ephemeral guest. */ }
     identity = { name, room };
+    roomServer = el("roomServer").value;
+    el("roomServer").disabled = true;
+    el("joinLabel").textContent = "Joining…";
     el("connect").disabled = true;
     el("joinError").textContent = "";
     connect();
@@ -562,9 +573,38 @@ document.addEventListener("keydown", event => {
     event.preventDefault();
 });
 
+async function loadServerChoice() {
+    const response = await fetch("/desktop-server");
+    if (!response.ok) throw Error();
+    const desktop = await response.text();
+    const select = el("roomServer");
+    if (desktop) {
+        select.prepend(new Option(desktop, desktop));
+        select.value = desktop;
+        el("serverChoice").hidden = false;
+    }
+    const invited = params.get("server");
+    if (!invited) return;
+    if (invited === "local" || invited === desktop) {
+        select.value = invited;
+    } else {
+        el("serverChoice").hidden = false;
+        select.prepend(new Option("Choose a server", ""));
+        select.value = "";
+        el("joinError").textContent = "The server in this invite is unavailable. Choose a server to join a different room.";
+    }
+}
+
 try {
     player = await createPlayer(el("video"), mediaEvents());
-    el("connect").disabled = false;
 } catch {
     el("joinError").textContent = "The browser playback module could not load. Check WebAssembly support and reload.";
+}
+if (player) {
+    try {
+        await loadServerChoice();
+        el("connect").disabled = false;
+    } catch {
+        el("joinError").textContent = "Could not load the Sorotte server. Reload the page and try again.";
+    }
 }

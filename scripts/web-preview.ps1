@@ -1,7 +1,7 @@
 #requires -Version 7.4
-# Keep the local experiment independent of the user's running server and client settings.
+# The isolated preview only uses saved desktop connection settings by explicit opt-in.
 [CmdletBinding()]
-param([switch]$Stop, [switch]$SkipBuild, [switch]$Alongside, [switch]$GatewayOnly)
+param([switch]$Stop, [switch]$SkipBuild, [switch]$Alongside, [switch]$GatewayOnly, [switch]$DesktopServer)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Use the manual launch commands in docs/WEB.md on this platform.' }
@@ -13,6 +13,7 @@ $listen = '127.0.0.1:8090'
 $web = Join-Path $preview 'sorotte-web.exe'
 $player = Join-Path $preview 'player.wasm'
 $legacyWeb = Join-Path $preview 'alongside\sorotte-web.exe'
+$desktopMode = Join-Path $preview 'desktop-server.enabled'
 
 # Keep -Alongside -Stop available to retire an older preview independently.
 if ($Alongside -and -not $Stop) { throw "Use -GatewayOnly to update http://$listen/." }
@@ -30,6 +31,9 @@ if ($Stop) {
 }
 if ($GatewayOnly) {
     if ($server -notin $existing.Path) { throw 'Start the main preview first.' }
+    if (-not $PSBoundParameters.ContainsKey('DesktopServer') -and $web -in $existing.Path) {
+        $DesktopServer = Test-Path -LiteralPath $desktopMode
+    }
 } elseif ($existing.Count) { throw "Preview already running. Use -GatewayOnly to refresh http://$listen/." }
 
 Push-Location $root
@@ -86,13 +90,25 @@ try {
             '--port', '8999', '--ipv4-only', '--interface-ipv4', '127.0.0.1', '--isolate-rooms'
         ) -RedirectStandardError (Join-Path $preview 'server.log')
     }
+    if ($DesktopServer) {
+        $environment['SOROTTE_WEB_DESKTOP_SERVER'] = '1'
+        foreach ($key in 'SOROTTE_CLIENT_CONFIG_PATH', 'SOROTTE_CLIENT_CONFIG_ROOT', 'SOROTTE_CLIENT_INSTALL_ROOT') {
+            $environment[$key] = [Environment]::GetEnvironmentVariable($key)
+        }
+    }
     $started += Start-Process @launch -FilePath $web -RedirectStandardError (Join-Path $preview 'web.log')
     Start-Sleep -Milliseconds 750
     if ($started.Where({ $_.HasExited }).Count) {
         throw "Preview startup failed. Check $listen, port 8999 and logs in $preview."
     }
     Invoke-WebRequest "http://$listen/player.wasm" -NoProxy -TimeoutSec 5 | Out-Null
-    Write-Output "Open http://$listen/ or connect a desktop client to 127.0.0.1:8999."
+    if ($DesktopServer) {
+        Set-Content -LiteralPath $desktopMode -Value '1'
+        Write-Output "Open http://$listen/ and choose the saved desktop server or Local preview."
+    } else {
+        if (Test-Path -LiteralPath $desktopMode) { Remove-Item -LiteralPath $desktopMode }
+        Write-Output "Open http://$listen/ or connect a desktop client to 127.0.0.1:8999."
+    }
     Write-Output 'Stop the preview with pwsh -File scripts/web-preview.ps1 -Stop'
 } catch {
     foreach ($process in $started) {

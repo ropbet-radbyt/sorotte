@@ -1,5 +1,6 @@
 //! HTTP assets and a bounded, one-connection-per-viewer Syncplay bridge.
 //! The bridge neither interprets playback nor accepts an upstream from the browser.
+mod desktop;
 use anyhow::{Context, ensure};
 use axum::{
     Router,
@@ -8,24 +9,28 @@ use axum::{
         State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{Html, IntoResponse, Response},
     routing::get,
 };
-use sorotte_protocol::SOROTTE_MAX_PROTOCOL_LINE_BYTES as LIMIT;
-use std::{env, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
-    sync::Semaphore,
-    time::timeout,
+use desktop::DesktopServer;
+use sorotte_client_app::app_boundary::transport::{
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_INITIAL_HELLO_TIMEOUT, StartTlsNegotiationResult, connect_tcp,
+    framing::{InboundProtocolLineReader, write_protocol_line},
+    read_inbound_or_prefetched_protocol_line,
 };
+use sorotte_protocol::{
+    ProtocolMessage, SOROTTE_MAX_PROTOCOL_LINE_BYTES as LIMIT, encode_message_line,
+};
+use std::{env, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use tokio::{io::BufReader, net::TcpListener, sync::Semaphore, time::timeout};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 struct Site {
     upstream: SocketAddr,
+    desktop: Option<Arc<DesktopServer>>,
     origin: HeaderValue,
     wasm: Bytes,
     permits: Arc<Semaphore>,
@@ -65,6 +70,20 @@ async fn main() -> anyhow::Result<()> {
                         .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "[::1]")))),
         "Use a canonical HTTPS origin behind a reverse proxy or a local HTTP loopback origin"
     );
+    let desktop = match env::var("SOROTTE_WEB_DESKTOP_SERVER").as_deref() {
+        Ok("1") => {
+            desktop::check_listener(listener.local_addr()?, &origin)?;
+            ensure!(
+                upstream.ip().is_loopback(),
+                "The local preview server must be on loopback when desktop access is enabled"
+            );
+            Some(Arc::new(DesktopServer::load()?))
+        }
+        Ok("0") | Err(env::VarError::NotPresent) => None,
+        _ => anyhow::bail!(
+            "Set SOROTTE_WEB_DESKTOP_SERVER to 1 to enable the desktop server or 0 to disable it"
+        ),
+    };
     let path = player_path()?;
     let wasm = std::fs::read(&path).with_context(|| {
         format!(
@@ -75,6 +94,7 @@ async fn main() -> anyhow::Result<()> {
     ensure!(wasm.starts_with(b"\0asm"), "Invalid browser player");
     let site = Site {
         upstream,
+        desktop,
         origin: origin.parse()?,
         wasm: wasm.into(),
         permits: Arc::new(Semaphore::new(64)),
@@ -196,63 +216,131 @@ fn router(site: Site) -> Router {
             asset!("plex-match.js", "text/javascript; charset=utf-8"),
         )
         .route("/player.wasm", get(wasm))
+        .route("/desktop-server", get(desktop_server))
         .route("/session", get(upgrade))
         .layer(axum::middleware::map_response(browser_headers))
         .with_state(site)
 }
 
-async fn upgrade(State(site): State<Site>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    if headers.get(header::ORIGIN) != Some(&site.origin) {
+async fn desktop_server(State(site): State<Site>, headers: HeaderMap) -> Response {
+    match &site.desktop {
+        None => "".into_response(),
+        Some(server) if site.is_local_host(&headers) => server.endpoint.clone().into_response(),
+        Some(_) => StatusCode::FORBIDDEN.into_response(),
+    }
+}
+
+impl Site {
+    fn is_local_host(&self, headers: &HeaderMap) -> bool {
+        headers.get(header::HOST).is_some_and(|host| {
+            self.origin.as_bytes().strip_prefix(b"http://") == Some(host.as_bytes())
+        })
+    }
+}
+
+async fn upgrade(
+    State(site): State<Site>,
+    uri: Uri,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if headers.get(header::ORIGIN) != Some(&site.origin)
+        || (site.desktop.is_some() && !site.is_local_host(&headers))
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Ok(permit) = site.permits.try_acquire_owned() else {
+    let Ok(permit) = site.permits.clone().try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     ws.max_message_size(LIMIT)
         .max_frame_size(LIMIT)
-        .on_upgrade(move |socket| async move {
+        .on_upgrade(move |mut socket| async move {
             let _permit = permit;
-            if let Ok(Ok(tcp)) = timeout(TIMEOUT, TcpStream::connect(site.upstream)).await {
-                let _ = tcp.set_nodelay(true);
-                bridge(socket, tcp).await;
+            if let Err(reason) = serve_session(&mut socket, &site, uri.query()).await {
+                let error = ProtocolMessage::error_message(reason);
+                if let Ok(line) = encode_message_line(&error) {
+                    let _ = timeout(TIMEOUT, socket.send(Message::Text(line.into()))).await;
+                }
             }
         })
+}
+
+async fn serve_session(
+    ws: &mut WebSocket,
+    site: &Site,
+    query: Option<&str>,
+) -> Result<(), &'static str> {
+    let (endpoint, login) = if let Some(query) = query {
+        let desktop = site
+            .desktop
+            .as_ref()
+            .filter(|server| server.matches(query))
+            .ok_or("The desktop server changed. Reload Sorotte and join again.")?;
+        let Ok(Some(Ok(Message::Text(line)))) = timeout(TIMEOUT, ws.recv()).await else {
+            return Err("Expected a Sorotte login.");
+        };
+        let hello = desktop::browser_hello(&line).ok_or("Invalid Sorotte login.")?;
+        (desktop.endpoint.clone(), Some((desktop, hello)))
+    } else {
+        // Existing tabs and the isolated preview never opt into desktop access.
+        (site.upstream.to_string(), None)
+    };
+    let Ok(tcp) = connect_tcp(&endpoint, DEFAULT_CONNECT_TIMEOUT).await else {
+        // A closed connection is retryable. Sending a protocol Error here
+        // would make an established viewer leave during a brief outage.
+        return Ok(());
+    };
+    let _ = tcp.set_nodelay(true);
+    if let Some((desktop, hello)) = login {
+        let connection = desktop.authenticate(tcp, hello).await?;
+        return bridge(ws, connection, true).await;
+    }
+    let connection = StartTlsNegotiationResult {
+        stream: Box::new(tcp),
+        prefetched_plaintext_lines: Default::default(),
+    };
+    bridge(ws, connection, false).await
 }
 
 fn client_line(text: &str) -> bool {
     !text.is_empty() && text.len() <= LIMIT && !text.contains(['\r', '\n'])
 }
 
-async fn bridge(mut ws: WebSocket, tcp: TcpStream) {
-    let (read, mut write) = tcp.into_split();
+async fn bridge(
+    ws: &mut WebSocket,
+    connection: StartTlsNegotiationResult,
+    mut awaiting_hello: bool,
+) -> Result<(), &'static str> {
+    let (read, mut write) = tokio::io::split(connection.stream);
     let mut reader = BufReader::new(read);
-    let mut line = Vec::new();
+    let mut prefetched = connection.prefetched_plaintext_lines;
+    let mut lines = InboundProtocolLineReader::default();
+    let deadline = tokio::time::Instant::now() + DEFAULT_INITIAL_HELLO_TIMEOUT;
     loop {
-        // read_until is cancellation safe. Preserve any partial line and deduct it
-        // from the budget if a browser frame wins this iteration.
-        let mut bounded = (&mut reader).take((LIMIT + 2 - line.len()) as u64);
         tokio::select! {
+            _ = tokio::time::sleep_until(deadline), if awaiting_hello => return Err("The desktop server did not finish logging in."),
             packet = ws.recv() => match packet {
-                Some(Ok(Message::Text(text))) if client_line(&text) => {
-                    let result = timeout(TIMEOUT, async {
-                        write.write_all(text.as_bytes()).await?;
-                        write.write_all(b"\n").await
-                    }).await;
+                Some(Ok(Message::Text(text))) if !awaiting_hello && client_line(&text) => {
+                    let result = timeout(TIMEOUT, write_protocol_line(&mut write, &text)).await;
                     if !matches!(result, Ok(Ok(()))) { break; }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => break,
             },
-            result = bounded.read_until(b'\n', &mut line) => {
-                if result.is_err() || line.pop() != Some(b'\n') { break; }
-                if line.last() == Some(&b'\r') { line.pop(); }
-                if line.len() > LIMIT { break; }
-                let Ok(text) = String::from_utf8(std::mem::take(&mut line)) else { break };
+            result = read_inbound_or_prefetched_protocol_line(&mut reader, &mut prefetched, &mut lines) => {
+                let Ok(Some(text)) = result else {
+                    if awaiting_hello { return Err("The desktop server closed the connection during login."); }
+                    break;
+                };
+                if awaiting_hello && desktop::login_response(&text)? {
+                    awaiting_hello = false;
+                }
                 let result = timeout(TIMEOUT, ws.send(Message::Text(text.into()))).await;
                 if !matches!(result, Ok(Ok(()))) { break; }
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -23,9 +23,12 @@
       <form id="join">
         <h1>Join a room</h1>
         <p>Use the same room name as your friends, or start a new one.</p>
+        <label id="serverChoice" hidden>Sorotte server
+          <select id="roomServer" required><option value="local">Local preview</option></select>
+        </label>
         <label>Display name<input id="name" required autocomplete="nickname" maxlength="16" placeholder="Your name"></label>
         <label>Room<input id="room" required autocomplete="off" maxlength="35" placeholder="Room name"></label>
-        <button class="primary" id="connect" disabled>Join room<span aria-hidden="true">→</span></button>
+        <button class="primary" id="connect" disabled><b id="joinLabel">Join room</b><span aria-hidden="true">→</span></button>
         <p id="joinError" role="alert"></p>
       </form>
     </section>

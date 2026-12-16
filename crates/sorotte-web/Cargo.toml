@@ -26,6 +26,7 @@ sorotte-player-api = { path = "../sorotte-player-api" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 anyhow.workspace = true
+sorotte-client-app = { path = "../sorotte-client-app" }
 url.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 tokio = { workspace = true, features = ["io-util", "net", "signal"] }

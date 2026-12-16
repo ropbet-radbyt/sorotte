@@ -565,6 +565,57 @@ async function savedFolderFixture(url, context) {
     console.log("Saved folder priority, nested scans, rescan and removal passed.");
 }
 
+async function desktopServerFixture(tcp) {
+    const config = path.join(output, "desktop.ini");
+    const endpoint = "localhost:" + tcp;
+    // Use the real, passwordless fixture server for the desktop destination.
+    // The isolated destination is deliberately unused, so a fallback cannot pass.
+    fs.writeFileSync(config, "[server_data]\nhost=localhost\nport=" + tcp +
+        "\ntlsPolicy=PreferTls\n[client_settings]\nname=NotTheBrowser\nroom=Unrelated\n");
+    const web = start(bin("sorotte-web"), [], {
+        SOROTTE_WEB_LISTEN: "127.0.0.1:0", SOROTTE_WEB_SERVER: "127.0.0.1:" + await port(),
+        SOROTTE_WEB_DESKTOP_SERVER: "1", SOROTTE_CLIENT_CONFIG_PATH: config,
+    });
+    await until("desktop gateway", () => web.output?.includes("Sorotte Web at"));
+    const url = web.output.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+    assert.equal(await (await fetch(url + "/desktop-server")).text(), endpoint);
+    const page = await browser.newPage({ viewport: { width: 390, height: 840 } });
+    page.setDefaultTimeout(8000);
+    page.on("pageerror", error => errors.push(error.message));
+    try {
+        await page.goto(url + "/#room=Screening");
+        await page.waitForSelector("#roomServer:visible");
+        assert.equal(await page.inputValue("#roomServer"), endpoint);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.fill("#name", "WebGuest");
+        await page.click("#connect");
+        await page.waitForSelector("#session");
+        await page.waitForSelector('#items button[aria-current="true"]');
+        assert.deepEqual(await page.locator("#items button").allTextContents(), ["1. test.webm"]);
+        await page.waitForFunction(() => document.querySelector("#people").textContent.includes("Desktop"));
+        const invite = page.url();
+        assert.equal(new URLSearchParams(new URL(invite).hash.slice(1)).get("server"), endpoint);
+        await page.click("#leave");
+        await page.goto(url + "/#room=Screening&server=local");
+        await page.reload();
+        await page.waitForSelector("#roomServer:visible");
+        assert.equal(await page.inputValue("#roomServer"), "local");
+        // A stale open tab must not silently send a room login to a new target.
+        const failure = await page.evaluate(async () => {
+            const socket = new WebSocket(new URL("/session?desktop=other.invalid", location.href));
+            return new Promise((resolve, reject) => {
+                socket.onmessage = event => resolve(JSON.parse(event.data).Error?.message);
+                socket.onclose = () => reject(Error("Missing server change warning"));
+            });
+        });
+        assert.match(failure, /server changed/);
+        console.log("Saved desktop server, existing mpv participant, late playlist and stale destination checks passed.");
+    } finally {
+        await page.close();
+        web.kill();
+    }
+}
+
 async function run() {
     execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i",
         "testsrc2=size=320x180:rate=20", "-t", "50", "-c:v", "libvpx", "-deadline", "realtime",
@@ -630,6 +681,7 @@ async function run() {
     // startup file argument to bypass the playlist.
     await until("desktop playlist file", async () =>
         (await alice.locator("#people li").filter({ hasText: "Desktop" }).innerText()).includes("test.webm"));
+    await desktopServerFixture(tcp);
     const mpvTime = () => command("get_property", "time-pos");
     const mpvPaused = () => command("get_property", "pause");
     // Wait for sustained agreement with fresh server samples. A single play

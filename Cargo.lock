@@ -3875,7 +3875,6 @@ version = "0.2.22"
 dependencies = [
  "anyhow",
  "proptest",
- "rustls",
  "serde_json",
  "sorotte-client-app",
  "sorotte-client-core",
@@ -3886,8 +3885,6 @@ dependencies = [
  "sorotte-secret",
  "sorotte-server",
  "tokio",
- "tokio-rustls",
- "webpki-roots",
 ]
 
 [[package]]
@@ -3896,6 +3893,7 @@ version = "0.2.22"
 dependencies = [
  "anyhow",
  "proptest",
+ "rustls",
  "serde_json",
  "sorotte-client-core",
  "sorotte-lifecycle-evidence",
@@ -3904,6 +3902,8 @@ dependencies = [
  "sorotte-protocol",
  "sorotte-secret",
  "tokio",
+ "tokio-rustls",
+ "webpki-roots",
  "windows-sys 0.61.2",
 ]
 
@@ -3969,7 +3969,6 @@ dependencies = [
  "sorotte-server",
  "tempfile",
  "tokio",
- "webpki-roots",
  "windows",
  "windows-sys 0.61.2",
  "zip",
@@ -4096,6 +4095,7 @@ dependencies = [
  "axum",
  "serde",
  "serde_json",
+ "sorotte-client-app",
  "sorotte-client-core",
  "sorotte-media-match",
  "sorotte-player-api",

@@ -3,7 +3,7 @@ use std::{
     io::{self, Read, Write},
     net::{SocketAddr, TcpStream, ToSocketAddrs},
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -11,9 +11,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
+use rustls::{ClientConfig, ClientConnection, StreamOwned, pki_types::ServerName};
 use sorotte_client_app::app_boundary::state::{
     TlsPolicy, parse_host_and_optional_port_from_host_arg,
+};
+use sorotte_client_app::app_boundary::transport::{
+    DEFAULT_INITIAL_HELLO_TIMEOUT, DEFAULT_STARTTLS_RESPONSE_TIMEOUT,
+    DEFAULT_TLS_HANDSHAKE_TIMEOUT, StartTlsResponse, default_tls_client_config,
+    normalized_tls_server_host, start_tls_response,
 };
 use sorotte_protocol::{
     PingPayload, ProtocolMessage, SOROTTE_MAX_PROTOCOL_LINE_BYTES, StatePayload,
@@ -248,34 +253,9 @@ impl GuiTcpSessionTransportDriver {
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
     const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1500);
     const INBOUND_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
-    const STARTTLS_RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
-    const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
-    const INITIAL_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-
-    fn normalized_connect_host(host: &str) -> &str {
-        host.strip_prefix('[')
-            .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(host)
-    }
-
-    fn default_tls_client_config() -> Arc<ClientConfig> {
-        static TLS_CLIENT_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-        TLS_CLIENT_CONFIG
-            .get_or_init(|| {
-                let mut roots = RootCertStore::empty();
-                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-                Arc::new(
-                    ClientConfig::builder_with_provider(
-                        rustls::crypto::aws_lc_rs::default_provider().into(),
-                    )
-                    .with_safe_default_protocol_versions()
-                    .expect("AWS-LC supports the default TLS protocol versions")
-                    .with_root_certificates(roots)
-                    .with_no_client_auth(),
-                )
-            })
-            .clone()
-    }
+    const STARTTLS_RESPONSE_TIMEOUT: Duration = DEFAULT_STARTTLS_RESPONSE_TIMEOUT;
+    const TLS_HANDSHAKE_TIMEOUT: Duration = DEFAULT_TLS_HANDSHAKE_TIMEOUT;
+    const INITIAL_HELLO_TIMEOUT: Duration = DEFAULT_INITIAL_HELLO_TIMEOUT;
 
     fn ordered_connect_addresses_with_deadline_using<R>(
         host: &str,
@@ -287,7 +267,7 @@ impl GuiTcpSessionTransportDriver {
     where
         R: FnOnce(String, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
     {
-        let normalized_host = Self::normalized_connect_host(host).trim();
+        let normalized_host = normalized_tls_server_host(host).trim();
         if normalized_host.is_empty() {
             return Err("Session transport TCP host resolution failed: host was empty.".to_owned());
         }
@@ -441,7 +421,7 @@ impl GuiTcpSessionTransportDriver {
             starttls_response_timeout: Self::STARTTLS_RESPONSE_TIMEOUT,
             tls_handshake_timeout: Self::TLS_HANDSHAKE_TIMEOUT,
             initial_hello_timeout: Self::INITIAL_HELLO_TIMEOUT,
-            tls_client_config: Self::default_tls_client_config(),
+            tls_client_config: default_tls_client_config(),
             resolver_service,
         })
     }
@@ -861,7 +841,7 @@ impl GuiTcpSessionTransportDriver {
     }
 
     fn server_name(&self) -> Result<ServerName<'static>, String> {
-        let host = Self::normalized_connect_host(&self.host).trim().to_owned();
+        let host = normalized_tls_server_host(&self.host).trim().to_owned();
         ServerName::try_from(host.clone()).map_err(|error| {
             format!("Session transport TCP TLS server name '{host}' was invalid: {error}")
         })
@@ -934,30 +914,10 @@ impl GuiTcpSessionTransportDriver {
         transport_handle: &GuiQueuedSessionTransportHandle,
         line: String,
     ) -> Result<(), String> {
-        let messages = match decode_message_line_items(&line) {
-            Ok(items) if !items.is_empty() && items.iter().all(|item| item.message.is_ok()) => {
-                items
-                    .into_iter()
-                    .map(|item| item.message.expect("validated protocol item"))
-                    .collect::<Vec<_>>()
-            }
-            _ => {
-                return if self.tls_policy == TlsPolicy::RequireTls {
-                    Err("Session transport TCP received a malformed response instead of accepting required TLS.".to_owned())
-                } else {
-                    Self::warn_prefer_tls_plaintext_fallback(
-                        transport_handle,
-                        "The server returned a malformed STARTTLS response.",
-                    );
-                    self.tls_negotiation_state = GuiTcpSessionTlsNegotiationState::Disabled;
-                    self.tls_response_started_at = None;
-                    self.initial_hello_started_at = Some(Instant::now());
-                    Ok(())
-                };
-            }
-        };
-        match messages.as_slice() {
-            [ProtocolMessage::Tls(tls_message)] if tls_message.tls.start_tls == "true" => {
+        match start_tls_response(&line, self.tls_policy)
+            .map_err(|error| format!("Session transport TCP {error}."))?
+        {
+            StartTlsResponse::Upgrade => {
                 let server_name = self.server_name()?;
                 let transport = self.transport.take().ok_or_else(|| {
                     "Session transport TCP TLS upgrade failed because the socket was unavailable."
@@ -969,60 +929,16 @@ impl GuiTcpSessionTransportDriver {
                 self.tls_response_started_at = None;
                 self.tls_handshake_started_at = Some(Instant::now());
             }
-            [ProtocolMessage::Tls(_)] => {
-                if self.tls_policy == TlsPolicy::RequireTls {
-                    return Err(
-                        "Session transport TCP server refused required TLS negotiation.".to_owned(),
-                    );
-                }
-                Self::warn_prefer_tls_plaintext_fallback(
-                    transport_handle,
-                    "The server declined STARTTLS.",
-                );
+            StartTlsResponse::Plaintext {
+                warning,
+                prefetched,
+            } => {
+                Self::warn_prefer_tls_plaintext_fallback(transport_handle, warning);
                 self.tls_negotiation_state = GuiTcpSessionTlsNegotiationState::Disabled;
                 self.tls_response_started_at = None;
                 self.initial_hello_started_at = Some(Instant::now());
-            }
-            [message] => {
-                if self.tls_policy == TlsPolicy::RequireTls {
-                    return Err(format!(
-                        "Session transport TCP server returned unexpected {} message instead of accepting required TLS.",
-                        message.kind()
-                    ));
-                }
-                Self::warn_prefer_tls_plaintext_fallback(
-                    transport_handle,
-                    "The server returned an unexpected message instead of a STARTTLS response.",
-                );
-                self.tls_negotiation_state = GuiTcpSessionTlsNegotiationState::Disabled;
-                self.tls_response_started_at = None;
-                self.initial_hello_started_at = Some(Instant::now());
-                transport_handle.push_inbound_protocol_line(line);
-            }
-            _ => {
-                if self.tls_policy == TlsPolicy::RequireTls {
-                    return Err(
-                        "Session transport TCP server bundled additional protocol messages with its STARTTLS response instead of providing a standalone required TLS acceptance.".to_owned(),
-                    );
-                }
-                Self::warn_prefer_tls_plaintext_fallback(
-                    transport_handle,
-                    "The server bundled additional messages with its STARTTLS response.",
-                );
-                self.tls_negotiation_state = GuiTcpSessionTlsNegotiationState::Disabled;
-                self.tls_response_started_at = None;
-                self.initial_hello_started_at = Some(Instant::now());
-                for message in messages
-                    .into_iter()
-                    .filter(|message| !matches!(message, ProtocolMessage::Tls(_)))
-                {
-                    transport_handle.push_inbound_protocol_line(
-                        encode_message_line(&message).map_err(|error| {
-                            format!(
-                                "Session transport TCP failed to preserve a bundled plaintext protocol message: {error}"
-                            )
-                        })?,
-                    );
+                for line in prefetched {
+                    transport_handle.push_inbound_protocol_line(line);
                 }
             }
         }

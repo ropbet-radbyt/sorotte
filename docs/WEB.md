@@ -28,6 +28,22 @@ The launcher binds both services to loopback and isolates the room lists. Links 
 
 To update an existing preview, run `pwsh -File scripts/web-preview.ps1 -GatewayOnly`. It builds first, then replaces the gateway on 8090 while the room server keeps running. Playback may pause briefly while tabs reconnect. Reload the page when ready to use the new browser code.
 
+## Join your desktop server
+
+Save the server address and any server password in Sorotte desktop. Start the preview with `pwsh -File scripts/web-preview.ps1 -DesktopServer`. If the preview is already running, use the following command to update just the gateway.
+
+```powershell
+pwsh -File scripts/web-preview.ps1 -GatewayOnly -DesktopServer
+```
+
+Reload [Sorotte on 8090](http://127.0.0.1:8090/). Check the selected **Sorotte server**, enter your display name and the exact room name from the desktop client, then choose **Join room**. Use a different display name if the desktop client is also connected. **Local preview** still connects to the separate test server on this computer. Tabs already in a local room stay there until you choose to switch.
+
+The gateway reads the desktop settings at startup. It uses the desktop TLS checks and adds the server password token to the login only after verifying TLS, even if the saved settings permit plaintext. The browser receives the server address and supplies its own display name and room. It does not receive the password, login token or room controller credentials. Desktop mode does not sign the browser into Plex.
+
+Only enable this on a trusted computer. Anyone able to use this local gateway can join rooms with the saved server login. Desktop mode requires an exact loopback origin. Keep the gateway private and do not forward its port. A copied invite includes the room and selected server in the URL fragment and still opens on loopback.
+
+To pick up changes to the saved address or password, refresh the running gateway with `-GatewayOnly`. Reload the page if the server changed. Use `-GatewayOnly -DesktopServer:$false` to return to isolated mode. After a full stop, pass `-DesktopServer` again to enable the saved login.
+
 ## Manual launch
 
 Install the pinned browser audio libraries and build both components. The browser player is a separate build because it runs on WebAssembly.
@@ -52,11 +68,12 @@ The gateway supports the following environment variables.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SOROTTE_WEB_LISTEN` | `127.0.0.1:8090` | HTTP socket address |
-| `SOROTTE_WEB_SERVER` | `127.0.0.1:8999` | Fixed upstream Sorotte TCP address |
+| `SOROTTE_WEB_SERVER` | `127.0.0.1:8999` | Fixed, passwordless TCP destination for the isolated preview |
+| `SOROTTE_WEB_DESKTOP_SERVER` | `0` | Set to `1` to offer the saved desktop connection as a second destination on loopback |
 | `SOROTTE_WEB_ORIGIN` | HTTP origin of the loopback listener | Exact browser origin allowed to upgrade, without a trailing slash |
 | `SOROTTE_WEB_WASM` | `target/wasm32-unknown-unknown/release/sorotte_web_player.wasm` | Player binary located relative to Cargo's target directory by default |
 
-This is a local prototype. The invitation contains a room name, which anyone who knows it can enter. Use a dedicated, trusted server with no password and no sensitive rooms. The gateway speaks plain TCP upstream. It does not handle Syncplay STARTTLS or server passwords. A remote trial would require an access-controlled HTTPS reverse proxy with WebSocket upgrades at `/session`, a matching HTTPS origin and a private upstream connection. Keep the gateway and server off the public internet. Browser origin checks alone do not authenticate visitors.
+The isolated preview uses plain TCP. Use a dedicated, trusted test server without sensitive rooms for that connection. A remote trial would require an access-controlled HTTPS reverse proxy with WebSocket upgrades at `/session`, a matching HTTPS origin and a private upstream connection. Disable desktop server access for that setup. Browser origin checks alone do not authenticate visitors.
 
 ## Browser audio
 
@@ -103,7 +120,9 @@ Use **Media sources → Manage Plex → Disconnect** to remove the saved sign-in
 
 ## Implementation and checks
 
-The gateway forwards one bounded text frame per protocol line, with one upstream connection per tab and a 64-connection limit. The server retains playback authority. The browser uses the Syncplay-compatible guest protocol, including ping replies, state acknowledgements, transport revisions, roster, chat and manual readiness. Coordinated starts, participant telemetry, controlled-room administration and advanced recovery remain desktop features. A reconnect pauses local playback until fresh room state arrives. Browser autoplay restrictions may require a click to resume.
+The gateway forwards one bounded text frame per protocol line, with one upstream connection per tab and a 64-connection limit. The native clients share server authentication, certificate trust and STARTTLS decisions in `sorotte-client-app`. The CLI and gateway also share the asynchronous TCP connection, TLS handshake and protocol framing. The browser cannot supply a new upstream address.
+
+The server retains playback authority. The browser uses the Syncplay-compatible guest protocol, including ping replies, state acknowledgements, transport revisions, roster, chat and manual readiness. Coordinated starts, participant telemetry, controlled-room administration and advanced recovery remain desktop features. A reconnect pauses local playback until fresh room state arrives. Browser autoplay restrictions may require a click to resume.
 
 Each tab runs the desktop Rust client libraries compiled to WebAssembly. `sorotte-protocol` decodes room messages. `ClientSession` in `sorotte-client-core` maintains playlist and playback revisions, projects the room clock and handles local commands and drift correction. Both players use `PlaybackCoordinator` to track commands against observed playback. The browser adapter sets its own tolerance for settling after a pause.
 

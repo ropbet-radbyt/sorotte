@@ -1,10 +1,11 @@
 use super::*;
+#[cfg(test)]
+use std::collections::VecDeque;
 
 mod execution;
 
 use std::{
-    collections::VecDeque,
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -14,23 +15,18 @@ use self::execution::{
     report_contained_connected_session_player_failure, run_connected_session_event,
     run_contained_planned_local_runtime_action,
 };
-use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
 use sorotte_client_app::app_boundary::commands::PlannedLocalRuntimeAction;
+use sorotte_client_app::app_boundary::transport::{
+    ConnectedSessionAsyncStream, DEFAULT_INITIAL_HELLO_TIMEOUT, DEFAULT_STARTTLS_RESPONSE_TIMEOUT,
+    DEFAULT_TLS_HANDSHAKE_TIMEOUT, negotiate_start_tls_with_policy,
+    read_inbound_or_prefetched_protocol_line, set_server_password,
+};
 use sorotte_player_mpv::SorotteBridgeHealth;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_rustls::TlsConnector;
-
-trait ConnectedSessionAsyncStream: AsyncRead + AsyncWrite + Unpin + Send {}
-
-impl<T> ConnectedSessionAsyncStream for T where T: AsyncRead + AsyncWrite + Unpin + Send {}
 
 type ConnectedSessionWriteHalf = tokio::io::WriteHalf<Box<dyn ConnectedSessionAsyncStream>>;
 
 const CLI_PLEX_CLIENT_IDENTIFIER: &str = "sorotte-cli";
 const CLI_PLEX_CACHE_FILE_NAME: &str = "plex-watch-cache.json";
-const DEFAULT_STARTTLS_RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
-const DEFAULT_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
-const DEFAULT_INITIAL_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PendingReadyAtStart {
@@ -67,12 +63,6 @@ fn insert_readiness_reconnect_token(
             Value::String(reconnect_token.to_owned()),
         );
     }
-}
-
-fn normalized_tls_server_host(host: &str) -> &str {
-    host.strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host)
 }
 
 fn cli_plex_cache_path() -> anyhow::Result<Option<std::path::PathBuf>> {
@@ -245,25 +235,6 @@ fn ensure_connected_application_command_succeeded(events: Vec<ClientEvent>) -> a
     Ok(())
 }
 
-fn default_tls_client_config() -> Arc<ClientConfig> {
-    static TLS_CLIENT_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    TLS_CLIENT_CONFIG
-        .get_or_init(|| {
-            let mut roots = RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            Arc::new(
-                ClientConfig::builder_with_provider(
-                    rustls::crypto::aws_lc_rs::default_provider().into(),
-                )
-                .with_safe_default_protocol_versions()
-                .expect("AWS-LC supports the default TLS protocol versions")
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-            )
-        })
-        .clone()
-}
-
 fn positive_timeout_from_env(name: &str, default: Duration) -> Duration {
     positive_timeout_or_default(env_non_negative_f64(name), default)
 }
@@ -326,157 +297,6 @@ fn decode_inbound_message_prefix(line: &str) -> (Vec<ProtocolMessage>, Option<Pr
         }
     }
     (messages, None)
-}
-
-async fn negotiate_start_tls_with_policy(
-    mut stream: TcpStream,
-    host: &str,
-    policy: TlsPolicy,
-    response_timeout: Duration,
-    handshake_timeout: Duration,
-) -> anyhow::Result<StartTlsNegotiationResult> {
-    debug_assert_ne!(policy, TlsPolicy::Plaintext);
-    let tls_response_line = tokio::time::timeout(response_timeout, async {
-        let tls_request_line = encode_message_line(&ProtocolMessage::start_tls("send"))?;
-        write_protocol_line(&mut stream, &tls_request_line).await?;
-        let mut reader = BufReader::new(stream);
-        // This reader is terminal to the STARTTLS response attempt: timeout
-        // cancellation drops the connection, while successful fallback keeps
-        // the BufReader and its prefetched bytes as the transport.
-        let mut line_reader = InboundProtocolLineReader::default();
-        let response = line_reader.read_line(&mut reader).await?;
-        // Keep the reader as the transport. PreferTls fallback must preserve
-        // any later plaintext protocol bytes that arrived in the same socket
-        // read as the STARTTLS response.
-        Ok::<_, anyhow::Error>((reader, response))
-    })
-    .await
-    .map_err(|_| {
-        anyhow!(
-            "server STARTTLS response timed out after {:.1} seconds",
-            response_timeout.as_secs_f64()
-        )
-    })??;
-    let (stream, tls_response_line) = tls_response_line;
-    let Some(tls_response_line) = tls_response_line else {
-        return Err(anyhow!(
-            "server closed connection before TLS negotiation completed"
-        ));
-    };
-
-    let mut prefetched_plaintext_lines = VecDeque::new();
-    let decoded_items = decode_message_line_items(tls_response_line.trim());
-    let upgrade_to_tls = match decoded_items {
-        Ok(items) if items.iter().all(|item| item.message.is_ok()) => {
-            let messages = items
-                .into_iter()
-                .map(|item| item.message.expect("validated protocol item"))
-                .collect::<Vec<_>>();
-            if matches!(
-                messages.as_slice(),
-                [ProtocolMessage::Tls(tls_message)] if tls_message.tls.start_tls == "true"
-            ) {
-                true
-            } else if matches!(messages.as_slice(), [ProtocolMessage::Tls(_)]) {
-                false
-            } else {
-                if policy == TlsPolicy::RequireTls {
-                    if let [message] = messages.as_slice() {
-                        return Err(anyhow!(
-                            "server returned unexpected {} message instead of accepting required TLS",
-                            message.kind()
-                        ));
-                    }
-                    return Err(anyhow!(
-                        "server bundled additional protocol messages with its STARTTLS response instead of providing a standalone required TLS acceptance"
-                    ));
-                }
-                eprintln!(
-                    "warning: server returned an unexpected STARTTLS response; continuing over plaintext because TLS policy is PreferTls"
-                );
-                for message in messages
-                    .into_iter()
-                    .filter(|message| !matches!(message, ProtocolMessage::Tls(_)))
-                {
-                    prefetched_plaintext_lines.push_back(encode_message_line(&message)?);
-                }
-                false
-            }
-        }
-        Ok(_) => {
-            if policy == TlsPolicy::RequireTls {
-                return Err(anyhow!(
-                    "server returned a malformed response instead of accepting required TLS"
-                ));
-            }
-            eprintln!(
-                "warning: server returned a malformed STARTTLS response; continuing over plaintext because TLS policy is PreferTls"
-            );
-            false
-        }
-        Err(error) => {
-            if policy == TlsPolicy::RequireTls {
-                return Err(anyhow!(
-                    "server returned a malformed response instead of accepting required TLS: {error}"
-                ));
-            }
-            eprintln!(
-                "warning: server returned a malformed STARTTLS response; continuing over plaintext because TLS policy is PreferTls"
-            );
-            false
-        }
-    };
-    if !upgrade_to_tls {
-        if policy == TlsPolicy::RequireTls {
-            return Err(anyhow!("server refused required TLS negotiation"));
-        }
-        eprintln!(
-            "warning: server declined STARTTLS; continuing over plaintext because TLS policy is PreferTls"
-        );
-        return Ok(StartTlsNegotiationResult {
-            stream: Box::new(stream),
-            prefetched_plaintext_lines,
-        });
-    }
-
-    let server_name = ServerName::try_from(normalized_tls_server_host(host).trim().to_owned())
-        .map_err(|error| {
-            anyhow!("client TLS negotiation failed because the server name is invalid: {error}")
-        })?;
-    let tls_stream = tokio::time::timeout(
-        handshake_timeout,
-        TlsConnector::from(default_tls_client_config()).connect(server_name, stream),
-    )
-    .await
-    .map_err(|_| {
-        anyhow!(
-            "client TLS handshake timed out after {:.1} seconds",
-            handshake_timeout.as_secs_f64()
-        )
-    })??;
-    Ok(StartTlsNegotiationResult {
-        stream: Box::new(tls_stream),
-        prefetched_plaintext_lines: VecDeque::new(),
-    })
-}
-
-struct StartTlsNegotiationResult {
-    stream: Box<dyn ConnectedSessionAsyncStream>,
-    prefetched_plaintext_lines: VecDeque<String>,
-}
-
-async fn read_inbound_or_prefetched_protocol_line<R>(
-    reader: &mut R,
-    prefetched_lines: &mut VecDeque<String>,
-    line_reader: &mut InboundProtocolLineReader,
-) -> anyhow::Result<Option<String>>
-where
-    R: tokio::io::AsyncBufRead + Unpin,
-{
-    if let Some(line) = prefetched_lines.pop_front() {
-        return Ok(Some(line));
-    }
-    line_reader.read_line(reader).await
 }
 
 #[cfg(test)]
@@ -659,16 +479,7 @@ where
         config.version.clone(),
     )
     .with_realversion(SYNCPLAY_COMPAT_VERSION);
-    if let Some(server_password) = config.server_password.as_ref()
-        && !server_password.is_empty()
-    {
-        hello_payload.extra.insert(
-            "password".to_owned(),
-            Value::String(syncplay_server_password_token(
-                server_password.expose_secret(),
-            )),
-        );
-    }
+    set_server_password(&mut hello_payload, config.server_password.as_ref());
     insert_readiness_reconnect_token(&mut hello_payload, runtime.session(), &connection_room);
     hello_payload.features = Some(client_hello_features(config));
     let hello_message = ProtocolMessage::hello(hello_payload);
@@ -687,31 +498,25 @@ where
 
     let hello_line = encode_message_line(&hello_message)?;
     let tls_policy = client_tls_policy(config, tls_policy_override);
-    let (stream, mut prefetched_inbound_lines): (
-        Box<dyn ConnectedSessionAsyncStream>,
-        VecDeque<String>,
-    ) = if tls_policy != TlsPolicy::Plaintext {
-        let negotiation = await_with_player_integration_maintenance(
-            runtime,
-            negotiate_start_tls_with_policy(
-                stream,
-                &config.host,
-                tls_policy,
-                positive_timeout_from_env(
-                    "SOROTTE_CLIENT_STARTTLS_TIMEOUT_SECONDS",
-                    DEFAULT_STARTTLS_RESPONSE_TIMEOUT,
-                ),
-                positive_timeout_from_env(
-                    "SOROTTE_CLIENT_TLS_HANDSHAKE_TIMEOUT_SECONDS",
-                    DEFAULT_TLS_HANDSHAKE_TIMEOUT,
-                ),
+    let negotiation = await_with_player_integration_maintenance(
+        runtime,
+        negotiate_start_tls_with_policy(
+            stream,
+            &config.host,
+            tls_policy,
+            positive_timeout_from_env(
+                "SOROTTE_CLIENT_STARTTLS_TIMEOUT_SECONDS",
+                DEFAULT_STARTTLS_RESPONSE_TIMEOUT,
             ),
-        )
-        .await?;
-        (negotiation.stream, negotiation.prefetched_plaintext_lines)
-    } else {
-        (Box::new(stream), VecDeque::new())
-    };
+            positive_timeout_from_env(
+                "SOROTTE_CLIENT_TLS_HANDSHAKE_TIMEOUT_SECONDS",
+                DEFAULT_TLS_HANDSHAKE_TIMEOUT,
+            ),
+        ),
+    )
+    .await?;
+    let stream = negotiation.stream;
+    let mut prefetched_inbound_lines = negotiation.prefetched_plaintext_lines;
     let (reader, mut writer) = tokio::io::split(stream);
     emit_application_service_events(
         runtime

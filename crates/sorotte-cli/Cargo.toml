@@ -13,20 +13,18 @@ fuzz-support = []
 
 [dependencies]
 anyhow.workspace = true
-rustls.workspace = true
 serde_json.workspace = true
 sorotte-lifecycle-evidence = { path = "../sorotte-lifecycle-evidence" }
 tokio = { workspace = true, features = ["io-util", "net"] }
-tokio-rustls.workspace = true
 sorotte-client-app = { path = "../sorotte-client-app" }
 sorotte-client-core = { path = "../sorotte-client-core" }
 sorotte-player-mpv = { path = "../sorotte-player-mpv" }
 sorotte-player-api = { path = "../sorotte-player-api" }
 sorotte-protocol = { path = "../sorotte-protocol" }
 sorotte-secret = { path = "../sorotte-secret" }
-webpki-roots.workspace = true
 
 [dev-dependencies]
+sorotte-client-app = { path = "../sorotte-client-app", features = ["test-support"] }
 proptest.workspace = true
 sorotte-player-api = { path = "../sorotte-player-api", features = ["test-support"] }
 sorotte-player-mpv = { path = "../sorotte-player-mpv", features = ["test-support"] }
