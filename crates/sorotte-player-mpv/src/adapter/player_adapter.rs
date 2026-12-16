@@ -702,6 +702,11 @@ impl PlayerAdapter for MpvAdapter {
                     Some(*intent),
                 )
             }
+            // Speed corrections use normal IPC dispatch. Tell the coordinator
+            // to fall back to execute() since mpv has no tracked rate command.
+            PlayerCommand::SetPlaybackRate(_) => {
+                return Err(PlayerError::Unsupported("execute_tracked"));
+            }
             _ => return Err(PlayerError::Unsupported("execute_tracked command")),
         };
 

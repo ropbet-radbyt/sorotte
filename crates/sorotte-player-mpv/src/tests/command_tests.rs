@@ -41,6 +41,22 @@ fn assert_transcript_does_not_retain_canary(
 }
 
 #[test]
+fn speed_corrections_allow_untracked_fallback_and_send_one_ipc_command() {
+    let (transport, state) = fake_transport_with_reads(&[r#"{"request_id":1,"error":"success"}"#]);
+    let mut adapter = MpvAdapter::with_test_transport_and_registered_observers(transport);
+    let command = PlayerCommand::SetPlaybackRate(1.05);
+    assert!(matches!(
+        adapter.execute_tracked(command.clone()),
+        Err(PlayerError::Unsupported("execute_tracked"))
+    ));
+    adapter.execute(command).expect("dispatch speed correction");
+    let writes = state.writes();
+    assert_eq!(writes.len(), 1);
+    let request = serde_json::from_str::<Value>(&writes[0]).unwrap();
+    assert_eq!(request["command"], json!(["set_property", "speed", 1.05]));
+}
+
+#[test]
 fn actual_ipc_capture_redacts_json_encoded_client_message_payload() {
     let canary = "SOROTTE_PRIVATE_CLIENT_MESSAGE_CANARY_4f1a";
     let chat_event = format!(

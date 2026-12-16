@@ -2403,11 +2403,15 @@ impl RuntimePlaybackCoordination {
                         && session.current_room_playstate().is_some_and(|playstate| {
                             playstate.paused == Some(true)
                         }))
-                    || (self
-                        .player_command_bindings
-                        .values()
-                        .any(|binding| binding.desired_paused.is_some())
-                        && self.coordinator.ordinary_correction_blocked()),
+                    // mpv's completion receipt can lag behind observed playback.
+                    // An old binding must not swallow a new user pause just
+                    // because recovery still owns ordinary drift correction.
+                    || self.player_command_bindings.values().any(|binding| {
+                        binding.desired_paused.is_some()
+                            && self.coordinator.pending_command_pause_target(
+                                binding.coordinator_command_id,
+                            ).is_some()
+                    }),
             )
     }
 

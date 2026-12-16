@@ -13356,6 +13356,64 @@ fn player_transition_runtime_requires_two_stable_unowned_samples_for_native_gest
 }
 
 #[test]
+fn late_play_receipt_cannot_mask_a_user_pause_during_network_recovery() {
+    let mut runtime = RuntimePlaybackCoordination::default();
+    let session = ClientSession::default();
+    runtime.prepare_media(
+        LogicalMediaId::new("network-video").unwrap(),
+        MediaTransportKind::NetworkVod,
+        0.0,
+    );
+    runtime.observe_transport(
+        paused_transport(1, 0.0, PlayerTransportPhase::ReadyPaused, 0.0),
+        0.0,
+    );
+    let _ = runtime.classify_latest_player_transition(&session);
+    // The coordinator no longer has a pending Play, but mpv hasn't sent its
+    // completion receipt. Preserve the binding until that receipt arrives.
+    runtime.bind_player_command(
+        PlayerCommandId::new(6),
+        CoordinatorCommandId::new(2),
+        PlayerCommandCause::RemoteRoomSynchronization,
+        Some(false),
+        0.1,
+    );
+    runtime.observe_transport(
+        transport(1, 0.2, PlayerTransportPhase::Rebuffering, 0.0),
+        0.2,
+    );
+    assert!(matches!(
+        runtime.classify_latest_player_transition(&session),
+        Some(PlayerTransitionClassification::OwnedCommand { .. })
+    ));
+    runtime.observe_transport(transport(1, 0.4, PlayerTransportPhase::Playing, 0.2), 0.4);
+    let _ = runtime.classify_latest_player_transition(&session);
+    assert!(runtime.coordinator.ordinary_correction_blocked());
+    assert!(!runtime.coordinator.recovery_blocks_native_pause());
+    runtime.observe_transport(
+        paused_transport(1, 0.5, PlayerTransportPhase::ReadyPaused, 0.3),
+        0.5,
+    );
+    assert!(matches!(
+        runtime.classify_latest_player_transition(&session),
+        Some(PlayerTransitionClassification::AwaitingStability {
+            action: NativePlayerAction::Pause,
+            ..
+        })
+    ));
+    runtime.observe_transport(
+        paused_transport(1, 0.7, PlayerTransportPhase::ReadyPaused, 0.3),
+        0.7,
+    );
+    assert_eq!(
+        runtime.classify_latest_player_transition(&session),
+        Some(PlayerTransitionClassification::NativePlayerGesture {
+            action: NativePlayerAction::Pause
+        })
+    );
+}
+
+#[test]
 fn committed_barrier_does_not_swallow_a_native_pause_after_automatic_start() {
     let logical_id = "native-pause-after-commit";
     let mut session = barrier_session();
