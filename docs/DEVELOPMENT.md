@@ -164,6 +164,10 @@ reviewed major and immutable SHA together, then run the workflow-policy suites
 and actionlint. Do not suppress runtime-deprecation annotations in place of an
 action upgrade.
 
+## Web client checks
+
+Use `python scripts/verify_web.py` for browser changes and shared playback or media matching changes that affect the browser. The first run on a new checkout takes `--setup`. See [the scenario list and diagnostics](WEB.md#automated-verification) for targeted repeats, real YouTube tests and the full workspace run. The suite starts its own servers and leaves the preview on 8090 alone.
+
 ## Real mpv Checks
 
 The required `mpv-pr-semantics` job builds the peeled mpv `v0.42.0` commit and

@@ -89,7 +89,7 @@ async function dropFixture(url, context, output) {
     console.log("Saved and temporary drops, multi-batch subfolders, Brave help and tab picker passed.");
 }
 
-async function plexLoginFixture(url, context, output) {
+async function plexLoginFixture(url, context, output, restart) {
     let pins = 0, status = 200, machineIds = ["one", "two"], discoveries = 0;
     let client;
     const requests = [];
@@ -125,7 +125,7 @@ async function plexLoginFixture(url, context, output) {
         await page.click("#manageSources");
         await page.click("#configurePlex");
     };
-    const page = await newTab();
+    let page = await newTab();
     await manage(page);
     await page.locator("#linkPlex").waitFor();
     await page.locator("#library").screenshot({ path: path.join(output, "plex-sign-in.png") });
@@ -150,9 +150,22 @@ async function plexLoginFixture(url, context, output) {
     await page.click("#leave");
     await page.click("#manageSources");
     assert.match(await page.innerText("#serverInfo"), /Server two/);
+    // Reopen the same origin in a fresh browser process. Both the Web Crypto
+    // key and a real origin-private directory handle must survive on disk.
+    await page.evaluate(async () => {
+        const root = await navigator.storage.getDirectory();
+        const folder = await root.getDirectoryHandle("SavedShows", { create: true });
+        await folder.getFileHandle("Episode.mkv", { create: true });
+        window.showDirectoryPicker = async () => folder;
+    });
+    await page.click("#addFolder");
+    await page.locator("#folders").getByText("1 video").waitFor();
     machineIds.reverse();
-    await page.reload();
-    await manage(page);
+    context = await restart();
+    page = await newTab();
+    await page.click("#manageSources");
+    await page.locator("#folders li").filter({ hasText: "SavedShows" }).getByText("1 video").waitFor();
+    await page.click("#configurePlex");
     await page.waitForSelector("#search");
     assert.equal(await page.locator("#servers option:checked").innerText(), "Server two");
     assert.equal(pins, 1);
@@ -195,4 +208,23 @@ async function plexLoginFixture(url, context, output) {
     console.log("Plex login restore, server choice, retry, cross-tab disconnect, opt-out and expired login passed.");
 }
 
-module.exports = { dropFixture, dropFolder, plexLoginFixture };
+async function braveDrop(url, context, output) {
+    const folder = path.join(output, "BraveDrop");
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, "Sample.webm"), "");
+    const page = await context.newPage();
+    await page.goto(url);
+    assert(await page.evaluate(() => !!navigator.brave), "Expected a real Brave profile");
+    await page.click("#manageSources");
+    await page.waitForSelector("#braveHelp");
+    await dropFolder(page, folder);
+    await page.getByText("1 video · This tab", { exact: true }).waitFor();
+    await page.screenshot({ path: path.join(output, "brave-drop.png") });
+    await page.reload();
+    await page.click("#manageSources");
+    await page.waitForFunction(() => document.querySelector("#serverInfo").textContent.length);
+    assert.equal(await page.locator("#folders li").count(), 0);
+    await page.close();
+}
+
+module.exports = { dropFixture, dropFolder, plexLoginFixture, braveDrop };

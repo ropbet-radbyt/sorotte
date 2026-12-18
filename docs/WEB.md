@@ -138,13 +138,38 @@ Each tab runs the desktop Rust client libraries compiled to WebAssembly. `sorott
 
 Both clients use `sorotte-client-core::media_resolution` for source priority and search names, `sorotte-media-match::ExactMatches` for local ranking and `sorotte-plex` for playlist references, filename matching and version selection. The web adapter requires complete Plex search results and skips automatic selection when file details conflict. Browser JavaScript handles permissions, folder enumeration, HTTP requests, WebSockets and audio and video playback. Native HTTP, SQLite, fingerprint extraction and mpv IPC stay on desktop.
 
-```sh
-cargo test --locked -p sorotte-web
-cargo clippy --locked -p sorotte-web --lib --release --target wasm32-unknown-unknown -- -D warnings
-cargo build --locked --release -p sorotte-web --lib --target wasm32-unknown-unknown
-cargo build --locked -p sorotte-cli -p sorotte-web -p sorotte-server
-node --test scripts/web-plex-match.test.mjs
-node scripts/web-smoke.cjs
-```
+## Automated verification
 
-Both Node checks use the release WebAssembly build. Rebuild it after changing the shared Rust code. The session and matching tests load it directly in Node. The smoke test also needs the web dependencies, Node 22 or later with Playwright available to Node, Chromium, FFmpeg with libvpx and E-AC-3, and mpv 0.42 or newer. The optional `CHROMIUM`, `FFMPEG` and `MPV` variables select executables. The smoke test uses isolated loopback ports, synthetic clips, temporary browser profiles and a real CLI and mpv with null outputs. It exercises folder persistence, late joins, audio levels, source priority, gateway restarts and intercepted Plex responses. The YouTube checks use a simulated IFrame API and a local clip in mpv to test both playlist directions without contacting YouTube. Screenshots and test media are left under `target/web-smoke-*`.
+Run from the repository root. No preview, user sign-in or manual file selection is needed. Each browser scenario runs in a new process with disposable browser storage, a local gateway, its own room server and random loopback ports. The runner strips inherited Sorotte settings and leaves the preview on 8090 running.
+
+| Goal | Command |
+| --- | --- |
+| Install the Wasm target, locked npm dependencies and matching headless Chromium, then test | `python scripts/verify_web.py --setup` |
+| Rebuild and test the browser, shared Rust code and mpv | `python scripts/verify_web.py` |
+| Check a timing regression three times in fresh rooms | `python scripts/verify_web.py --only room youtube youtube-web --repeat 3` |
+| Run formatting, strict Clippy, workspace tests, local scenarios and public YouTube playback | `python scripts/verify_web.py --full --live` |
+| Run just the two public streaming scenarios with build and session checks | `python scripts/verify_web.py --only live-browser live-mpv` |
+
+Prerequisites are Python 3.11+, Node 22+ with npm, Git, the repository Rust toolchain, mpv 0.42+ and FFmpeg with libvpx, AC-3 and E-AC-3 encoders. The optional Brave check also uses libx264. On Windows the runner checks the usual mpv installation and Sorotte's managed FFmpeg and stream helper directories. Set `MPV`, `FFMPEG`, `BRAVE` or `CHROMIUM` to override executable locations. The default run includes Brave when installed. Explicitly requesting `--only brave` fails if it is missing.
+
+### Coverage
+
+Every run builds the release Wasm player and native gateway, server and CLI. Node loads that same Wasm build to exercise playlist revisions, clock projection, trusted YouTube links, local matching, version selection and incomplete Plex results. A failed build blocks dependent tests. Use the following names with `--only`.
+
+| Scenarios | What they check |
+| --- | --- |
+| `auth`, `room` | Reject foreign origins, refuse a TLS downgrade with a synthetic saved password, join a saved test server, reject stale destinations, exchange invites and chat, toggle readiness, play, seek and pause between two browser guests and real mpv, leave and reconnect after a gateway restart. |
+| `folders`, `plex-login` | Scan nested folders and large drops, test permission prompts, remove and rescan, restore a folder handle and encrypted Plex login after closing the browser, retry discovery, handle expired access, opt out and sign out across tabs. |
+| `playlist`, `legacy` | Late joins at a nonzero row and time, append without restarting, missing copies, private local filenames, and legacy file-only matching by size and duration. |
+| `local-plex`, `plex`, `cross-plex` | Resolve local to Plex, Plex to a local folder, and Plex to the same or a different library. Check playlist metadata, source order, ambiguous versions, token isolation, range requests and audio. |
+| `audio`, `ac3`, `brave` | Measure the Web Audio signal during playback, mute, seek and pause. Brave also exercises H.264 with E-AC-3 in MKV, temporary folder drops and playlist joins. |
+| `youtube`, `youtube-web` | Exercise both playlist directions, isolated embeds, duplicate URLs, blocked autoplay, a late join, catch-up, denied embedding and returning to local media. These use a simulated YouTube player and a generated clip in mpv. |
+| `live-browser`, `live-mpv` | Stream the public Big Buck Bunny video through the official embed using Brave when available. Compare two browser clocks, then browser and mpv clocks through playback, pause, seek and resume. Desktop streaming requires a working yt-dlp and JavaScript runtime. |
+
+The local tests intercept Plex and YouTube requests and simulate the native folder chooser. They use real browser directory handles, generated media and a native CLI connected to mpv with null audio and video outputs. They do not exercise a personal Plex account, a private server, physical audio hardware or the desktop GUI. Public streaming is opt-in. Provider refusals or missing stream helpers can fail the live checks independently.
+
+### Diagnosing failures
+
+The runner prints a unique folder under `target/web-verification/`. Its `report.json` records the Git revision, working tree status, duration, outcome and log path per step. Check `local_failures` and `live_failures` separately. Each case has a `run.log` and, where available, screenshots. Live tests save clock samples in `positions.json`. The runner attempts to capture open pages on failure, keeps running independent cases and exits nonzero if any requested check failed, timed out or was blocked. Repeating a case preserves every attempt. A timeout terminates the test process tree.
+
+For desktop window and interaction coverage, see [GUI checks](DEVELOPMENT.md#gui-checks).

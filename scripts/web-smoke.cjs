@@ -1,6 +1,7 @@
 // Real Sorotte server, two independent browser contexts, and the CLI attached to mpv.
-// All media and client settings are synthetic. Requires local debug builds.
-const { chromium } = require("playwright");
+// All client settings are synthetic. Only explicit live cases play public media.
+const webRequire = require("node:module").createRequire(require.resolve("../crates/sorotte-web/package.json"));
+const { chromium } = webRequire("playwright");
 const { youtubeFixture } = require("./web-youtube.cjs");
 const { dropFixture, dropFolder, plexLoginFixture } = require("./web-sources.cjs");
 const { spawn, execFileSync } = require("node:child_process");
@@ -12,13 +13,19 @@ const fs = require("node:fs");
 const path = require("node:path");
 const net = require("node:net");
 
+const scenario = process.argv[2] || "all";
+const live = ["live-browser", "live-mpv"].includes(scenario);
+const runs = name => scenario === name || scenario === "all";
 const root = path.resolve(__dirname, "..");
 const bin = name => path.join(root, "target", "debug", name + (process.platform === "win32" ? ".exe" : ""));
-const output = fs.mkdtempSync(path.join(root, "target", "web-smoke-"));
+const output = process.env.WEB_TEST_OUTPUT || fs.mkdtempSync(path.join(root, "target", "web-smoke-"));
 const video = path.join(output, "test.webm");
 const mkv = path.join(output, "stereo.mkv");
+const ac3 = path.join(output, "ac3.mkv");
 const children = [];
-let browser, ipc;
+let browser, ipc, persistent, profile;
+let stage = "startup";
+const mark = name => { stage = name; console.log("Running", name); };
 const errors = [];
 let room;
 
@@ -54,7 +61,7 @@ async function port() {
     return number;
 }
 
-async function mpv(endpoint) {
+async function mpv(endpoint, external = false) {
     // Serve the generated test clip in place of the fixture's external URLs.
     const hook = path.join(output, "youtube-fixture.lua");
     fs.writeFileSync(hook, `mp.add_hook("on_load", 5, function()
@@ -66,7 +73,10 @@ async function mpv(endpoint) {
         end
     end)`);
     start(process.env.MPV || "mpv", ["--no-config", "--idle=yes", "--vo=null", "--ao=null", "--pause",
-        "--keep-open=yes", "--no-ytdl", "--script=" + hook, "--input-ipc-server=" + endpoint]);
+        "--keep-open=always", "--input-ipc-server=" + endpoint,
+        ...(external ? ["--ytdl=yes", "--cache-pause-initial=yes", "--ytdl-raw-options=ignore-config=",
+            "--ytdl-format=bestvideo*[height<=720]+bestaudio/best[height<=720]"] :
+            ["--no-ytdl", "--script=" + hook])]);
     await until("mpv IPC", async () => {
         ipc = net.createConnection(endpoint);
         try { await once(ipc, "connect"); return true; } catch { return false; }
@@ -90,11 +100,33 @@ async function mpv(endpoint) {
     });
 }
 
-async function viewer(url, name, width) {
-    const page = await browser.newPage({ viewport: { width, height: 850 } });
+// Page-specific Plex and YouTube fixtures intercept requests before this guard.
+async function guard(context) {
+    context.setDefaultTimeout(live ? 25000 : 9000);
+    if (live) return;
+    await context.route("**/*", route => {
+        const { hostname } = new URL(route.request().url());
+        if (["127.0.0.1", "sorotte-player.localhost"].includes(hostname)) return route.continue();
+        errors.push("Unexpected external request to " + hostname);
+        return route.abort();
+    });
+}
+
+async function newPage(options = {}) {
+    const page = await browser.newPage({ serviceWorkers: "block", ...options });
+    await guard(page.context());
+    return page;
+}
+
+async function viewer(url, name, width, roomName = "Screening") {
+    const page = await newPage({ viewport: { width, height: 850 } });
     page.setDefaultTimeout(6000);
     page.on("pageerror", error => errors.push(error.message));
-    page.on("console", message => { if (message.type() === "error") errors.push(message.text().slice(0, 160)); });
+    page.on("console", message => {
+        if (message.type() === "error" && !message.location().url.endsWith("/favicon.ico")) {
+            errors.push(message.text().slice(0, 160));
+        }
+    });
     if (name === "Alice") page.on("websocket", ws => {
         room = null;
         ws.on("framereceived", ({ payload }) => {
@@ -105,9 +137,9 @@ async function viewer(url, name, width) {
     await page.goto(url);
     if (name === "Alice") {
         await page.screenshot({ path: path.join(output, "join.png") });
-        await page.fill("#room", "Screening");
+        await page.fill("#room", roomName);
     }
-    assert.equal(await page.inputValue("#room"), "Screening");
+    assert.equal(await page.inputValue("#room"), roomName);
     await page.fill("#name", name);
     await page.click("#connect");
     await page.waitForSelector("#session");
@@ -118,7 +150,7 @@ async function viewer(url, name, width) {
         assert.deepEqual(await page.locator("#items button").allTextContents(), ["1. test.webm"]);
         assert(await page.locator("#video").isHidden());
     }
-    await page.screenshot({ path: path.join(output, name + ".png"), fullPage: true });
+    await page.screenshot({ path: path.join(output, roomName + name + ".png"), fullPage: true });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setInputFiles("#file", video);
     await page.waitForSelector("#toggle:enabled");
@@ -130,7 +162,7 @@ async function viewer(url, name, width) {
 async function playlistFixture(url) {
     const files = ["One.webm", "Two.webm", "Three.webm", "Private.webm"].map(name =>
         ({ name, mimeType: "video/webm", buffer: fs.readFileSync(video) }));
-    const first = await browser.newPage(), second = await browser.newPage();
+    const first = await newPage(), second = await newPage();
     const edits = [];
     const row = (page, index) => page.locator("#items button").nth(index);
     const current = (page, name) => page.waitForFunction(name =>
@@ -186,14 +218,14 @@ async function playlistFixture(url) {
     console.log("Late join at a nonzero row and position, local matching, append, shared selection and missing copy passed.");
 }
 
-async function localPlexFixture(url, tcp, legacy = false) {
+async function localPlexFixture(url, tcp, legacy = false, crossServer = false) {
     const roomName = legacy ? "Legacy" : "Local";
     const link = url + "/#room=" + roomName;
     const name = legacy ? "Episode 02 [1080p].webm" : "Episode 02 [1080p].mkv";
     const mimeType = legacy ? "video/webm" : "video/x-matroska";
     const bytes = fs.readFileSync(legacy ? video : mkv);
-    const host = legacy ? new net.Socket() : await browser.newPage();
-    const guest = await browser.newPage();
+    const host = legacy ? new net.Socket() : await newPage();
+    const guest = await newPage();
     if (!legacy) await watchAudio(guest);
     const sent = [], lookups = [];
     guest.setDefaultTimeout(8000);
@@ -250,21 +282,73 @@ async function localPlexFixture(url, tcp, legacy = false) {
             host.write(JSON.stringify({ Hello: { username: "First", room: { name: roomName }, version: "1.7.5" } }) + "\n");
             host.write(JSON.stringify({ Set: { file: { name, size: bytes.length, duration: 50 } } }) + "\n");
         } else {
+            // A different Plex library has different tokens and item IDs.
+            // Only the selected filename, size and duration are common.
+            if (crossServer) await host.route("https://**/*", route => {
+                const req = route.request();
+                const u = new URL(req.url());
+                const headers = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*",
+                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
+                const respond = json => route.fulfill({ headers, json });
+                if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+                if (u.origin === "https://plex.tv") {
+                    if (u.pathname === "/api/v2/pins") return respond({ id: 32, code: "test" });
+                    if (u.pathname === "/api/v2/pins/32") return respond({ authToken: "owner-login" });
+                    if (u.pathname === "/api/v2/resources") return respond([{ provides: "server", name: "Owner",
+                        clientIdentifier: "other", accessToken: "owner-token",
+                        connections: [{ uri: "https://owner.plex.direct:32400" }] }]);
+                }
+                if (u.hostname === "owner.plex.direct" && req.headers()["x-plex-token"] === "owner-token") {
+                    if (u.pathname === "/hubs/search") return respond({ MediaContainer: {
+                        Hub: [{ Metadata: [{ ratingKey: "75", title: "Playlist episode", type: "episode" }] }],
+                    } });
+                    if (u.pathname === "/library/metadata/75") {
+                        const entry = item(75, name);
+                        entry.Media.shift();
+                        return respond({ MediaContainer: { Metadata: [entry] } });
+                    }
+                }
+                if (u.pathname === "/library/parts/75/video.webm" && u.searchParams.get("X-Plex-Token") === "owner-token") {
+                    const start = Number(/bytes=(\d+)-/.exec(req.headers().range)?.[1] || 0);
+                    return route.fulfill({ status: 206, contentType: mimeType, body: bytes.subarray(start),
+                        headers: { ...headers, "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges",
+                            "Accept-Ranges": "bytes", "Content-Range": "bytes " + start + "-" + (bytes.length - 1) + "/" + bytes.length } });
+                }
+                errors.push("Unexpected owner request " + u.pathname);
+                return route.abort();
+            });
             await host.goto(link);
             await host.click("#connect");
             await host.waitForSelector("#session");
-            await host.setInputFiles("#file", { name, mimeType, buffer: bytes });
+            if (crossServer) {
+                await host.click("#empty .plex");
+                await host.click("#linkPlex");
+                await host.fill("#query", "episode");
+                await host.press("#query", "Enter");
+                await host.getByText("Playlist episode", { exact: true }).click();
+                await host.locator("#items button").filter({ hasText: "Plex" }).waitFor();
+            } else await host.setInputFiles("#file", { name, mimeType, buffer: bytes });
             await host.waitForSelector("#toggle:enabled");
             await host.waitForFunction(name => document.querySelector("#people").textContent.includes(name), name);
             await host.click("#ahead");
             await until("host seek", () => host.evaluate(() => document.querySelector("video").currentTime > 9));
         }
         await guest.goto(link);
+        if (crossServer) {
+            await guest.click("#manageSources");
+            await guest.click("#configurePlex");
+            await guest.click("#linkPlex");
+            await guest.waitForSelector("#search");
+            await guest.click("#closePlex");
+            await guest.click("#closeSources");
+        }
         await guest.fill("#name", "Second");
         await guest.click("#connect");
         await guest.waitForFunction(name => document.querySelector("#people").textContent.includes(name), name);
-        await guest.getByRole("button", { name: "Find on Plex" }).click();
-        await guest.click("#linkPlex");
+        if (!crossServer) {
+            await guest.getByRole("button", { name: "Find on Plex" }).click();
+            await guest.click("#linkPlex");
+        }
         await guest.waitForSelector("#toggle:enabled");
         assert(lookups.some(q => q.file === name && q.type === "4"));
         if (legacy) {
@@ -281,6 +365,12 @@ async function localPlexFixture(url, tcp, legacy = false) {
             console.log("Plex E-AC-3 audio played over a credentialed media URL at the room position.");
         }
         assert(!/playlistChange|playlistIndex|account-secret|server-secret|plex\.direct|\/private\//.test(sent.join("")));
+        if (crossServer) {
+            assert.equal(await guest.innerText("#usingSource"), "Plex");
+            assert.equal(await host.innerText("#usingSource"), "Plex");
+            console.log("Two different Plex libraries matched automatically on join.");
+            return;
+        }
         console.log("Local file to Plex passed", scenario);
         if (!legacy) {
             scenario = "ambiguous";
@@ -325,7 +415,7 @@ async function plexFixture(url, tcp) {
             features: { sharedPlaylists: true, sorottePlexPlaylistUris: true } } });
         await until("room playlist", () => selected);
 
-        const page = await browser.newPage();
+        const page = await newPage();
         page.setDefaultTimeout(8500);
         const sent = [];
         const requests = [];
@@ -400,7 +490,7 @@ async function plexFixture(url, tcp) {
         assert.equal(shared.sorottePlexPlaylistUris[0], reference);
         assert.match(shared.sorottePlexPlaylistUris[2], /^plex:\/\/unitserver\/metadata\/456\?/);
         assert.equal(await page.innerText("#title"), "Example.webm");
-        const late = await browser.newPage();
+        const late = await newPage();
         late.setDefaultTimeout(8500);
         const guestFrames = [], guestRequests = [];
         late.on("pageerror", error => errors.push(error.message));
@@ -488,21 +578,24 @@ async function watchAudio(page) {
     });
 }
 
-async function audioFixture(url) {
+function makeAudio(codec = "eac3", avc = false) {
     execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-i", video, "-f", "lavfi",
-        "-i", "sine=frequency=440:sample_rate=48000", "-t", "20", "-c:v", "copy", "-c:a", "eac3",
-        "-ac", "2", mkv], { windowsHide: true });
-    const page = await browser.newPage();
+        "-i", "sine=frequency=440:sample_rate=48000", "-t", "20", "-c:v", avc ? "libx264" : "copy", "-c:a", codec,
+        "-ac", "2", codec === "ac3" ? ac3 : mkv], { windowsHide: true });
+}
+
+async function audioFixture(url, label = "E-AC-3") {
+    const page = await newPage();
     page.setDefaultTimeout(7000);
     page.on("pageerror", error => errors.push(error.message));
     await watchAudio(page);
-    await page.goto(url + "/#room=Sound");
+    await page.goto(url + "/#room=Sound" + label);
     await page.click("#connect");
     await page.waitForSelector("#session");
-    await page.setInputFiles("#file", mkv);
+    await page.setInputFiles("#file", label === "AC-3" ? ac3 : mkv);
     await page.click("#toggle:enabled");
     await page.waitForFunction(() => window.level?.() > 0.05);
-    assert.equal(await page.innerText("#audioStatus"), "E-AC-3 audio");
+    assert.equal(await page.innerText("#audioStatus"), label + " audio");
     await page.click("#mute");
     await page.waitForFunction(() => window.level() === 0);
     await page.click("#mute");
@@ -514,7 +607,7 @@ async function audioFixture(url) {
     await page.waitForFunction(() => document.querySelector("#audioStatus").textContent === "" &&
         !document.querySelector("video").muted);
     await page.close();
-    console.log("E-AC-3 signal, mute, seek, pause and return to native sound passed.");
+    console.log(label, "signal, mute, seek, pause and return to native sound passed.");
 }
 
 async function savedFolderFixture(url, context) {
@@ -576,6 +669,53 @@ async function savedFolderFixture(url, context) {
     console.log("Saved folder priority, nested scans, rescan and removal passed.");
 }
 
+async function authFixture() {
+    // Refuse STARTTLS on a local endpoint. The gateway must close the
+    // connection before transmitting a Hello, even with a permissive INI.
+    const received = [], frames = [];
+    let closed = false;
+    const server = net.createServer(socket => {
+        socket.on("close", () => { closed = true; });
+        createInterface({ input: socket }).on("line", line => {
+            received.push(JSON.parse(line));
+            socket.write('{"TLS":{"startTLS":"false"}}\n');
+        });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+        const tcp = server.address().port;
+        const config = path.join(output, "test-auth.ini");
+        const password = "test-only-login";
+        fs.writeFileSync(config, "[server_data]\nhost=127.0.0.1\nport=" + tcp +
+            "\npassword=" + password + "\ntlsPolicy=PreferTls\n");
+        const web = start(bin("sorotte-web"), [], {
+            SOROTTE_WEB_LISTEN: "127.0.0.1:0", SOROTTE_WEB_DESKTOP_SERVER: "1",
+            SOROTTE_WEB_SERVER: "127.0.0.1:" + tcp, SOROTTE_CLIENT_CONFIG_PATH: config,
+        });
+        await until("protected gateway", () => web.output?.includes("Sorotte Web at"));
+        const url = web.output.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+        const page = await newPage();
+        page.on("websocket", ws => {
+            for (const event of ["framesent", "framereceived"]) ws.on(event, f => frames.push(f.payload));
+        });
+        await page.goto(url + "/#room=Protected");
+        await page.waitForSelector("#roomServer:visible");
+        assert.equal(await page.inputValue("#roomServer"), "127.0.0.1:" + tcp);
+        await page.click("#connect");
+        await page.locator("#joinError").filter({ hasText: /TLS/ }).waitFor();
+        await until("connection closed before login", () => closed);
+        assert.deepEqual(received, [{ TLS: { startTLS: "send" } }]);
+        const token = require("node:crypto").createHash("md5").update(password).digest("hex");
+        const exposed = frames.join("") + await page.innerText("body") + web.output;
+        assert(!exposed.includes(password) && !exposed.includes(token));
+        assert(await page.isHidden("#session"));
+        await page.close();
+        web.kill();
+        console.log("Saved password withheld when the fixture declined TLS.");
+    } finally { server.close(); }
+}
+
 async function desktopServerFixture(tcp) {
     const config = path.join(output, "desktop.ini");
     const endpoint = "localhost:" + tcp;
@@ -590,7 +730,7 @@ async function desktopServerFixture(tcp) {
     await until("desktop gateway", () => web.output?.includes("Sorotte Web at"));
     const url = web.output.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
     assert.equal(await (await fetch(url + "/desktop-server")).text(), endpoint);
-    const page = await browser.newPage({ viewport: { width: 390, height: 840 } });
+    const page = await newPage({ viewport: { width: 390, height: 840 } });
     page.setDefaultTimeout(8000);
     page.on("pageerror", error => errors.push(error.message));
     try {
@@ -628,9 +768,11 @@ async function desktopServerFixture(tcp) {
 }
 
 async function run() {
-    execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i",
-        "testsrc2=size=320x180:rate=20", "-t", "50", "-c:v", "libvpx", "-deadline", "realtime",
-        "-g", "20", "-an", video], { windowsHide: true });
+    if (!live && !["folders", "plex-login", "auth", "youtube-web"].includes(scenario)) {
+        execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x180:rate=20", "-t", "50", "-c:v", "libvpx", "-deadline", "realtime",
+            "-g", "20", "-an", video], { windowsHide: true });
+    }
     const tcp = await port();
     start(bin("sorotte-server"), ["--ipv4-only", "--interface-ipv4", "127.0.0.1", "--port", String(tcp)]);
     const web = start(bin("sorotte-web"), [], {
@@ -649,23 +791,95 @@ async function run() {
     assert.equal(response.statusCode, 403);
     const options = { executablePath: process.env.CHROMIUM || undefined, headless: true,
         args: ["--mute-audio", "--disable-gpu"] };
-    // Exercise handle storage in a normal profile. An empty path creates a
-    // temporary profile that Playwright removes when this context closes.
-    const context = await chromium.launchPersistentContext("", options);
-    context.setDefaultTimeout(8000);
-    context.on("page", page => page.on("pageerror", error => errors.push(error.message)));
-    try {
-        await savedFolderFixture(url, context);
-        await dropFixture(url, context, output);
-        await plexLoginFixture(url, context, output);
+    if (runs("folders") || runs("plex-login") || scenario === "brave") {
+        profile = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "sorotte-profile-"));
+        const restart = async () => {
+            await persistent?.close();
+            persistent = await chromium.launchPersistentContext(profile, { ...options, serviceWorkers: "block" });
+            await guard(persistent);
+            persistent.on("page", page => page.on("pageerror", error => errors.push(error.message)));
+            return persistent;
+        };
+        await restart();
+        if (runs("folders")) {
+            mark("folders");
+            await savedFolderFixture(url, persistent);
+            await dropFixture(url, persistent, output);
+        }
+        if (runs("plex-login")) {
+            mark("plex-login");
+            await plexLoginFixture(url, persistent, output, restart);
+        }
+        if (scenario === "brave") {
+            mark("Brave folder drop");
+            await require("./web-sources.cjs").braveDrop(url, persistent, output);
+        }
+        await persistent.close();
+        persistent = null;
+        if (["folders", "plex-login"].includes(scenario)) return;
     }
-    finally { await context.close(); }
     browser = await chromium.launch(options);
-    await audioFixture(url);
-    await localPlexFixture(url, tcp);
-    await localPlexFixture(url, tcp, true);
-    await playlistFixture(url);
-    await plexFixture(url, tcp);
+    console.log("Browser", browser.version());
+    if (live) {
+        mark(scenario);
+        return require("./web-live.cjs").check({
+            url, newPage, until, output,
+            attach: scenario === "live-mpv" ? page => attachDesktop(page, tcp, true) : null,
+        });
+    }
+    if (runs("audio") || runs("local-plex") || runs("cross-plex")) makeAudio();
+    const cases = {
+        auth: authFixture,
+        "youtube-web": () => require("./web-youtube.cjs").browserFixture(url, newPage, until),
+        ac3: async () => {
+            makeAudio("ac3");
+            await audioFixture(url, "AC-3");
+        },
+        audio: () => audioFixture(url),
+        "local-plex": () => localPlexFixture(url, tcp),
+        "cross-plex": () => localPlexFixture(url, tcp, false, true),
+        legacy: () => localPlexFixture(url, tcp, true),
+        playlist: () => playlistFixture(url),
+        plex: () => plexFixture(url, tcp),
+        room: () => roomFixture(url, web, tcp),
+        youtube: async () => {
+            const page = await viewer(url, "Alice", 1350, "Videos");
+            const { desktop, command } = await attachDesktop(page, tcp, false, "Videos");
+            await youtubeFixture(page, desktop, command, until);
+            await page.close();
+        },
+    };
+    if (scenario === "brave") {
+        mark("Brave AVC and E-AC-3");
+        makeAudio("eac3", true);
+        await audioFixture(url);
+        mark("Brave late join and playlist");
+        return cases.playlist();
+    }
+    assert(scenario === "all" || Object.hasOwn(cases, scenario), "Unknown scenario " + scenario);
+    for (const [name, test] of Object.entries(cases)) {
+        if (!runs(name)) continue;
+        mark(name);
+        await test();
+        assert.deepEqual(errors, []);
+    }
+}
+
+async function attachDesktop(alice, tcp, external = false, roomName = "Screening") {
+    const pipe = process.platform === "win32" ? "\\\\.\\pipe\\sorotte-web-" + process.pid + roomName : path.join(output, roomName + ".sock");
+    const command = await mpv(pipe, external);
+    const desktop = start(bin("sorotte-cli"), ["--no-gui", "--no-store", "--config-root", output, "-a", "127.0.0.1:" + tcp,
+        "-n", "Desktop", "-r", roomName], { SOROTTE_CLIENT_MPV_IPC_PATH: pipe, SOROTTE_CLIENT_STDIN: "1",
+            SOROTTE_CLIENT_MAX_CONNECTED_RUNTIME_SECONDS: external ? "150" : "90", SOROTTE_CLIENT_READY_AT_START: "1" });
+    await until("desktop participant", async () => (await alice.innerText("#people")).includes("Desktop"));
+    // mpv must find the shared basename in its own directory. There is no
+    // startup file argument to bypass the playlist.
+    if (!external) await until("desktop playlist file", async () =>
+        (await alice.locator("#people li").filter({ hasText: "Desktop" }).innerText()).includes("test.webm"));
+    return { command, desktop };
+}
+
+async function roomFixture(url, web, tcp) {
     const alice = await viewer(url, "Alice", 1350);
     const bob = await viewer(alice.url(), "Bob", 390);
     await until("two ready guests", () => alice.locator("#people .yes").count().then(n => n === 2));
@@ -682,16 +896,7 @@ async function run() {
     await until("browser pause", async () => await paused(alice) && await paused(bob));
     assert(Math.abs(await time(alice) - await time(bob)) < 0.5);
     console.log("Guest invite, roster, readiness, chat, browser play, seek and pause passed.");
-    const pipe = process.platform === "win32" ? "\\\\.\\pipe\\sorotte-web-" + process.pid : path.join(output, "mpv.sock");
-    const command = await mpv(pipe);
-    const desktop = start(bin("sorotte-cli"), ["--no-gui", "--no-store", "--config-root", output, "-a", "127.0.0.1:" + tcp,
-        "-n", "Desktop", "-r", "Screening"], { SOROTTE_CLIENT_MPV_IPC_PATH: pipe, SOROTTE_CLIENT_STDIN: "1",
-            SOROTTE_CLIENT_MAX_CONNECTED_RUNTIME_SECONDS: "90", SOROTTE_CLIENT_READY_AT_START: "1" });
-    await until("desktop participant", async () => (await alice.innerText("#people")).includes("Desktop"));
-    // mpv must find the shared basename in its own directory. There is no
-    // startup file argument to bypass the playlist.
-    await until("desktop playlist file", async () =>
-        (await alice.locator("#people li").filter({ hasText: "Desktop" }).innerText()).includes("test.webm"));
+    const { command, desktop } = await attachDesktop(alice, tcp);
     await desktopServerFixture(tcp);
     const mpvTime = () => command("get_property", "time-pos");
     const mpvPaused = () => command("get_property", "pause");
@@ -769,23 +974,33 @@ async function run() {
     await playingTogether("reconnected video", [alice]);
     assert.deepEqual(await alice.locator("#items button").allTextContents(), ["1. test.webm"]);
     console.log("Gateway restart and rejoin passed.");
-    await youtubeFixture(alice, desktop, command, until);
+    await bob.close();
+    await alice.close();
+    desktop.kill();
+    ipc.destroy();
     assert.deepEqual(errors, []);
     console.log("Screenshots saved to", output);
 }
 
-run().catch(async error => {
+run().then(() => assert.deepEqual(errors, [])).catch(async error => {
     process.exitCode = 1;
-    console.error(error, errors, room);
-    for (const child of children) console.error(child.spawnfile, child.output?.slice(-900));
-    for (const context of browser?.contexts() || []) {
-        for (const page of context.pages()) {
-            console.error((await page.locator("body").innerText()).slice(0,700),
-                await page.evaluate(() => document.querySelector("video")?.currentTime));
-        }
-    }
+    console.error("Failed at", stage, error, errors, room);
+    // A real extractor may log signed stream URLs. Never export them.
+    if (!live) for (const child of children) console.error(child.spawnfile, child.output?.slice(-900));
+    const contexts = persistent ? [persistent] : browser?.contexts() || [];
+    let index = 0;
+    await Promise.all(contexts.flatMap(context => context.pages()).map(async page => {
+        const file = path.join(output, "failure-" + ++index + ".png");
+        await page.screenshot({ path: file, timeout: 3000 }).catch(() => {});
+    }));
 }).finally(async () => {
     ipc?.destroy();
-    for (const child of children.reverse()) if (child.exitCode === null) child.kill();
-    await browser?.close();
+    const exited = children.reverse().filter(child => child.pid && child.exitCode === null && !child.signalCode)
+        .map(child => {
+            const closed = once(child, "close");
+            child.kill();
+            return closed;
+        });
+    await Promise.all([...exited, persistent?.close(), browser?.close()]);
+    if (profile) fs.rmSync(profile, { recursive: true, maxRetries: 5 });
 });

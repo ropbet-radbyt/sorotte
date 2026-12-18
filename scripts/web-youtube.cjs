@@ -10,6 +10,7 @@ function installPlayer() {
             this.element.title = "Sample " + videoId;
             this.seconds = 0;
             this.state = 5;
+            if (videoId === "FixtureWait") this.blockOnce = events.onAutoplayBlocked;
             queueMicrotask(() => videoId === "FixtureFail" ? events.onError({ data: 150 }) : events.onReady());
         }
         getVideoUrl() { return "https://www.youtube.com/watch?v=" + this.id; }
@@ -25,7 +26,15 @@ function installPlayer() {
         unMute() {}
         mute() {}
         loadVideoById({ startSeconds }) { this.seconds = startSeconds; this.playVideo(); }
-        playVideo() { this.started = performance.now(); this.state = 1; }
+        playVideo() {
+            if (this.blockOnce) {
+                this.blockOnce();
+                this.blockOnce = null;
+                return;
+            }
+            this.started = performance.now();
+            this.state = 1;
+        }
         pauseVideo() { this.seconds = this.getCurrentTime(); this.state = 2; }
         seekTo(seconds) { this.seconds = seconds; this.started = performance.now(); }
     }
@@ -33,10 +42,50 @@ function installPlayer() {
     window.onYouTubeIframeAPIReady();
 }
 
-async function youtubeFixture(page, desktop, command, until) {
+async function mockPlayer(page) {
     await page.route("https://www.youtube.com/iframe_api", route => route.fulfill({
         contentType: "text/javascript", body: "(" + installPlayer.toString() + ")();",
     }));
+}
+
+async function browserFixture(url, newPage, until) {
+    const join = async name => {
+        const page = await newPage();
+        await mockPlayer(page);
+        await page.goto(url + "/#room=Cued");
+        await page.fill("#name", name);
+        await page.click("#connect");
+        await page.waitForSelector("#session");
+        return page;
+    };
+    const a = await join("Owner");
+    await a.click("#empty .youtube");
+    await a.fill("#youtubeUrl", "https://www.youtube.com/shorts/FixtureWait");
+    await a.click("#youtubeForm button");
+    await a.click("#ahead:enabled");
+    const position = async page => Number(await page.inputValue("#position"));
+    await until("initial seek", async () => await position(a) === 10);
+    const b = await join("Late");
+    await until("late paused join", async () => await position(b) === 10 &&
+        await b.innerText("#status") === "Paused");
+    await a.click("#toggle");
+    for (const page of [a, b]) await page.waitForSelector("#resume:visible");
+    await a.click("#resume");
+    await until("one viewer playing", async () => await position(a) > 12);
+    assert(await b.isVisible("#resume"));
+    await b.click("#resume");
+    await until("autoplay recovery catches up", async () => await position(b) > 13 &&
+        Math.abs(await position(a) - await position(b)) < 0.6);
+    await b.click("#toggle");
+    await until("pause reaches both browsers", async () => await a.innerText("#status") === "Paused" &&
+        await b.innerText("#status") === "Paused");
+    await a.close();
+    await b.close();
+    console.log("Paused YouTube join, blocked autoplay, independent enable and catch-up passed.");
+}
+
+async function youtubeFixture(page, desktop, command, until) {
+    await mockPlayer(page);
     const url = new URL(page.url());
     assert.equal((await fetch(url.origin + "/youtube-player")).status, 403);
     const add = async link => {
@@ -89,4 +138,4 @@ async function youtubeFixture(page, desktop, command, until) {
     console.log("Desktop and web YouTube adds, isolated embed, seek, play, pause, denial and return to local passed.");
 }
 
-module.exports = { youtubeFixture };
+module.exports = { youtubeFixture, browserFixture };

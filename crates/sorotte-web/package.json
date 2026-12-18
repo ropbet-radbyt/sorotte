@@ -5,5 +5,8 @@
   "dependencies": {
     "@mediabunny/ac3": "1.66.7",
     "mediabunny": "1.66.7"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
   }
 }

@@ -1,0 +1,63 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import verify_web as runner
+
+
+class WebVerificationTests(unittest.TestCase):
+    def simulate(self, flags, fail):
+        def run(argv, env, log, timeout):
+            self.assertNotIn("SOROTTE_CLIENT_CONFIG_PATH", env)
+            self.assertEqual(Path(env["WEB_TEST_OUTPUT"]), log.parent)
+            log.write_text("fixture", encoding="utf-8")
+            return "failed" if log.parent.name == fail else "passed"
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "node_modules/playwright").mkdir(parents=True)
+            with (mock.patch.object(runner, "ROOT", root), mock.patch.object(runner, "WEB", root),
+                  mock.patch.object(runner, "execute", run),
+                  mock.patch.object(runner.subprocess, "check_output", return_value="head"),
+                  mock.patch.dict(os.environ, {"SOROTTE_CLIENT_CONFIG_PATH": "personal.ini"}),
+                  mock.patch.object(sys, "argv", ["verify_web.py", *flags]),
+                  contextlib.redirect_stdout(io.StringIO())):
+                code = runner.main()
+            report = json.loads(next(root.rglob("report.json")).read_text(encoding="utf-8"))
+            self.assertEqual(code, int(report["status"] != "passed"))
+            return report
+
+    def test_failures_do_not_cancel_other_cases_or_disappear_on_repeat(self):
+        report = self.simulate(["--only", "audio", "playlist", "--repeat", "2"], "audio-1")
+        self.assertEqual(report["local_failures"], ["audio-1"])
+        self.assertEqual(report["results"][-1]["name"], "playlist-2")
+        self.assertEqual(report["results"][-1]["status"], "passed")
+
+    def test_no_stale_binary_when_player_build_fails(self):
+        report = self.simulate(["--only", "playlist"], "player")
+        self.assertEqual(report["local_failures"], ["player", "session", "playlist"])
+        self.assertEqual(report["results"][-1]["status"], "blocked")
+
+    def test_live_failures_are_distinct_and_opt_in(self):
+        offline = self.simulate([], "live-browser")
+        self.assertNotIn("live-browser", offline["scenarios"])
+        report = self.simulate(["--only", "auth", "--live"], "live-browser")
+        self.assertEqual(report["local_failures"], [])
+        self.assertEqual(report["live_failures"], ["live-browser"])
+
+    def test_timeout_terminates_a_real_child(self):
+        with tempfile.TemporaryDirectory() as temp:
+            status = runner.execute([sys.executable, "-c", "import time; time.sleep(30)"],
+                                    runner.environment(), Path(temp) / "log", 0.5)
+            self.assertEqual(status, "timeout")
+
+
+if __name__ == "__main__":
+    unittest.main()
