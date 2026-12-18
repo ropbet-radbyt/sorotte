@@ -103,13 +103,15 @@ export async function createPlayer(video, events) {
         observe();
     }
 
-    function reset() {
+    function reset({ retryBlocked = false } = {}) {
         epoch++;
         restarts = 0;
         blocked = false;
         waiting = false;
         sound.stop();
-        video.pause();
+        // A blocked embed may still be cued. Sending pause before retrying
+        // can asynchronously replace the new cue with the old position.
+        if (!retryBlocked || !video.paused) video.pause();
         video.playbackRate = 1;
         core.reset(Boolean(media?.plex), Boolean(media?.youtube));
         events.blocked(false);
@@ -225,7 +227,7 @@ export async function createPlayer(video, events) {
         get target() { return target; },
         position,
         enable() {
-            reset();
+            reset({ retryBlocked: blocked && Boolean(media?.youtube) });
             if (target) startSampling();
         },
         receive(state) {

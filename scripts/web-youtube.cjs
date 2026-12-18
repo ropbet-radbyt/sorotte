@@ -28,14 +28,20 @@ function installPlayer() {
         loadVideoById({ startSeconds }) { this.seconds = startSeconds; this.playVideo(); }
         playVideo() {
             if (this.blockOnce) {
+                window.awaitingRetry = true;
                 this.blockOnce();
                 this.blockOnce = null;
                 return;
             }
+            window.awaitingRetry = false;
             this.started = performance.now();
             this.state = 1;
         }
-        pauseVideo() { this.seconds = this.getCurrentTime(); this.state = 2; }
+        pauseVideo() {
+            if (window.awaitingRetry) window.interruptedCue = true;
+            this.seconds = this.getCurrentTime();
+            this.state = 2;
+        }
         seekTo(seconds) { this.seconds = seconds; this.started = performance.now(); }
     }
     window.YT = { Player };
@@ -76,6 +82,10 @@ async function browserFixture(url, newPage, until) {
     await b.click("#resume");
     await until("autoplay recovery catches up", async () => await position(b) > 13 &&
         Math.abs(await position(a) - await position(b)) < 0.6);
+    for (const page of [a, b]) {
+        const wrapper = page.frame({ url: /sorotte-player\.localhost/ });
+        assert.equal(await wrapper.evaluate(() => !!window.interruptedCue), false);
+    }
     await b.click("#toggle");
     await until("pause reaches both browsers", async () => await a.innerText("#status") === "Paused" &&
         await b.innerText("#status") === "Paused");
