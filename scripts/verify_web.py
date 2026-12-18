@@ -89,6 +89,11 @@ def main():
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
+    with tempfile.TemporaryDirectory(prefix="sorotte-web-build-") as tmp:
+        return run_suite(args, Path(tmp))
+
+
+def run_suite(args, snapshot):
     env = environment()
     selected = list(dict.fromkeys([*(args.only or [*LOCAL, "brave"]), *(LIVE if args.live else ())]))
     parent = ROOT / "target/web-verification"
@@ -149,12 +154,26 @@ def main():
     native = step("native", ["cargo", "build", "--locked", "-p", "sorotte-web", "-p", "sorotte-server", "-p", "sorotte-cli"])
     step("session", ["node", "--test", "scripts/web-plex-match.test.mjs"], 60,
          blocked=None if wasm else "Wasm build failed")
+    # A running .exe in target/debug prevents the next build on Windows.
+    # Keep the same native and Wasm pair across every repeat of this run.
+    build_error = None
+    if wasm and native:
+        try:
+            for name in ("sorotte-cli", "sorotte-server", "sorotte-web"):
+                binary = name + (".exe" if WINDOWS else "")
+                shutil.copy2(ROOT / "target/debug" / binary, snapshot / binary)
+            shutil.copy2(ROOT / "target" / WASM / "release/sorotte_web_player.wasm", snapshot / "player.wasm")
+            env["WEB_TEST_BUILD"] = str(snapshot)
+        except OSError as exc:
+            build_error = f"Could not isolate test binaries. {exc}"
+    else:
+        build_error = "Build failed. Refusing to run stale binaries."
     for number in range(1, args.repeat + 1):
         for name in selected:
             child = env.copy()
             reason = None
-            if not (wasm and native):
-                reason = "Build failed. Refusing to run stale binaries."
+            if build_error:
+                reason = build_error
             elif not (WEB / "node_modules/playwright").is_dir():
                 reason = "Playwright missing. Run with --setup."
             elif name == "brave" and not env.get("BRAVE"):

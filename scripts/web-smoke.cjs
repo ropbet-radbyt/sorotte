@@ -17,7 +17,8 @@ const scenario = process.argv[2] || "all";
 const live = ["live-browser", "live-mpv"].includes(scenario);
 const runs = name => scenario === name || scenario === "all";
 const root = path.resolve(__dirname, "..");
-const bin = name => path.join(root, "target", "debug", name + (process.platform === "win32" ? ".exe" : ""));
+const build = process.env.WEB_TEST_BUILD || path.join(root, "target", "debug");
+const bin = name => path.join(build, name + (process.platform === "win32" ? ".exe" : ""));
 const output = process.env.WEB_TEST_OUTPUT || fs.mkdtempSync(path.join(root, "target", "web-smoke-"));
 const video = path.join(output, "test.webm");
 const mkv = path.join(output, "stereo.mkv");
@@ -31,6 +32,9 @@ let room;
 
 function start(command, args, overrides = {}) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("SOROTTE_")));
+    if (process.env.WEB_TEST_BUILD && command === bin("sorotte-web")) {
+        env.SOROTTE_WEB_WASM = path.join(build, "player.wasm");
+    }
     const child = spawn(command, args, { cwd: output, env: { ...env, ...overrides }, windowsHide: true });
     children.push(child);
     child.on("error", error => errors.push(error.message));

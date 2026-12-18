@@ -17,12 +17,20 @@ class WebVerificationTests(unittest.TestCase):
         def run(argv, env, log, timeout):
             self.assertNotIn("SOROTTE_CLIENT_CONFIG_PATH", env)
             self.assertEqual(Path(env["WEB_TEST_OUTPUT"]), log.parent)
+            if "scripts/web-smoke.cjs" in argv:
+                self.assertTrue((Path(env["WEB_TEST_BUILD"]) / "player.wasm").exists())
             log.write_text("fixture", encoding="utf-8")
             return "failed" if log.parent.name == fail else "passed"
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "node_modules/playwright").mkdir(parents=True)
+            (root / "target/debug").mkdir(parents=True)
+            for name in ("sorotte-cli", "sorotte-server", "sorotte-web"):
+                (root / "target/debug" / (name + (".exe" if runner.WINDOWS else ""))).touch()
+            wasm = root / "target" / runner.WASM / "release/sorotte_web_player.wasm"
+            wasm.parent.mkdir(parents=True)
+            wasm.touch()
             with (mock.patch.object(runner, "ROOT", root), mock.patch.object(runner, "WEB", root),
                   mock.patch.object(runner, "execute", run),
                   mock.patch.object(runner.subprocess, "check_output", return_value="head"),
