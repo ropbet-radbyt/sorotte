@@ -248,11 +248,34 @@ async function mobileFixture(url) {
     await host.close();
 }
 
+// Hold the editing tab's inbound frames until the other tab has applied
+// the edit. This order is legal even over loopback on the same machine.
+async function installEditDelay(page) {
+    await page.addInitScript(() => {
+        const frames = [];
+        let hold = false;
+        window.holdEdit = () => { hold = true; };
+        window.releaseEdit = () => {
+            hold = false;
+            for (const deliver of frames.splice(0)) deliver();
+        };
+        window.WebSocket = class extends WebSocket {
+            set onmessage(handler) {
+                super.onmessage = event => {
+                    if (hold) frames.push(() => handler(event));
+                    else handler(event);
+                };
+            }
+        };
+    });
+}
+
 async function completionFixture(url) {
     const files = ["One.webm", "Two.webm", "Three.webm"].map(name =>
         ({ name, mimeType: "video/webm", buffer: fs.readFileSync(video) }));
     const pages = [await newPage(), await newPage()];
     const [first, second] = pages;
+    await installEditDelay(first);
     for (const page of pages) {
         page.on("pageerror", e => errors.push(e.message));
         await page.goto(url + "/#room=Finish");
@@ -298,8 +321,12 @@ async function completionFixture(url) {
     }
     await first.click("#manageList");
     for (const name of ["Three.webm", "Two.webm"]) {
+        await first.evaluate(() => window.holdEdit());
         await first.getByRole("button", {name: "Remove " + name}).click();
         await second.locator("#items button").filter({hasText: name}).waitFor({state: "detached"});
+        assert(await first.locator("#position").isDisabled(), "a seek would carry the previous revision");
+        await first.evaluate(() => window.releaseEdit());
+        await first.waitForSelector("#position:enabled");
     }
     await first.click("#closeList");
     await finish();
@@ -313,6 +340,7 @@ async function playlistFixture(url) {
     const files = ["One.webm", "Two.webm", "Three.webm", "Private.webm"].map(name =>
         ({ name, mimeType: "video/webm", buffer: fs.readFileSync(video) }));
     const first = await newPage(), second = await newPage();
+    await installEditDelay(first);
     const edits = [], reports = new Map();
     const row = (page, index) => page.locator("#items button").nth(index);
     const current = (page, name) => page.waitForFunction(name =>
@@ -387,10 +415,14 @@ async function playlistFixture(url) {
     await first.click("#toggle");
     await until("paused before edit", () => second.evaluate(() => document.querySelector("video").paused));
     await first.click("#manageList");
+    await first.evaluate(() => window.holdEdit());
     await first.getByRole("button", {name: "Move Three.webm up"}).click();
     await until("retained selection", async () => await row(second, 1).getAttribute("aria-current") === "true");
     assert(await second.evaluate(() => document.querySelector("video").currentTime > 10));
-    await first.getByRole("button", {name: "Remove One.webm"}).click();
+    const removeOne = first.getByRole("button", {name: "Remove One.webm"});
+    assert(await removeOne.isDisabled(), "cannot delete against the superseded order");
+    await first.evaluate(() => window.releaseEdit());
+    await removeOne.click();
     await until("removed previous item", async () => await row(second, 0).getAttribute("aria-current") === "true");
     await first.click("#undoList");
     await until("undo", async () => await second.locator("#items button").count() === 3);

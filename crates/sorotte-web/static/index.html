@@ -147,12 +147,15 @@
   <dialog id="listDialog" aria-labelledby="listTitle">
     <div class="heading"><h2 id="listTitle">Edit room playlist</h2><button id="closeList">Done</button></div>
     <p>Changes apply to everyone in the room.</p>
-    <ol id="editRows"></ol>
-    <div class="actions"><button id="shuffleNext">Shuffle remaining</button><button id="shuffleAll">Shuffle all</button></div>
-    <div class="actions"><button id="importList">Import playlist</button><input type="file" id="listFile" accept=".txt,.m3u,.m3u8" hidden>
-      <label class="remember"><input type="checkbox" id="insertNext">Insert after current</label></div>
-    <p>Choose TXT, M3U or M3U8. File names and YouTube links are shared. Folder paths stay private.</p>
-    <div class="actions"><button id="undoList">Undo edit</button><button id="clearList">Clear playlist</button></div>
+    <fieldset id="editControls" aria-label="Room playlist edits">
+      <ol id="editRows"></ol>
+      <div class="actions"><button id="shuffleNext">Shuffle remaining</button><button id="shuffleAll">Shuffle all</button></div>
+      <div class="actions"><button id="importList">Import playlist</button><input type="file" id="listFile" accept=".txt,.m3u,.m3u8" hidden>
+        <label class="remember"><input type="checkbox" id="insertNext">Insert after current</label></div>
+      <p>Choose TXT, M3U or M3U8. File names and YouTube links are shared. Folder paths stay private.</p>
+      <div class="actions"><button id="undoList">Undo edit</button><button id="clearList">Clear playlist</button></div>
+    </fieldset>
+    <p id="editPending" role="status" hidden>Waiting for the room to confirm your edit…</p>
     <p id="editMessage" role="status"></p>
   </dialog>
   <dialog id="settings" aria-labelledby="settingsTitle">

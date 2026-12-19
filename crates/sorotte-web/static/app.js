@@ -79,6 +79,10 @@ el("preferences").onsubmit = event => {
     el("settings").close();
 };
 let pendingStart, phaseTimer, receivedPlaylist = false;
+// Room edits and clock updates are separate WebSocket messages. The sender
+// can receive both after the other viewers have already seen the new order.
+let pendingEdit = null;
+const waitingForEdit = "Waiting for the room to confirm your playlist edit.";
 const params = new URLSearchParams(location.hash.slice(1));
 el("room").value = (params.get("room") || "").slice(0, 35);
 el("name").value = localName() || "Guest" + Math.floor(Math.random() * 9000 + 1000);
@@ -105,7 +109,13 @@ function send(message) {
         for (const frame of message) send(frame);
         return;
     }
-    if (message && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    if (!message || socket?.readyState !== WebSocket.OPEN) return;
+    if (message.Set?.playlistChange && features.readinessV2) {
+        if (pendingEdit) return note(waitingForEdit);
+        pendingEdit = "playlist";
+        setControls();
+    }
+    socket.send(JSON.stringify(message));
 }
 
 function connected() {
@@ -185,21 +195,23 @@ function setControls() {
     el("ready").textContent = ready ? "Ready ✓" : "Ready";
     el("ready").setAttribute("aria-pressed", String(ready));
     el("ready").disabled = !active || features.readiness === false;
+    const editing = !!pendingEdit;
     el("addPlex").hidden = !features.sorottePlexPlaylistUris;
     for (const button of document.querySelectorAll(".youtube")) {
         button.hidden = features.sharedPlaylists === false;
-        button.disabled = !connected() || !canControl;
+        button.disabled = editing || !connected() || !canControl;
     }
-    el("openImport").disabled = !connected() || !canControl || !features.sharedPlaylists;
+    el("editControls").disabled = editing || !canControl || !connected();
+    el("listDialog").setAttribute("aria-busy", String(editing));
+    el("editPending").hidden = !editing;
+    el("openImport").disabled = editing || !connected() || !canControl || !features.sharedPlaylists;
     el("roomsButton").disabled = !connected();
     el("retryYoutube").disabled = !connected();
-    for (const id of ["choose", "replace", "addFiles", "addPlex"]) {
-        el(id).disabled = !connected();
-    }
-    for (const id of ["addFiles", "addPlex", "manageList"]) el(id).disabled = !connected() || !canControl;
-    for (const button of el("items").querySelectorAll("button")) button.disabled = !canControl && button.getAttribute("aria-current") !== "true";
+    for (const id of ["choose", "replace"]) el(id).disabled = editing || !connected();
+    for (const id of ["addFiles", "addPlex", "manageList"]) el(id).disabled = editing || !connected() || !canControl;
+    for (const button of el("items").querySelectorAll("button")) button.disabled = editing || (!canControl && button.getAttribute("aria-current") !== "true");
     for (const id of ["position", "toggle", "back", "ahead", "undoSeek"]) {
-        el(id).disabled = !active || !player.target || !canControl;
+        el(id).disabled = editing || !active || !player.target || !canControl;
     }
     el("toggle").textContent = player.target?.paused === false ? "Pause" : "Play";
     el("message").disabled = !connected() || features.chat === false;
@@ -248,6 +260,7 @@ function clearMedia(warning) {
 }
 
 function requestPlayback(paused, position, seek = false, replay = false) {
+    if (pendingEdit) return note(waitingForEdit);
     if (!canControl || !connected() || !player.target || (remote ? el("toggle").disabled : !player.media)) return;
     const limit = remote ? remoteDuration() || Infinity : player.video.duration;
     const target = Math.max(0, Math.min(position, limit));
@@ -433,6 +446,7 @@ function loadCopy(item, copy) {
 
 function addToRoom(sources) {
     if (!connected() || !sources.length) return;
+    if (pendingEdit) return note(waitingForEdit);
     if (!canControl) return note("Only a controller can add videos to this room.");
     const files = sources.map(({ name, size, duration, plex }) => ({ name, size, duration, plex }));
     const { message, added, error } = call("append", { files });
@@ -446,6 +460,7 @@ function addToRoom(sources) {
 
 function useCopies(sources) {
     if (!connected() || !sources.length) return;
+    if (pendingEdit) return note(waitingForEdit);
     if (!features.sharedPlaylists) return loadCopy(null, sources[0]);
     if (!playlist.length) return addToRoom(sources);
     const current = playlist[selected];
@@ -744,6 +759,8 @@ function chat(message) {
 
 function handle(message) {
     if (message.Error) {
+        pendingEdit = null;
+        if (joined) setControls();
         pendingStart = null;
         const error = message.Error.message || "The server rejected this request.";
         if (el("listDialog").open) el("editMessage").textContent = error;
@@ -752,6 +769,7 @@ function handle(message) {
         return;
     }
     if (message.Hello) {
+        pendingEdit = null;
         if (message.switched) {
             cancelLookup();
             player.suspend();
@@ -804,6 +822,7 @@ function handle(message) {
     }
     // The shared session can accept a playlist snapshot before Hello.
     if (message.playlist) {
+        if (pendingEdit && message.editAck) pendingEdit = "clock";
         playlist = message.playlist.items;
         selected = message.playlist.index;
         if (playlist.length) receivedPlaylist = true;
@@ -814,6 +833,7 @@ function handle(message) {
     if (!joined) return;
     if (typeof message.authorized === "boolean") {
         canControl = message.authorized;
+        if (!canControl) pendingEdit = null;
         el("controlResult").textContent = canControl ? "" : "Incorrect controller password.";
         if (canControl) el("roomsDialog").close();
         note(canControl ? "You control this room." : "Incorrect controller password.");
@@ -822,6 +842,7 @@ function handle(message) {
     if (message.rooms) {
         rooms = message.rooms;
         canControl = message.canControl !== false;
+        if (!canControl) pendingEdit = null;
         if (el("roomsDialog").open) showRooms();
     }
     if (message.refresh) requestRoster();
@@ -832,6 +853,7 @@ function handle(message) {
     }
     if (message.reply) send(message.reply);
     if (message.playback) {
+        if (pendingEdit === "clock") pendingEdit = null;
         // A terminal player cannot acknowledge a new seek. Start a fresh
         // attachment only once the room has actually accepted the replay.
         if (player.media && player.video.ended && message.playback.doSeek &&
@@ -870,6 +892,7 @@ function connect() {
         clearTimeout(joining);
         if (!joined && !reconnects) return leave("Could not join. Check the Sorotte server and try again.");
         joined = false;
+        pendingEdit = null;
         clearInterval(phaseTimer);
         pendingStart = null;
         playlist = [];
@@ -897,6 +920,7 @@ function leave(error = "") {
     socket = null;
     reconnects = 0;
     joined = false;
+    pendingEdit = null;
     clearInterval(phaseTimer);
     pendingStart = null;
     rememberSession();

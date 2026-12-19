@@ -782,6 +782,11 @@ impl Browser {
                     event["refresh"] = json!(true);
                 }
                 if set.playlist_change.is_some() || set.playlist_index.is_some() {
+                    if let Some(change) = &set.playlist_change {
+                        event["editAck"] = json!(
+                            change.user.is_some() && change.user.as_deref() == session.username()
+                        );
+                    }
                     let list = session.current_room_playlist();
                     let rows =
                         Vec::from_iter(list.into_iter().flat_map(|p| p.files.iter()).map(|key| {

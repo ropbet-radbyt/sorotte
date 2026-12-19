@@ -176,6 +176,7 @@ header:has(#roomBar:not([hidden])){height:auto;flex-wrap:wrap;padding:12px 0}
 #mute{margin-left:auto}
 }
 
+#editControls{padding:0;margin:0;min-width:0;border:0}
 #settings,#listDialog{width:min(510px,94vw);max-height:90dvh;overflow:auto}
 #settings p,#listDialog p{margin-top:10px;font-size:14px}
 #settings fieldset{margin:22px 0 0;border:1px solid var(--line);border-radius:12px;padding:8px 16px 18px}

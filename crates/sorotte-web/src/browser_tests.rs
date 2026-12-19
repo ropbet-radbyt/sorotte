@@ -231,6 +231,21 @@ fn room_actions_keep_server_authority_and_reject_duplicate_or_unsafe_entries() {
 }
 
 #[test]
+fn playlist_confirmation_requires_the_editors_own_echo() {
+    join();
+    for (user, own_edit) in [
+        (None, false),
+        (Some("Guest"), false),
+        (Some("Viewer"), true),
+    ] {
+        let update = receive(json!({"Set":{"playlistChange":{"user":user,"files":["a.mkv"]}}}));
+        assert_eq!(update["editAck"], own_edit);
+    }
+    let selection = receive(json!({"Set":{"playlistIndex":{"user":"Viewer","index":0}}}));
+    assert!(selection.get("editAck").is_none());
+}
+
+#[test]
 fn room_projection_tracks_participants_chat_and_authority() {
     join();
     let roster = receive(
