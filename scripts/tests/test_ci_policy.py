@@ -2894,7 +2894,8 @@ class CiPolicyTests(unittest.TestCase):
                         "package": "sorotte-client-core",
                         "files": [
                             "crates/sorotte-client-core/src/runtime/"
-                            "playback_coordination/local_seek.rs"
+                            "playback_coordination/local_seek.rs",
+                            "crates/sorotte-client-core/src/session/transport.rs",
                         ],
                         "mutant_filter": "",
                         "test_target": "lib",
@@ -3053,6 +3054,17 @@ class CiPolicyTests(unittest.TestCase):
                         "genre": "BinaryOperator",
                         "replacement": "||",
                         "reason": "cargo-mutants replaces && with || in six let-chain conditions; Rust rejects || in a let chain, confirmed by compiling all six generated replacements",
+                        "review_by": "2027-02-17",
+                    },
+                    {
+                        "id": "client-transport-receipt-default",
+                        "shard": "client-local-seek-echo",
+                        "file": "crates/sorotte-client-core/src/session/transport.rs",
+                        "function": "TransportReceipt::capture",
+                        "return_type": "-> Option<Self>",
+                        "genre": "FnValue",
+                        "replacement": "Some(Default::default())",
+                        "reason": "Rust rejects the generated replacement with E0277 because a transport receipt needs a revision, counter and playback state and has no Default implementation.",
                         "review_by": "2027-02-17",
                     },
                     {
@@ -3268,7 +3280,7 @@ class CiPolicyTests(unittest.TestCase):
                     },
                     {
                         "id": "client-reconnect-ping-let-chain-or",
-                        "expected_count": 4,
+                        "expected_count": 3,
                         "shard": "client-reconnect-state",
                         "file": (
                             "crates/sorotte-client-core/src/session/reconnect.rs"
@@ -3287,16 +3299,13 @@ class CiPolicyTests(unittest.TestCase):
                         "review_by": "2027-02-17",
                     },
                     {
-                        "id": "client-reconnect-state-let-chain-or",
+                        "id": "client-response-ping-let-chain-or",
                         "shard": "client-reconnect-state",
                         "file": (
                             "crates/sorotte-client-core/src/session/reconnect.rs"
                         ),
-                        "function": (
-                            "ClientSession::reconcile_normalized_state_and_"
-                            "build_response_with_local_state_change_override"
-                        ),
-                        "return_type": "-> StatePayload",
+                        "function": "ClientSession::response_ping",
+                        "return_type": "-> PingPayload",
                         "genre": "BinaryOperator",
                         "replacement": "||",
                         "reason": (

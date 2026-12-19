@@ -103,6 +103,27 @@ fn native_paused_seek_survives_rebuffer_then_waits_for_its_room_echo() {
 }
 
 #[test]
+fn seek_echo_grace_expires_by_elapsed_time_even_late_in_a_session() {
+    let mut fixture = SeekFixture::new();
+    fixture.queue_observation_at(true, 0.0, 60_000);
+    fixture
+        .runtime
+        .drain_player_transport_coordination(60.0)
+        .unwrap();
+    fixture.seek();
+
+    let runtime = &mut fixture.runtime;
+    let coordination = &runtime.playback_coordination;
+    let deadline = 60.0 + MAX_DESYNC_POSITION_SAMPLE_AGE_SECONDS;
+    assert!(coordination.awaiting_seek_echo(&runtime.session, deadline));
+    assert!(!coordination.awaiting_seek_echo(&runtime.session, deadline + 0.001));
+
+    // A different command takes precedence even inside the grace period.
+    runtime.session.model.playback.client_ignoring_on_the_fly += 1;
+    assert!(!coordination.awaiting_seek_echo(&runtime.session, deadline));
+}
+
+#[test]
 fn early_position_needs_a_seek_edge_and_settled_sample() {
     let mut fixture = SeekFixture::new();
     native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 0.0);
