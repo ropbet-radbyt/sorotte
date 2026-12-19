@@ -929,6 +929,30 @@ fn already_admitted_canonical_seek_cannot_be_replayed_as_a_fresh_acknowledgement
 }
 
 #[test]
+fn admitted_seek_requires_the_projected_clock_even_after_correlating_the_input() {
+    let mut fixture = SeekFixture::with_paused(false);
+    let issued = fixture.emit_seek();
+    let original = crate::session::TransportReceipt::capture(&fixture.runtime.session, &issued)
+        .expect("the issued seek has a revision and counter");
+    let mut echo = fixture.echo();
+    let sample = echo.playstate.as_mut().unwrap();
+    sample.position = Some(11.012);
+    sample
+        .extra
+        .insert(sorotte_protocol::SOROTTE_ACCEPTED_SEEK.into(), 11.0.into());
+    let projected = crate::inbound::normalize_client_state_payload(echo.clone())
+        .transport_receipt(&fixture.runtime.session, original)
+        .expect("the server accepted 11.0 and projected it to 11.012");
+
+    fixture.queue_observation(false, 11.012);
+    fixture.reconcile(echo);
+    // Both receipts have the same valid actor, counter, kind and revision.
+    // Only the projected one describes the clock that Session admitted.
+    assert!(projected.admitted(&fixture.runtime.session));
+    assert!(!original.admitted(&fixture.runtime.session));
+}
+
+#[test]
 fn ordered_playing_seek_echo_preserves_and_delivers_the_later_explicit_pause() {
     for delay in [0., 0.012] {
         assert_playing_seek_followed_by_pause(delay);
