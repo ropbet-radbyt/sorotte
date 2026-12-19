@@ -662,9 +662,25 @@ fn rejected_option_does_not_stop_later_deterministically_ordered_writes() -> mlu
     Ok(())
 }
 
+fn loaded_youtube(url: &str, edl: &str, cookies: bool) -> mlua::Result<Harness> {
+    let harness = Harness::new()?;
+    harness.configure_as("owner-a", "attachment-a", 7, json!({"cache-secs":"30"}))?;
+    harness.set_path("path", url)?;
+    harness.set_path("stream-open-filename", edl)?;
+    harness.set_path("playlist-pos", "0")?;
+    harness.set_path("playlist/0/id", "10")?;
+    let props: Table = harness.table()?.get("properties")?;
+    props.set("options/curl-max-request-size", 10485760)?;
+    props.set("options/cookies", cookies)?;
+    harness.invoke_on_load()?;
+    harness.invoke_file_loaded()?;
+    Ok(harness)
+}
+
 #[test]
 fn youtube_edit_list_is_private_scoped_to_one_entry_and_expires() -> mlua::Result<()> {
     let url = "https://www.youtube.com/watch?v=abcDEF12_3-";
+    let edl = "edl://https://media.googlevideo.com/videoplayback?expire=1700021600";
     for case in [
         "matching",
         "new entry",
@@ -672,19 +688,10 @@ fn youtube_edit_list_is_private_scoped_to_one_entry_and_expires() -> mlua::Resul
         "no marker",
         "changed owner",
         "cookies",
+        "five hours",
         "expired",
     ] {
-        let harness = Harness::new()?;
-        harness.configure_as("owner-a", "attachment-a", 7, json!({"cache-secs":"30"}))?;
-        harness.set_path("path", url)?;
-        harness.set_path("stream-open-filename", "edl://temporary-url")?;
-        harness.set_path("playlist-pos", "0")?;
-        harness.set_path("playlist/0/id", "10")?;
-        let props: Table = harness.table()?.get("properties")?;
-        props.set("options/curl-max-request-size", 10485760)?;
-        props.set("options/cookies", case == "cookies")?;
-        harness.invoke_on_load()?;
-        harness.invoke_file_loaded()?;
+        let harness = loaded_youtube(url, edl, case == "cookies")?;
         let reports = harness.emissions("sorotte-network-options-transition-result")?;
         assert_eq!(reports[0]["streamOpenFilename"], "edl://");
         if case == "changed owner" {
@@ -694,7 +701,8 @@ fn youtube_edit_list_is_private_scoped_to_one_entry_and_expires() -> mlua::Resul
             )?;
             harness.configure_as("owner-b", "attachment-b", 1, json!({"cache-secs":"30"}))?;
         }
-        if case == "expired" {
+        if matches!(case, "expired" | "five hours") {
+            // Keep the lease alive while crossing the former ten-minute limit.
             for _ in 0..601 {
                 harness.advance(1.0)?;
                 harness.send(
@@ -702,6 +710,14 @@ fn youtube_edit_list_is_private_scoped_to_one_entry_and_expires() -> mlua::Resul
                     Harness::controller_payload("owner-a", "attachment-a", 7),
                 )?;
             }
+            harness.lua.globals().set(
+                "__wall_clock_time",
+                if case == "expired" {
+                    1_700_021_600
+                } else {
+                    1_700_018_000
+                },
+            )?;
         }
         let next = if case == "different video" {
             "https://youtu.be/abcDEF12_4-"
@@ -716,6 +732,7 @@ fn youtube_edit_list_is_private_scoped_to_one_entry_and_expires() -> mlua::Resul
                 "sorotte_network_options-seek",
                 if case == "new entry" { "11" } else { "10" },
             )?;
+            let props: Table = harness.table()?.get("properties")?;
             props.set("options/script-opts", opts)?;
         }
         harness.invoke_on_load()?;
@@ -723,17 +740,84 @@ fn youtube_edit_list_is_private_scoped_to_one_entry_and_expires() -> mlua::Resul
         assert_eq!(
             writes
                 .iter()
-                .any(|(name, value, _)| name == "stream-open-filename"
-                    && value == "edl://temporary-url"),
-            case == "matching",
+                .any(|(name, value, _)| name == "stream-open-filename" && value == edl),
+            matches!(case, "matching" | "five hours"),
             "{case}"
         );
         assert_eq!(
             writes.iter().any(|(name, value, _)| name
                 == "file-local-options/curl-max-request-size"
                 && value == "10485760"),
-            case == "matching",
+            matches!(case, "matching" | "five hours"),
             "{case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn youtube_reuse_checks_all_media_expiries_but_ignores_metadata() -> mlua::Result<()> {
+    let url = "https://www.youtube.com/watch?v=abcDEF12_3-";
+    let field = |value: &str| format!("%{}%{value}", value.len());
+    let video = field("https://v.googlevideo.com/videoplayback?x=1&expire=1700021600&y=2");
+    let audio = field("https://manifest.googlevideo.com/api/manifest/expire/1700001000/id/test");
+    let title = field("ñ;https://v.googlevideo.com/?expire=1700000000,description");
+    let paired =
+        format!("edl://!new_stream;{video};!new_stream;{audio};!global_tags,title={title}");
+    for (edl, elapsed, expected) in [
+        (paired.clone(), 984, true),
+        (paired, 985, false),
+        (format!("edl://{audio};{video}"), 1001, false),
+        (
+            format!("edl://{video};https://a.googlevideo.com/clip"),
+            0,
+            false,
+        ),
+        (
+            format!("edl://{video};https://a.googlevideo.com/?expire=1700000000x"),
+            0,
+            false,
+        ),
+        (
+            format!("edl://{video};https://a.googlevideo.com/?expire=1700021600&expire=1700000000"),
+            0,
+            false,
+        ),
+        (
+            format!("edl://{video};https://a.googlevideo.com/expire/1700021600/expire/1700000000"),
+            0,
+            false,
+        ),
+        (
+            format!("edl://{video};%999%https://a.googlevideo.com/"),
+            0,
+            false,
+        ),
+        (format!("edl://!global_tags,title={video}"), 0, false),
+        (
+            "edl://https://v.googlevideo.com.invalid/?expire=1700021600".to_owned(),
+            0,
+            false,
+        ),
+    ] {
+        let harness = loaded_youtube(url, &edl, false)?;
+        harness
+            .lua
+            .globals()
+            .set("__wall_clock_time", 1_700_000_000 + elapsed)?;
+        harness.set_path("stream-open-filename", url)?;
+        let opts = harness.lua.create_table()?;
+        opts.set("sorotte_network_options-seek", "10")?;
+        let props: Table = harness.table()?.get("properties")?;
+        props.set("options/script-opts", opts)?;
+        harness.invoke_on_load()?;
+        assert_eq!(
+            harness
+                .writes()?
+                .iter()
+                .any(|(name, value, _)| name == "stream-open-filename" && value == &edl),
+            expected,
+            "{edl} at {elapsed}"
         );
     }
     Ok(())

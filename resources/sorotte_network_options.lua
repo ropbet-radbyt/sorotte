@@ -69,8 +69,9 @@ local last_active_attempt = nil
 local last_active_result = nil
 local load_sequence = 0
 local pending_load_verification = nil
-local youtube_stream, reused_at
-local STREAM_REUSE_SECONDS = 600
+local youtube_stream
+-- Leave one mpv seek-command timeout for reopening and reading the first frames.
+local SEEK_REOPEN_SECONDS = 15
 local SEEK_OPTION = "sorotte_network_options-seek"
 
 local option_application_rank = {}
@@ -102,7 +103,7 @@ local function reported_stream(path, stream)
 end
 
 local function clear_owner()
-    youtube_stream, reused_at = nil, nil
+    youtube_stream = nil
     owner_id = nil
     attachment_id = nil
     generation = 0
@@ -303,7 +304,7 @@ mp.register_script_message(CONFIGURE_MESSAGE, function(payload_text)
         status = "stale"
     else
         if not same_attachment or generation ~= payload.configurationGeneration then
-            youtube_stream, reused_at = nil, nil
+            youtube_stream = nil
         end
         owner_id = payload.ownerId
         attachment_id = payload.attachmentId
@@ -428,20 +429,74 @@ mp.register_script_message(APPLY_ACTIVE_MESSAGE, function(payload_text)
     emit(ACTIVE_RESULT_MESSAGE, result)
 end)
 
+-- Google Video uses Unix seconds in direct media queries and in the path
+-- of manifest URLs. Treat missing or ambiguous expiry as a cache miss.
+local function media_expiry(url)
+    local path = url:match("^https://[%w.%-]+%.googlevideo%.com(/[^?#]*)")
+    if not path then return nil end
+    local value
+    for expiry in path:gmatch("/expire/([^/]*)") do
+        if value then return nil end
+        value = expiry
+    end
+    local query = url:match("^[^?#]*%?([^#]*)")
+    if query then
+        for expiry in ("&" .. query):gmatch("&expire=([^&]*)") do
+            if value then return nil end
+            value = expiry
+        end
+    end
+    if not value or #value ~= 10 or not value:match("^%d+$") then return nil end
+    return tonumber(value)
+end
+
+-- Walk mpv's EDL fields, skipping length-prefixed values as opaque bytes.
+-- A title or description can itself contain delimiters and apparent URLs.
+local function youtube_expiry(edl)
+    local earliest
+    local pos, first_field = #"edl://" + 1, true
+    while pos <= #edl do
+        local key, start = edl:match("^([%w_%-]+)=()", pos)
+        start = start or pos
+        local bytes, payload = edl:match("^%%(%d+)%%()", start)
+        local stop
+        if bytes then
+            stop = payload + tonumber(bytes)
+            if stop > #edl + 1 then return nil end
+        else
+            payload = start
+            stop = edl:find("[,;\n]", start) or #edl + 1
+        end
+        local delimiter = edl:sub(stop, stop)
+        if delimiter ~= "" and not delimiter:match("[,;\n]") then return nil end
+        if (first_field and edl:sub(pos, pos) ~= "!") or key == "init" then
+            local expiry = media_expiry(edl:sub(payload, stop - 1))
+            if not expiry then return nil end
+            earliest = math.min(earliest or expiry, expiry)
+        end
+        first_field = delimiter ~= ","
+        pos = stop + 1
+    end
+    return earliest
+end
+
+local function can_reopen(stream)
+    return os.time() + SEEK_REOPEN_SECONDS < stream.expires
+end
+
 -- Keep the resolved edit list inside mpv. Only the immediately preceding
 -- YouTube load may supply it, and a seek never extends its original lifetime.
 -- Run before mpv's ytdl_hook (priority 10). Leaving stream-open-filename
 -- untouched lets the normal extractor handle every miss.
 mp.add_hook("on_load", 1, function()
     local previous = youtube_stream
-    youtube_stream, reused_at = nil, nil
-    if not previous or not owner_is_live() or mp.get_time() - previous.time > STREAM_REUSE_SECONDS then return end
+    youtube_stream = nil
+    if not previous or not owner_is_live() or not can_reopen(previous) then return end
     local path = mp.get_property("path", "")
     if path ~= previous.path or mp.get_property("stream-open-filename") ~= path then return end
     local opts = mp.get_property_native("options/script-opts", {})
     if opts[SEEK_OPTION] ~= previous.entry then return end
     if not mp.set_property("stream-open-filename", previous.edl) then return end
-    reused_at = previous.time
     mp.set_property_native("file-local-options/curl-max-request-size", previous.chunk)
     mp.set_property("file-local-options/user-agent", previous.agent)
     mp.set_property("file-local-options/force-media-title", previous.title)
@@ -458,8 +513,10 @@ local function remember_youtube_stream()
         or next(mp.get_property_native("options/http-header-fields", {})) then return end
     local entry = mp.get_property("playlist/" .. index .. "/id")
     if not entry then return end
+    local expires = youtube_expiry(edl)
+    if not expires then return end
     youtube_stream = {
-        path = path, edl = edl, entry = entry, time = reused_at or mp.get_time(),
+        path = path, edl = edl, entry = entry, expires = expires,
         chunk = chunk, agent = mp.get_property("options/user-agent", ""),
         title = mp.get_property("media-title", ""),
     }
@@ -530,7 +587,7 @@ end)
 
 mp.add_periodic_timer(0.1, function()
     expire_owner_if_needed()
-    if youtube_stream and mp.get_time() - youtube_stream.time > STREAM_REUSE_SECONDS then
+    if youtube_stream and not can_reopen(youtube_stream) then
         youtube_stream = nil
     end
 end)
