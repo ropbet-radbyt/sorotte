@@ -1567,6 +1567,7 @@ impl MpvAdapter {
         self.drain_ipc_events_if_attached();
         self.recover_network_media_options_hook_ownership_if_needed();
         self.maintain_network_cache_stall_recovery();
+        self.maintain_youtube_seek(Instant::now());
         self.maintain_youtube_startup();
         let now_tick =
             u64::try_from(self.observation_clock_origin.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -2662,6 +2663,14 @@ impl MpvAdapter {
         match &kind {
             TrackedCommandKind::Load { .. } => {}
             TrackedCommandKind::Seek { target_seconds, .. } => {
+                self.stream_recovery.youtube_seek = self
+                    .active_load_attempt_id
+                    .filter(|_| {
+                        self.observed_state
+                            .position_seconds
+                            .is_some_and(|s| s > *target_seconds)
+                    })
+                    .map(|attempt| (attempt, id));
                 if let Some(media_generation) = media_generation {
                     self.apply_lifecycle_input(PlayerLifecycleInput::SeekCommandSubmitted {
                         command_id: id,

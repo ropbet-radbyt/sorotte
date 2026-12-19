@@ -31,6 +31,84 @@ impl MpvAdapter {
         ])
     }
 
+    fn can_recover_vod(&self, active: &crate::lifecycle::LoadAttempt) -> bool {
+        active.attachment_epoch == self.lifecycle_epoch()
+            && !active.state.is_terminal()
+            && active.superseded_by.is_none()
+            && !active.logical_ownership_revoked
+            && self.network_cache_stall_is_not_known_live(active.media_generation)
+    }
+
+    // A YouTube seek into a gap behind the current cache can report the
+    // requested time indefinitely without ever entering paused-for-cache.
+    // Only reopen for the exact outstanding command and physical file.
+    pub(super) fn maintain_youtube_seek(&mut self, now: Instant) {
+        let Some((attempt_id, command_id)) = self.stream_recovery.youtube_seek else {
+            return;
+        };
+        let Some(command) = self
+            .pending_tracked_commands
+            .iter()
+            .find(|c| c.id == command_id)
+        else {
+            self.stream_recovery.youtube_seek = None;
+            return;
+        };
+        let TrackedCommandKind::Seek {
+            target_seconds,
+            seeking_finished: false,
+            position_in_tolerance: true,
+        } = command.kind
+        else {
+            return;
+        };
+        if !command
+            .accepted_at
+            .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(3))
+        {
+            return;
+        }
+        let Some(active) = self.player_lifecycle.active_attempt() else {
+            return;
+        };
+        let generation = active.media_generation;
+        let state = &self.observed_state;
+        if active.id != attempt_id
+            || self.active_load_attempt_id != Some(attempt_id)
+            || !self.active_file_loaded
+            || !self.can_recover_vod(active)
+            || command.media_generation != Some(generation)
+            || state.seeking != Some(true)
+            || state.eof_reached == Some(true)
+            || state.buffered_ahead_seconds.is_some_and(|s| s > 0.0)
+            || !state
+                .duration_seconds
+                .is_some_and(|s| s.is_finite() && target_seconds >= 0.0 && target_seconds < s)
+            || self.current_path.as_deref() != Some(active.requested_target.as_str())
+            || sorotte_player_api::YoutubeVideo::from_playlist_url(&active.requested_target)
+                .is_none()
+        {
+            return;
+        }
+        let Some(ranges) = state.seekable_ranges.as_deref() else {
+            return;
+        };
+        if !ranges.iter().any(|r| r.start_seconds > target_seconds)
+            || ranges
+                .iter()
+                .any(|r| (r.start_seconds..=r.end_seconds).contains(&target_seconds))
+        {
+            return;
+        }
+        self.stream_recovery.youtube_seek = None;
+        self.reload_network_stream(
+            generation,
+            active.requested_target.clone(),
+            target_seconds,
+            None,
+        );
+    }
+
     // With keep-open, a failed delayed track open can look like a successful
     // load followed by a seek to the very end, before any playable frame.
     // Only the Sorotte-issued YouTube load may retry from the beginning.
@@ -50,11 +128,7 @@ impl MpvAdapter {
         let generation = active.media_generation;
         let state = &self.observed_state;
         let started = *startup.loaded_at.get_or_insert_with(Instant::now);
-        if active.attachment_epoch != self.lifecycle_epoch()
-            || active.state.is_terminal()
-            || active.superseded_by.is_some()
-            || active.logical_ownership_revoked
-            || !self.network_cache_stall_is_not_known_live(generation)
+        if !self.can_recover_vod(active)
             || started.elapsed() > Duration::from_secs(10)
             || state.logical_pause == Some(false)
             || self.retained_completion_playing_attempt == Some(active.id)
@@ -407,6 +481,7 @@ pub(super) struct YoutubeStartup {
 #[derive(Default)]
 pub(super) struct StreamRecoveryState {
     pub(super) youtube_startup: Option<YoutubeStartup>,
+    pub(super) youtube_seek: Option<(LoadAttemptId, PlayerCommandId)>,
     pub(super) interrupted_network_stream_recovery: Option<InterruptedNetworkStreamRecovery>,
     pub(super) network_stream_recovery_evidence: Option<NetworkStreamRecoveryEvidence>,
     pub(super) network_cache_stall: Option<NetworkCacheStall>,

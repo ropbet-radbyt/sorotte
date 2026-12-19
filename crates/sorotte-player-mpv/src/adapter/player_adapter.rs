@@ -1092,6 +1092,7 @@ impl PlayerAdapter for MpvAdapter {
     }
 
     fn set_position(&mut self, position_seconds: f64) -> Result<(), PlayerError> {
+        self.stream_recovery.youtube_seek = None;
         if position_seconds > 0.0 {
             self.stream_recovery.youtube_startup = None;
         }

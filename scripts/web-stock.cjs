@@ -43,6 +43,7 @@ async function observe() {
             time: Number(el("position").value),
             state: el("status").textContent, loads, room, target, seeks, doSeek,
             projected: core.room_position(performance.now() / 1000),
+            hidden: document.hidden,
             blocked: !el("resume").hidden,
             failed: !el("retryYoutube").hidden && !el("empty").hidden,
         }) });
@@ -121,7 +122,10 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
             SOROTTE_WEB_ORIGIN: origin,
         });
         await until("stock browser gateway", () => web.output?.includes("Sorotte Web at"));
+        // Windows can mark the disposable test window hidden behind another
+        // window. Keep the page active without changing autoplay policy.
         start(process.env.BRAVE, ["--no-first-run", "--no-default-browser-check", "--mute-audio",
+            "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion",
             "--window-size=1280,940", "--user-data-dir=" + profile, origin + "/#room=Screening&server=local"]);
         await until("stock browser", () => sample.at, 15000);
         const { command, desktop } = await attachDesktop();
@@ -145,7 +149,7 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
             let baseline;
             const startTime = performance.now();
             await until(label, async () => {
-                if (sample.blocked) throw Error("Browser blocked autoplay");
+                if (sample.blocked) throw Error(sample.hidden ? "Test window hidden during playback" : "Browser blocked autoplay");
                 if (sample.failed) throw Error("Embedded player failed");
                 const { time, state, loads, at, room, projected, doSeek, seeks, target: dispatched } = sample;
                 const mpv = await command("get_property", "time-pos").catch(() => null);
@@ -155,6 +159,7 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
                 if (results.length % 5 === 0) {
                     const prop = key => command("get_property", key).catch(() => null);
                     const cache = await prop("demuxer-cache-state");
+                    row.entry = await prop("playlist/0/id");
                     row.paused = await prop("pause");
                     row.seeking = await prop("seeking");
                     row.buffering = await prop("paused-for-cache");

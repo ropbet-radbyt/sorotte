@@ -105,8 +105,8 @@ fn youtube_recovery_keeps_the_resume_target_and_checks_the_new_stream() {
     );
 }
 
-fn failed_youtube_startup() -> MpvAdapter {
-    let mut adapter = loaded_network_vod(635.0, 635.0);
+fn loaded_youtube_vod(position: f64) -> MpvAdapter {
+    let mut adapter = loaded_network_vod(position, 635.0);
     let path = "https://www.youtube.com/watch?v=abcDEF12_3-";
     adapter.current_path = Some(path.to_owned());
     let id = adapter.active_load_attempt_id.unwrap();
@@ -116,6 +116,130 @@ fn failed_youtube_startup() -> MpvAdapter {
         .get_mut(&id)
         .unwrap()
         .requested_target = path.to_owned();
+    adapter
+}
+
+fn stalled_seek(mut adapter: MpvAdapter) -> (MpvAdapter, Instant) {
+    let generation = adapter.active_media_generation;
+    let id = adapter.register_tracked_command(
+        generation,
+        TrackedCommandKind::Seek {
+            target_seconds: 120.0,
+            seeking_finished: false,
+            position_in_tolerance: false,
+        },
+    );
+    adapter.accept_tracked_command(id);
+    let accepted = adapter
+        .pending_tracked_commands
+        .back()
+        .unwrap()
+        .accepted_at
+        .unwrap();
+    adapter.observed_state.position_seconds = Some(120.0);
+    adapter.observed_state.seeking = Some(true);
+    adapter.observed_state.buffered_ahead_seconds = Some(0.0);
+    adapter.observed_state.seekable_ranges = Some(vec![
+        PlayerSeekableRange::new(319.0, 358.0),
+        PlayerSeekableRange::new(0.0, 34.0),
+    ]);
+    adapter.observe_tracked_commands(generation, TrackedCommandObservation::Seeking(true));
+    adapter.observe_tracked_commands(generation, TrackedCommandObservation::Position(120.0));
+    (adapter, accepted)
+}
+
+#[test]
+fn youtube_seek_stuck_in_cache_gap_reopens_once_at_the_requested_time() {
+    let (mut adapter, accepted) = stalled_seek(loaded_youtube_vod(328.0));
+    let generation = adapter.active_media_generation;
+    adapter.maintain_youtube_seek(accepted + Duration::from_millis(2999));
+    assert_eq!(adapter.network_stream_recovery_attempt_count(), 0);
+    adapter.maintain_youtube_seek(accepted + Duration::from_secs(3));
+    adapter.maintain_youtube_seek(accepted + Duration::from_secs(6));
+    assert_eq!(adapter.network_stream_recovery_attempt_count(), 1);
+    let recovery = adapter
+        .stream_recovery
+        .interrupted_network_stream_recovery
+        .unwrap();
+    assert_eq!(Some(recovery.media_generation), generation);
+    assert_eq!(recovery.resume_position_seconds, 120.0);
+    assert_eq!(adapter.player_lifecycle.logical_terminal, None);
+}
+
+#[test]
+fn youtube_seek_recovery_ignores_forward_seeks_and_other_network_streams() {
+    for adapter in [loaded_youtube_vod(30.0), loaded_network_vod(328.0, 635.0)] {
+        let (mut adapter, accepted) = stalled_seek(adapter);
+        adapter.maintain_youtube_seek(accepted + Duration::from_secs(4));
+        assert_eq!(adapter.network_stream_recovery_attempt_count(), 0);
+    }
+}
+
+#[test]
+fn youtube_seek_recovery_requires_an_outstanding_uncached_seek_on_the_same_vod() {
+    for case in [
+        "cached",
+        "ahead",
+        "unknown cache",
+        "unknown duration",
+        "new seek",
+        "live",
+        "progress",
+        "completed",
+        "changed",
+        "superseded",
+        "different target",
+    ] {
+        let (mut adapter, accepted) = stalled_seek(loaded_youtube_vod(328.0));
+        match case {
+            "cached" => adapter
+                .observed_state
+                .seekable_ranges
+                .as_mut()
+                .unwrap()
+                .push(PlayerSeekableRange::new(119.0, 125.0)),
+            "ahead" => {
+                adapter
+                    .observed_state
+                    .seekable_ranges
+                    .as_mut()
+                    .unwrap()
+                    .remove(0);
+            }
+            "unknown cache" => adapter.observed_state.seekable_ranges = None,
+            "unknown duration" => adapter.observed_state.duration_seconds = None,
+            "new seek" => {
+                adapter.register_tracked_command(
+                    adapter.active_media_generation,
+                    TrackedCommandKind::Seek {
+                        target_seconds: 10.0,
+                        seeking_finished: false,
+                        position_in_tolerance: false,
+                    },
+                );
+            }
+            "live" => adapter.timeline_kind = PlayerTimelineKind::SlidingLive,
+            "progress" => adapter.observed_state.buffered_ahead_seconds = Some(4.0),
+            "completed" => adapter.observe_tracked_commands(
+                adapter.active_media_generation,
+                TrackedCommandObservation::Seeking(false),
+            ),
+            "changed" => adapter.current_path = Some(NETWORK_PATH.to_owned()),
+            "superseded" => adapter.active_load_attempt_id = None,
+            "different target" => adapter.observe_tracked_commands(
+                adapter.active_media_generation,
+                TrackedCommandObservation::Position(200.0),
+            ),
+            _ => unreachable!(),
+        }
+        adapter.maintain_youtube_seek(accepted + Duration::from_secs(4));
+        assert_eq!(adapter.network_stream_recovery_attempt_count(), 0, "{case}");
+    }
+}
+
+fn failed_youtube_startup() -> MpvAdapter {
+    let mut adapter = loaded_youtube_vod(635.0);
+    let id = adapter.active_load_attempt_id.unwrap();
     adapter.stream_recovery.youtube_startup = Some(stream_recovery::YoutubeStartup {
         attempt_id: id,
         loaded_at: None,
