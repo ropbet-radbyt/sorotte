@@ -88,7 +88,7 @@ class DependencyPolicyTests(unittest.TestCase):
         })
         for item in exceptions:
             self.assertEqual((item["ecosystem"], item["owner"], item["expires"]),
-                             ("rust", "sorotte-gui", "2026-12-18"))
+                             ("rust", "sorotte-gui", "2027-01-18"))
 
     def test_inventory_rejects_wrong_types_without_skipping_domain_validation(self):
         for field, invalid in [("target", []), ("native_components", {"schema_version": True, "component": []})]:
