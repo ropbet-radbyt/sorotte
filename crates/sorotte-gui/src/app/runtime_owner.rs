@@ -43,8 +43,9 @@ use sorotte_client_app::app_boundary::{
         StoredClientSettingsRuntimeSnapshot, TlsPolicy, stored_client_settings_runtime_snapshot,
     },
 };
+use sorotte_client_core::native_seek::NativeSeekTracker as GuiAttachedNativeSeekTracker;
 use sorotte_client_core::{CoordinatorCommandId, ExternalPlayerAvailability, PlayerCommandCause};
-use sorotte_player_api::{LocalFileUpdate, PlayerAdapter, PlayerCommandId, PlayerTransportPhase};
+use sorotte_player_api::{LocalFileUpdate, PlayerAdapter, PlayerCommandId};
 use sorotte_player_mpv::{MpvAdapter, SorotteBridgeHealth, SyncplayUiSettings};
 use sorotte_plex::{
     PlexClientConfig, PlexMatchCacheStagedWrite, SecretPlexPlaybackUrl,
@@ -516,37 +517,10 @@ pub(super) struct GuiPersistedConfigRuntimeOwner {
     pub(super) pending_logical_media_override: Option<GuiPendingLogicalMediaOverride>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct GuiAttachedPlayerPositionObservation {
-    pub(super) media_generation: u64,
-    pub(super) observed_at_seconds: f64,
-    pub(super) position_seconds: f64,
-    pub(super) phase: PlayerTransportPhase,
-    pub(super) playback_rate: f64,
-    pub(super) logical_pause: bool,
-    pub(super) paused_for_cache: bool,
-    pub(super) core_idle: bool,
-}
-
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct GuiAttachedMediaObservationCursor {
     pub(super) media_generation: Option<u64>,
     pub(super) last_observed_at_seconds: Option<f64>,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct GuiAttachedNativeSeekTracker {
-    pub(super) media_generation: Option<u64>,
-    pub(super) last_observed_at_seconds: Option<f64>,
-    pub(super) phase: Option<PlayerTransportPhase>,
-    pub(super) playback_rate: Option<f64>,
-    pub(super) logical_pause: Option<bool>,
-    pub(super) paused_for_cache: Option<bool>,
-    pub(super) seeking: Option<bool>,
-    pub(super) core_idle: Option<bool>,
-    pub(super) position_anchor: Option<GuiAttachedPlayerPositionObservation>,
-    pub(super) interval_disarmed: bool,
-    pub(super) seeking_since_anchor: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

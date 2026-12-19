@@ -862,10 +862,18 @@ impl ClientSession {
         P: PlayerAdapter,
         C: ClientEffectSink,
     {
+        Self::dispatch_with_player(actions, |command| player.execute(command), control)
+    }
+
+    pub(super) fn dispatch_with_player(
+        actions: &[ClientRuntimeAction],
+        mut execute: impl FnMut(PlayerCommand) -> Result<(), PlayerError>,
+        control: &mut impl ClientEffectSink,
+    ) -> Result<(), PlayerError> {
         for action in actions {
             match action {
                 ClientRuntimeAction::SetPaused(paused) => {
-                    player.execute(PlayerCommand::SetPaused(*paused))?;
+                    execute(PlayerCommand::SetPaused(*paused))?;
                 }
                 ClientRuntimeAction::RequestUserList => {
                     control
@@ -981,10 +989,10 @@ impl ClientSession {
                         .map_err(client_effect_player_error)?;
                 }
                 ClientRuntimeAction::SetPosition(position) => {
-                    player.execute(PlayerCommand::SetPosition(*position))?;
+                    execute(PlayerCommand::SetPosition(*position))?;
                 }
                 ClientRuntimeAction::SetPlaybackRate(rate) => {
-                    player.execute(PlayerCommand::SetPlaybackRate(*rate))?;
+                    execute(PlayerCommand::SetPlaybackRate(*rate))?;
                 }
                 ClientRuntimeAction::ScheduleReconnect { delay_seconds } => {
                     control

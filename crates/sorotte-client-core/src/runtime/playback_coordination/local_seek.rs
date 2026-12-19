@@ -2,6 +2,7 @@
 //! Seek or Play/Pause. The emitted command supplies correlation, consumed once;
 //! only an actually admitted canonical revision may rebase that newer intent.
 use super::*;
+use crate::session::TransportReceipt;
 
 impl RuntimePlaybackCoordination {
     pub(super) fn clear_unacknowledged_local_seek(&mut self) {
@@ -56,7 +57,7 @@ impl RuntimePlaybackCoordination {
             .ignoring_on_the_fly
             .as_ref()
             .and_then(|ignore| ignore.client)
-            != Some(seek.client_counter)
+            != Some(seek.receipt.client_counter)
         {
             return None;
         }
@@ -64,7 +65,7 @@ impl RuntimePlaybackCoordination {
         let revision = playstate.transport_revision?;
         let position = playstate.position?;
         let paused = playstate.paused?;
-        (revision >= seek.base_revision
+        (revision >= seek.receipt.base_revision
             && playstate.do_seek == Some(true)
             && position.is_finite()
             && position >= 0.0)
@@ -95,11 +96,12 @@ impl RuntimePlaybackCoordination {
         {
             return;
         }
-        let corrected = candidate.canonical.position != Some(candidate.seek.target_position)
-            || candidate.canonical.paused != Some(candidate.seek.paused);
+        let corrected = candidate.canonical.position
+            != Some(candidate.seek.receipt.target_position)
+            || candidate.canonical.paused != Some(candidate.seek.receipt.paused);
         // A replay of the unchanged base revision cannot acknowledge this
         // seek. Keep its identity until admission or an actual correction.
-        if !corrected && candidate.revision == candidate.seek.base_revision {
+        if !corrected && candidate.revision == candidate.seek.receipt.base_revision {
             return;
         }
         self.clear_unacknowledged_local_seek();
@@ -138,30 +140,19 @@ impl RuntimePlaybackCoordination {
         session: &ClientSession,
         state: &StatePayload,
     ) {
-        let Some(playstate) = state.playstate.as_ref() else {
-            return;
-        };
-        let (Some(room), Some(username), Some(local_media_generation), Some(base_revision)) = (
+        let (Some(room), Some(username), Some(local_media_generation), Some(receipt)) = (
             session.room(),
             session.username(),
             self.coordinator.current_media_generation(),
-            session.current_room_transport_revision(),
+            TransportReceipt::capture(session, state),
         ) else {
             return;
         };
-        let (Some(target_position), Some(paused), Some(client_counter)) = (
-            playstate
-                .position
-                .filter(|position| position.is_finite() && *position >= 0.0),
-            playstate.paused,
-            state
-                .ignoring_on_the_fly
-                .as_ref()
-                .and_then(|ignore| ignore.client),
-        ) else {
-            return;
-        };
-        let is_seek = playstate.do_seek == Some(true);
+        let TransportReceipt {
+            paused,
+            base_revision,
+            ..
+        } = receipt;
         let explicit_pause = self
             .active_local_pause_state_mutation_intent(session)
             .is_some_and(|intent| {
@@ -173,13 +164,7 @@ impl RuntimePlaybackCoordination {
                             .is_some_and(|canonical| canonical != paused)
                     })
             });
-        if (!is_seek && !explicit_pause)
-            || playstate.transport_revision().ok().flatten() != Some(base_revision)
-            || base_revision == 0
-            || base_revision.checked_add(1).is_none()
-            || client_counter == 0
-            || client_counter == u32::MAX
-        {
+        if !receipt.is_seek && !explicit_pause {
             return;
         }
         let predecessor = PendingLocalTransportEcho {
@@ -187,11 +172,7 @@ impl RuntimePlaybackCoordination {
             username: username.to_owned(),
             local_media_generation,
             connection_generation: self.connection_generation,
-            base_revision,
-            target_position,
-            is_seek,
-            paused,
-            client_counter,
+            receipt,
             position_observation_fence: self
                 .latest_position_observation
                 .map(|position| position.last_actual_position_observed_at_seconds),
@@ -209,19 +190,18 @@ impl RuntimePlaybackCoordination {
                         && previous.username == predecessor.username
                         && previous.local_media_generation == predecessor.local_media_generation
                         && previous.connection_generation == predecessor.connection_generation
-                        && previous.base_revision == predecessor.base_revision
-                        && client_counter <= previous.client_counter
+                        && receipt.repeats_counter(previous.receipt)
                 })
             {
                 return;
             }
             self.local_transport_counter_high_watermark = Some(predecessor.clone());
-            if predecessor.is_seek {
+            if predecessor.receipt.is_seek {
                 self.unacknowledged_local_seek = Some(predecessor.clone());
                 self.unacknowledged_local_seek_position_confirmed = false;
                 self.unacknowledged_local_seek_position =
                     self.latest_position_observation.map(|mut position| {
-                        position.position_seconds = target_position;
+                        position.position_seconds = receipt.target_position;
                         position
                     });
             }
@@ -254,7 +234,7 @@ impl RuntimePlaybackCoordination {
                 .is_some_and(|current| current.seeking != Some(true))
             && observation.position_seconds.is_some_and(|position| {
                 self.coordinator
-                    .position_matches_target(position, seek.target_position)
+                    .position_matches_target(position, seek.receipt.target_position)
                     || expected_position.is_some_and(|expected| {
                         self.coordinator
                             .position_matches_target(position, expected.position_seconds)
@@ -266,12 +246,26 @@ impl RuntimePlaybackCoordination {
         }
     }
 
+    // An outbound seek can be ahead of the previous room anchor for a
+    // round trip. Ordinary drift correction must not undo it in that gap.
+    pub(crate) fn awaiting_seek_echo(&self, session: &ClientSession, now_seconds: f64) -> bool {
+        self.unacknowledged_local_seek.as_ref().is_some_and(|seek| {
+            self.local_transport_scope_matches(seek, session)
+                && session.current_room_transport_revision() == Some(seek.receipt.base_revision)
+                && session.model.playback.client_ignoring_on_the_fly == seek.receipt.client_counter
+                && seek.position_observation_fence.is_some_and(|start| {
+                    (0.0..=MAX_DESYNC_POSITION_SAMPLE_AGE_SECONDS)
+                        .contains(&(self.coordinator_now(now_seconds) - start))
+                })
+        })
+    }
+
     pub(super) fn unacknowledged_seek_position_at(
         &self,
         seek: &PendingLocalTransportEcho,
         now_seconds: f64,
     ) -> f64 {
-        if !seek.paused
+        if !seek.receipt.paused
             && self.unacknowledged_local_seek_position_confirmed
             && let Some(position) = self.unacknowledged_local_seek_position
         {
@@ -281,7 +275,7 @@ impl RuntimePlaybackCoordination {
                     projected.position_seconds
                 });
         }
-        seek.target_position
+        seek.receipt.target_position
     }
 
     /// Capture wire identity before Session consumes its ignore counters.
@@ -292,19 +286,15 @@ impl RuntimePlaybackCoordination {
         inbound: &ClientStateUpdate,
     ) -> Option<LocalTransportEchoCandidate> {
         let predecessor = self.pending_local_transport_echo.as_ref()?;
-        let client_counter = inbound
-            .ignoring_on_the_fly
-            .as_ref()
-            .and_then(|ignore| ignore.client);
         let scope_matches = self.local_transport_scope_matches(predecessor, session)
-            && session.current_room_transport_revision() == Some(predecessor.base_revision);
+            && session.current_room_transport_revision() == Some(predecessor.receipt.base_revision);
         if !scope_matches {
             self.retire_local_transport_echo();
             return None;
         }
         Some(LocalTransportEchoCandidate {
             predecessor: predecessor.clone(),
-            matching_client_counter: client_counter == Some(predecessor.client_counter),
+            matching_client_counter: predecessor.receipt.matches_counter(inbound),
         })
     }
 
@@ -328,7 +318,7 @@ impl RuntimePlaybackCoordination {
         }
         let scope_matches = self.local_transport_scope_matches(&predecessor, session);
         if scope_matches
-            && session.current_room_transport_revision() == Some(predecessor.base_revision)
+            && session.current_room_transport_revision() == Some(predecessor.receipt.base_revision)
         {
             // In particular, a matching client counter without an accepted
             // playstate is not an acknowledgement of the command's authority.
@@ -339,20 +329,8 @@ impl RuntimePlaybackCoordination {
         // pause before admission and replace the canonical doSeek/setBy.
         // Validate that admitted transport once, using the counter captured
         // before Session reset it and the revision captured before admission.
-        let admitted = matching_client_counter
-            && scope_matches
-            && session.current_room_transport_revision()
-                == predecessor.base_revision.checked_add(1)
-            && session.current_room_playstate().is_some_and(|playstate| {
-                (playstate.do_seek == Some(true)) == predecessor.is_seek
-                    && playstate.set_by.as_deref() == Some(predecessor.username.as_str())
-                    && playstate.position.is_some_and(|position| {
-                        position.is_finite()
-                            && position >= 0.0
-                            && (!predecessor.is_seek || position == predecessor.target_position)
-                    })
-                    && playstate.paused == Some(predecessor.paused)
-            });
+        let admitted =
+            matching_client_counter && scope_matches && predecessor.receipt.admitted(session);
         let authorized = self
             .pending_local_pause_intent
             .as_ref()
@@ -361,7 +339,7 @@ impl RuntimePlaybackCoordination {
                     && intent.connection_generation == predecessor.connection_generation
                     && intent.local_media_generation == predecessor.local_media_generation
                     && intent.room == predecessor.room
-                    && intent.base_transport_revision == Some(predecessor.base_revision)
+                    && intent.base_transport_revision == Some(predecessor.receipt.base_revision)
                     && session
                         .current_room_playstate_authority()
                         .is_some_and(|authority| {
@@ -380,7 +358,7 @@ impl RuntimePlaybackCoordination {
         if !matching_predecessor || !admitted || !authorized {
             return;
         }
-        intent.base_transport_revision = predecessor.base_revision.checked_add(1);
+        intent.base_transport_revision = predecessor.receipt.base_revision.checked_add(1);
         intent.last_canonical_playstate_updated_at_seconds = session
             .model
             .room
@@ -398,11 +376,7 @@ pub(crate) struct PendingLocalTransportEcho {
     username: String,
     local_media_generation: u64,
     connection_generation: u64,
-    pub(super) base_revision: u64,
-    pub(super) target_position: f64,
-    is_seek: bool,
-    paused: bool,
-    client_counter: u32,
+    pub(super) receipt: TransportReceipt,
     position_observation_fence: Option<f64>,
 }
 

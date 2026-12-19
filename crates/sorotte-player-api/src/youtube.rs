@@ -72,7 +72,7 @@ impl YoutubeVideo {
     }
 }
 
-pub(super) fn youtube_video_id(value: &str) -> Option<String> {
+pub fn youtube_video_id(value: &str) -> Option<String> {
     let value = value.trim();
     if value.contains("://") {
         YoutubeVideo::parse(value).map(|v| v.id)

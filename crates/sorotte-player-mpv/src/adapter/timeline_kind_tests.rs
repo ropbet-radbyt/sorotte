@@ -58,6 +58,55 @@ fn observe_full_metadata(adapter: &mut MpvAdapter, data: Value) {
 }
 
 #[test]
+fn native_pause_survives_negative_cache_readback_on_either_side_of_core_idle() {
+    for idle_first in [false, true] {
+        let mut adapter = loaded_adapter("C:/media/paused.wav", Some(50.0));
+        adapter.active_generation_has_restarted = true;
+        adapter.transport_phase = PlayerTransportPhase::Playing;
+        adapter.observed_state.paused_for_cache = Some(false);
+        adapter.observed_state.core_idle = Some(false);
+        adapter.observed_state.logical_pause = Some(false);
+        adapter.logical_pause_explicit = false;
+        let _ = collect_player_delivery(&mut adapter);
+        let mut observe = |name: &str, data: bool| {
+            adapter.handle_ipc_event(&json!({
+                "event": MPV_EVENT_PROPERTY_CHANGE, "name": name, "data": data
+            }));
+        };
+        observe("pause", true);
+        if idle_first {
+            observe("core-idle", true);
+        }
+        observe("paused-for-cache", false);
+        if !idle_first {
+            observe("core-idle", true);
+        }
+        assert_eq!(adapter.transport_phase(), PlayerTransportPhase::ReadyPaused);
+        assert_eq!(adapter.observed_state.logical_pause, Some(true));
+        let delivery = collect_player_delivery(&mut adapter);
+        assert!(!delivery.transport_deltas().any(|delta| delta.phase
+            == Some(PlayerTransportPhase::Rebuffering)
+            || delta.logical_pause == Some(false)));
+    }
+}
+
+#[test]
+fn cache_stop_cannot_be_promoted_to_a_native_pause_by_negative_readback() {
+    let mut adapter = loaded_adapter("https://example.invalid/video", Some(50.0));
+    adapter.active_generation_has_restarted = true;
+    adapter.transport_phase = PlayerTransportPhase::Playing;
+    adapter.logical_pause_explicit = false;
+    adapter.apply_paused_for_cache_observation(true);
+    adapter.handle_ipc_event(&json!({
+        "event": MPV_EVENT_PROPERTY_CHANGE, "name": "pause", "data": true
+    }));
+    assert_eq!(adapter.transport_phase(), PlayerTransportPhase::Rebuffering);
+    adapter.apply_paused_for_cache_observation(false);
+    adapter.apply_paused_for_cache_observation(false);
+    assert_ne!(adapter.observed_state.logical_pause, Some(true));
+}
+
+#[test]
 fn paused_core_idle_internal_seek_does_not_latch_transport_in_seeking() {
     let mut adapter = loaded_adapter("C:/media/paused.wav", Some(8.0));
     adapter.logical_pause_explicit = true;
@@ -263,6 +312,39 @@ fn youtube_cache_stall_recovery_preserves_the_active_generation_and_live_timelin
             .transport_deltas()
             .all(|update| update.media_generation == Some(generation))
     );
+}
+
+#[test]
+fn duration_after_an_early_path_event_classifies_the_owned_network_load() {
+    let mut adapter = loaded_adapter("https://www.youtube.com/watch?v=aqz-KE-bpKQ", None);
+    // start-file cleared the path event. file-loaded retained the requested
+    // URL and mpv subsequently sent only duration.
+    adapter.path_metadata_generation = None;
+    adapter.duration_metadata_generation = None;
+    adapter.handle_ipc_event(&json!({
+        "event": MPV_EVENT_PROPERTY_CHANGE,
+        "name": MPV_PROPERTY_DURATION,
+        "data": 635.0,
+    }));
+    assert_eq!(adapter.timeline_kind, PlayerTimelineKind::Vod);
+    assert_eq!(adapter.path_metadata_generation, None);
+    observe_ytdl_is_live(&mut adapter, json!("true"));
+    assert_eq!(adapter.timeline_kind, PlayerTimelineKind::SlidingLive);
+}
+
+#[test]
+fn an_unconfirmed_path_cannot_use_stale_duration_or_a_different_url() {
+    let mut adapter = loaded_adapter("https://media.invalid/movie", None);
+    adapter.path_metadata_generation = None;
+    adapter.observed_state.duration_seconds = Some(635.0);
+    adapter.duration_metadata_generation = Some(PlayerMediaGeneration::new(40));
+    adapter.refresh_timeline_kind_from_metadata();
+    assert_eq!(adapter.timeline_kind, PlayerTimelineKind::Unknown);
+
+    adapter.duration_metadata_generation = adapter.active_media_generation;
+    adapter.observed_state.path = Some("https://media.invalid/other".to_owned());
+    adapter.refresh_timeline_kind_from_metadata();
+    assert_eq!(adapter.timeline_kind, PlayerTimelineKind::Unknown);
 }
 
 #[test]

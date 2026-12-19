@@ -2,6 +2,12 @@
 
 Sorotte Web lets a guest use a browser in the same room as a Sorotte desktop client. The host runs the existing server and a separate HTTP/WebSocket gateway. Viewers need a browser and access to the video. No Sorotte installation or permanent account is needed in the browser.
 
+## Shared client behaviour
+
+The browser compiles the Rust client session and playback coordinator to WebAssembly. Both clients use the same command dispatcher for file publication, roster refreshes, readiness and chat. A seek keeps any pending Play or Pause request until the room acknowledges it. If you press Play or Pause before a seek finishes, the browser waits for the room to confirm that seek before sending the follow-up. A competing room change cancels the pending action. Desktop also interprets controls used directly in mpv.
+
+Playlist additions preserve existing rows and skip equivalent YouTube links. The desktop and web clients share filename matching, the decision to search Plex by byte count, and checks for incomplete size results. The browser owns permission prompts, scanning and network requests. The two players share stall timing and retry accounting. An unchanged cache status in mpv preserves a user pause, including while a seek settles. Each adapter supplies its own progress observations and reloads its own player.
+
 ## Try it on one computer
 
 Use the workspace Rust toolchain, Node.js with npm and add the WebAssembly target once.
@@ -91,15 +97,15 @@ Choose **Add YouTube**, paste a link to one video and select **Add to playlist**
 
 Both clients recognize watch, youtu.be, Shorts and embed links using the same Rust parser. The browser shares a standard watch link with just the video ID. The room clock determines where to start. Whole YouTube playlists and live streams are outside this preview.
 
-Desktop playback uses mpv and its usual stream helper. On the web, selecting a video connects each viewer directly to [YouTube’s embedded player](https://developers.google.com/youtube/iframe_api_reference). The preview loads it on a separate loopback origin, `http://sorotte-player.localhost:8090`, to keep third-party scripts separate from saved folder and Plex access. Keep opening Sorotte at [the usual address](http://127.0.0.1:8090/).
+Desktop playback uses mpv and its usual stream helper. If a paused YouTube video immediately reports the end of the file before playback, Sorotte can reopen it up to twice without moving the room playlist. During recovery, Sorotte asks yt-dlp to [check format availability](https://github.com/yt-dlp/yt-dlp#video-format-options) before selecting tracks. On the web, selecting a video connects each viewer directly to [YouTube’s embedded player](https://developers.google.com/youtube/iframe_api_reference). The preview loads it on a separate loopback origin, `http://sorotte-player.localhost:8090`, to keep third-party scripts separate from saved folder and Plex access. Keep opening Sorotte at [the usual address](http://127.0.0.1:8090/).
 
-Each viewer needs access to the video. Some videos disallow embedding, and viewers can see different ads or buffering delays. If playback is blocked, check that the browser permits YouTube embeds, then choose **Retry YouTube** or select another video.
+Each viewer needs access to the video. Some videos disallow embedding, and viewers can see different ads or buffering delays. When the room is playing and YouTube stops advancing for seven seconds, the affected tab reloads its player once and catches up to the current room position. The room and other viewers keep playing. If YouTube still cannot play, choose **Retry YouTube** or open the room invite in another browser. A new browser has its own folder permissions and Plex login.
 
 ## Automatic matching
 
 Configure **Media sources** before or after joining. Sorotte checks the current selection on join, when the room changes videos and when a source becomes available. Explicit copies chosen for a row take precedence. Otherwise the tab waits for local scans to finish and checks the following sources in order.
 
-1. **Local folders** are scanned recursively. Sorotte tries the original filename in a Plex entry before its title. It skips inaccessible files and checks the byte count when available. For each name the browser prefers an exact case match, then the earlier folder in the list, then the shallower path. If equally ranked files remain, Sorotte leaves the choice open and checks Plex.
+1. **Local folders** are scanned recursively. Sorotte tries the original filename in a Plex entry before its title. It skips inaccessible files and checks the byte count when available. For each name the browser prefers an exact case match, then the earlier folder in the list, then the shallower path. If equally ranked files remain, Sorotte leaves the choice open and checks Plex. If a Plex entry has no name match, Sorotte looks for a single local video with the same byte count and verifies its duration within one second. This first lookup may take longer on a large folder. File sizes are cached in memory until rescan. A tie or an unreadable candidate prevents an automatic size match.
 2. **Plex** uses the viewer’s selected server. A Plex reference on that server identifies a specific library item. Sorotte checks its versions against the file details. For another server or a local playlist entry, it searches the selected server by filename. A renamed file can match by unique byte count and a duration within one second. When the server returns several possible copies or incomplete results, choose a version or search by title.
 
 The selected Plex server can receive the filename and byte count. Automatic matching also works for older hosts sharing one unambiguous filename. Resolving a video leaves the playlist and room clock alone. To override the result, use **Change my copy** or **Browse Plex**. The browser preview has no content fingerprinting or fuzzy episode matching.
@@ -154,7 +160,7 @@ Prerequisites are Python 3.11+, Node 22+ with npm, Git, the repository Rust tool
 
 ### Coverage
 
-Every run builds the release Wasm player and native gateway, server and CLI. Node loads that same Wasm build to exercise playlist revisions, clock projection, trusted YouTube links, local matching, version selection and incomplete Plex results. A failed build blocks dependent tests. Use the following names with `--only`.
+Each isolated run builds the release Wasm player and native gateway, server and CLI. Node loads that same Wasm build to exercise playlist revisions, clock projection, trusted YouTube links, local matching, version selection and incomplete Plex results. A failed build blocks dependent tests. Use the following names with `--only`.
 
 | Scenarios | What they check |
 | --- | --- |
@@ -166,10 +172,36 @@ Every run builds the release Wasm player and native gateway, server and CLI. Nod
 | `youtube`, `youtube-web` | Exercise both playlist directions, isolated embeds, duplicate URLs, blocked autoplay, a late join, catch-up, denied embedding and returning to local media. These use a simulated YouTube player and a generated clip in mpv. |
 | `live-browser`, `live-mpv` | Stream the public Big Buck Bunny video through the official embed using Brave when available. Compare two browser clocks, then browser and mpv clocks through playback, pause, seek and resume. Desktop streaming requires a working yt-dlp and JavaScript runtime. |
 
+For a YouTube startup investigation, run `python scripts/verify_web.py --only live-mpv --repeat 5`. Compare the `startup.earlyEof` and `startup.recovered` flags in each result with the overall pass status. A recovered start can still pass playback and sync checks. Add `--yt-dlp PATH` to test a specific executable without changing the installed stream helper. The report omits signed stream URLs and extractor output.
+
+Run `python scripts/verify_web.py --only live-mpv --long-seek` to also jump to 2 minutes during playback. This exercises media outside the opening buffer. Compare the clocks in `positions.json` and the first viewer’s player load count in `run.log`. A reload alone does not pass this check. Both clocks must advance together after the seek. Automated browsers may receive no playable media beyond the opening buffer, even when YouTube returns HTTP 200.
+
 The local tests intercept Plex and YouTube requests and simulate the native folder chooser. They use real browser directory handles, generated media and a native CLI connected to mpv with null audio and video outputs. They do not exercise a personal Plex account, a private server, physical audio hardware or the desktop GUI. Public streaming is opt-in. Provider refusals or missing stream helpers can fail the live checks independently.
+
+### Personal services on Windows
+
+Use the trusted local preview in desktop-server mode at `http://127.0.0.1:8090/`. Run the normal setup once to install Playwright and build the CLI. Install Brave and mpv, or set `BRAVE` and `MPV` to their executable paths. Use a folder containing only approved episodes. The first top-level MKV, MP4 or WebM in filename order is used for playback. The folder scan includes subdirectories.
+
+```powershell
+node scripts/web-qa-profile.cjs "server.example:8999" "D:\QA\Approved episodes"
+python scripts/verify_web.py --only live-server live-plex live-integration live-desktop
+```
+
+Replace both example arguments. Approve Plex in the separate Brave window and select the matching server in Sorotte. The window closes after a reload verifies the saved selection. To resume setup or renew an expired login, run `node scripts/web-qa-profile.cjs` again. An optional `WEB_QA_PLEX_MACHINE` environment variable selects a matching desktop Plex machine ID when there is no saved selection and the name is unique. The destination and folder are in `%LOCALAPPDATA%\Sorotte\WebQA\target.json`. The adjacent Brave profile holds the saved account. Treat the whole directory as private. Only use the profile with trusted builds on this origin.
+
+| Explicit selection | Viewers and room |
+| --- | --- |
+| `live-server` | Two Brave tabs using local media on the configured desktop server. Exercises folder scanning, a late join, ready, play, seek, pause and rejoining at the paused position. |
+| `live-plex` | Local preview room with real Plex. Adds a local episode and checks automatic Plex resolution. Uses the matching Plex metadata to browse to the episode in a fresh room, then checks local folder and same-account Plex viewers. |
+| `live-integration` | Runs the Plex scenarios on the configured desktop server. |
+| `live-desktop` | Local preview room with Brave and the CLI attached to headless mpv. Uses the approved folder as working directory and the local server on port 8999. Checks browser play and seek, mpv pause before and after the first seek, and repeated forward and backward seeks from paused mpv. |
+
+These cases require explicit `--only` selection. Neither the default suite nor `--live` enables them. A personal-only run uses the running preview and existing CLI build. The report revision identifies the harness. Update the preview separately when testing a new build.
+
+Rooms use random `Sorotte-QA-` names. Closing clients leaves the rooms. Participants and media metadata may remain visible in server logs or history. Plex playback requires a single-file episode of the same size. The harness compares the first and last 64 KiB against the local file before allowing playback, including when Plex uses a different filename. These samples cannot establish equality of the entire file. This test restriction does not limit the account's underlying access. The harness records step labels and clock measurements, omitting screenshots, provider responses, raw exceptions and signed URLs. Audio counters verify browser decoding only. No physical speakers are tested.
 
 ### Diagnosing failures
 
-The runner prints a unique folder under `target/web-verification/`. Its `report.json` records the Git revision, working tree status, duration, outcome and log path per step. Check `local_failures` and `live_failures` separately. Each case has a `run.log` and, where available, screenshots. Live tests save clock samples in `positions.json`. The runner attempts to capture open pages on failure, keeps running independent cases and exits nonzero if any requested check failed, timed out or was blocked. Repeating a case preserves every attempt. A timeout terminates the test process tree.
+The runner prints a unique folder under `target/web-verification/`. Its `report.json` records the Git revision, working tree status, duration, outcome and log path per step. Check `local_failures` and `live_failures` separately. Each case has a `run.log` and, where available, screenshots. Public streaming tests save clock samples in `positions.json`. The runner attempts to capture open pages on failure, keeps running independent cases and exits nonzero if any requested check failed, timed out or was blocked. Repeating a case preserves every attempt. A timeout terminates the test process tree.
 
 For desktop window and interaction coverage, see [GUI checks](DEVELOPMENT.md#gui-checks).

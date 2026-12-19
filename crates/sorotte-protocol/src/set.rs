@@ -566,6 +566,16 @@ pub fn canonical_playlist_files_from_change(payload: &PlaylistChangePayload) -> 
         .collect()
 }
 
+pub const DEFAULT_PLAYLIST_MAX_ITEMS: usize = 250;
+const DEFAULT_PLAYLIST_MAX_CHARACTERS: usize = 10_000;
+
+pub fn playlist_fits_limits(files: &[String]) -> bool {
+    if files.len() > DEFAULT_PLAYLIST_MAX_ITEMS {
+        return false;
+    }
+    files.iter().map(|file| file.chars().count()).sum::<usize>() <= DEFAULT_PLAYLIST_MAX_CHARACTERS
+}
+
 pub fn playlist_change_with_plex_sidecar(
     files: impl IntoIterator<Item = impl Into<String>>,
     include_plex_sidecar: bool,

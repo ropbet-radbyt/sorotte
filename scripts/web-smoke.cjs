@@ -68,40 +68,34 @@ async function port() {
 async function mpv(endpoint, external = false) {
     // Serve the generated test clip in place of the fixture's external URLs.
     const hook = path.join(output, "youtube-fixture.lua");
-    fs.writeFileSync(hook, `mp.add_hook("on_load", 5, function()
+    fs.writeFileSync(hook, `local attempts = 0
+    mp.add_hook("on_load", 5, function()
         local url = mp.get_property("path", "")
         if string.find(url, "Fixture", 1, true) then
             -- Network playback uses cache observations during seek preparation.
             mp.set_property("file-local-options/cache", "yes")
+            if string.find(url, "FixtureTwo2", 1, true) then
+                attempts = attempts + 1
+                mp.set_property_number("user-data/sorotte-test-attempts", attempts)
+                if attempts == 1 then
+                    -- Model a track that becomes unavailable after file-loaded.
+                    mp.set_property("stream-open-filename", "edl://!no_clip;!delay_open,media_type=video,codec=vp9,w=640,h=360,fps=30;missing.webm,length=50")
+                    return
+                end
+            end
             mp.set_property("stream-open-filename", "test.webm")
         end
     end)`);
     start(process.env.MPV || "mpv", ["--no-config", "--idle=yes", "--vo=null", "--ao=null", "--pause",
         "--keep-open=always", "--input-ipc-server=" + endpoint,
+        ...(external && process.env.WEB_TEST_YTDLP ?
+            ["--script-opts-append=ytdl_hook-ytdl_path=" + process.env.WEB_TEST_YTDLP] : []),
         ...(external ? ["--ytdl=yes", "--cache-pause-initial=yes", "--ytdl-raw-options=ignore-config=",
             "--ytdl-format=bestvideo*[height<=720]+bestaudio/best[height<=720]"] :
             ["--no-ytdl", "--script=" + hook])]);
-    await until("mpv IPC", async () => {
-        ipc = net.createConnection(endpoint);
-        try { await once(ipc, "connect"); return true; } catch { return false; }
-    });
-    const lines = createInterface({ input: ipc });
-    lines.on("error", () => {});
-    let sequence = 0;
-    return (...command) => new Promise((resolve, reject) => {
-        const id = ++sequence;
-        const timer = setTimeout(() => reject(Error("No mpv reply")), 3000);
-        function handle(line) {
-            const result = JSON.parse(line);
-            if (result.request_id !== id) return;
-            lines.off("line", handle);
-            clearTimeout(timer);
-            if (result.error === "success") resolve(result.data);
-            else reject(Error(result.error));
-        }
-        lines.on("line", handle);
-        ipc.write(JSON.stringify({ command, request_id: id }) + "\n");
-    });
+    const connection = await require("./web-mpv-ipc.cjs").connectMpv(endpoint, until);
+    ipc = connection.ipc;
+    return connection.command;
 }
 
 // Page-specific Plex and YouTube fixtures intercept requests before this guard.
@@ -217,6 +211,18 @@ async function playlistFixture(url) {
     await first.setInputFiles("#file", files[2]);
     await current(first, "Three.webm");
     assert.equal(edits.length, 2);
+    // Trigger both before the first WebSocket response can be delivered.
+    // Play must apply to the accepted seek, never the old room position.
+    await first.evaluate(() => {
+        document.querySelector("#ahead").click();
+        document.querySelector("#toggle").click();
+    });
+    for (const page of [first, second]) {
+        await until("Play immediately following a seek", () => page.evaluate(() => {
+            const video = document.querySelector("video");
+            return !video.paused && video.currentTime > 10.5;
+        }));
+    }
     await first.close();
     await second.close();
     console.log("Late join at a nonzero row and position, local matching, append, shared selection and missing copy passed.");

@@ -2,7 +2,6 @@
 use super::shell_state::*;
 use super::support::normalized_editable_text;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 
 pub(super) struct GuiPlaylistSources<'a> {
     pub(super) default_source: GuiPlaylistDefaultSourceId,
@@ -360,11 +359,13 @@ pub(super) fn unique_shared_playlist_additions(
     current_entries: &[String],
     entries: Vec<String>,
 ) -> Vec<String> {
-    let mut seen_entries = current_entries.iter().cloned().collect::<BTreeSet<_>>();
-    normalize_shared_playlist_entries(entries)
-        .into_iter()
-        .filter(|entry| seen_entries.insert(entry.clone()))
-        .collect()
+    sorotte_client_core::unique_playlist_additions(
+        current_entries,
+        normalize_shared_playlist_entries(entries),
+    )
+    .into_iter()
+    .map(|(key, _)| key)
+    .collect()
 }
 
 pub(super) fn shared_playlist_entries_after_media_open(

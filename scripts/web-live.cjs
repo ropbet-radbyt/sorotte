@@ -32,11 +32,18 @@ async function check({ url, newPage, until, output, attach }) {
     };
     const first = await guest("First", 1280);
     let second, command;
+    let embeds = 0;
+    first.on("framenavigated", frame => {
+        if (frame.url().startsWith("http://sorotte-player.localhost:")) embeds++;
+    });
     async function sample(page) {
+        if (await page.isVisible("#retryYoutube") && await page.isVisible("#empty")) {
+            throw Error("YouTube playback failed in the browser after " + embeds + " player load(s)");
+        }
         if (await page.isVisible("#resume")) await page.click("#resume");
         return clock(page);
     }
-    async function together(label, state, target) {
+    async function together(label, state, target, timeout = 18000) {
         let baseline;
         await until(label, async () => {
             const a = await sample(first);
@@ -55,7 +62,7 @@ async function check({ url, newPage, until, output, attach }) {
             baseline ??= { at: performance.now(), a, b };
             return state === "Paused" ? performance.now() - baseline.at > 400 :
                 a.time - baseline.a.time > 1.5 && b.time - baseline.b.time > 1.5;
-        }, 18000);
+        }, timeout);
         console.log(label, samples.at(-1));
     }
     try {
@@ -65,12 +72,33 @@ async function check({ url, newPage, until, output, attach }) {
             peer.desktop.stdin.write("qas " + link + "\n");
             await ready(first);
             const prop = key => command("get_property", key).catch(() => null);
-            await until("mpv stream with a playable start (check the stream helper and provider access)", async () => {
-                const position = await prop("time-pos");
-                return (await prop("path"))?.includes(videoId) && await prop("duration") > 20 &&
-                    Number.isFinite(position) && position < 1 && !await prop("seeking") &&
-                    await prop("demuxer-cache-duration") > 2;
-            }, 30000);
+            // Keep only evidence about startup. mpv's raw path and extractor
+            // output can contain credentials, even for a public video.
+            const startup = { selected: false, durationKnown: false, positionKnown: false, atStart: false, settled: false, earlyEof: false };
+            try {
+                await until("mpv stream with a playable start", async () => {
+                    const position = await prop("time-pos");
+                    const selected = !!(await prop("path"))?.includes(videoId);
+                    const durationKnown = await prop("duration") > 20;
+                    const seeking = await prop("seeking");
+                    startup.earlyEof ||= selected && await prop("eof-reached") === true;
+                    startup.selected ||= selected;
+                    startup.durationKnown ||= durationKnown;
+                    startup.positionKnown ||= Number.isFinite(position);
+                    startup.atStart ||= Number.isFinite(position) && position < 1;
+                    startup.settled ||= Number.isFinite(position) && position < 1 && seeking === false;
+                    return selected && durationKnown && Number.isFinite(position) && position < 1 && !seeking &&
+                        await prop("demuxer-cache-duration") > 2;
+                }, 30000);
+                // Only recovery loads request a format probe. Never print the
+                // option map itself, which may contain access credentials.
+                const options = await prop("options/ytdl-raw-options");
+                startup.recovered = Object.hasOwn(options ?? {}, "check-formats");
+                assert(Object.hasOwn(options ?? {}, "ignore-config"));
+            } finally {
+                fs.writeFileSync(path.join(output, "startup.json"), JSON.stringify(startup, null, 2));
+                console.log("mpv startup observations", startup);
+            }
         } else {
             await first.click("#empty .youtube");
             await first.fill("#youtubeUrl", link);
@@ -99,8 +127,22 @@ async function check({ url, newPage, until, output, attach }) {
         if (attach) await command("set_property", "pause", false);
         else await first.click("#toggle");
         await together("resume", "Playing");
+        if (attach && process.env.WEB_TEST_LONG_SEEK === "1") {
+            // Seek beyond mpv's initial cache and verify both clocks advance.
+            await first.locator("#position").fill("120");
+            await until("seek beyond the initial buffer", async () => {
+                const a = await sample(first);
+                const b = await command("get_property", "time-pos");
+                samples.push({ label: "long seek", a, b: { time: b } });
+                return a.time >= 119 && b >= 119 && a.time < 145 && b < 145;
+            }, 25000);
+            // A recovered viewer may need time for the desktop's gradual
+            // correction. Keep the same drift and advancement requirements.
+            await together("playback after long seek", "Playing", undefined, 60000);
+        }
         assert.deepEqual(errors, []);
     } finally {
+        console.log("First viewer's YouTube player loads", embeds);
         fs.writeFileSync(path.join(output, "positions.json"), JSON.stringify(samples, null, 2));
     }
 }

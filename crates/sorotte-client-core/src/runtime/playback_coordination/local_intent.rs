@@ -304,7 +304,7 @@ impl RuntimePlaybackCoordination {
                 .filter(|predecessor| {
                     self.local_transport_scope_matches(predecessor, session)
                         && session.current_room_transport_revision()
-                            == Some(predecessor.base_revision)
+                            == Some(predecessor.receipt.base_revision)
                 })
                 .cloned(),
             authorization,

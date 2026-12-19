@@ -35,7 +35,8 @@ export function createYouTube(videoId, events) {
         if (data.type !== "sample" || !Number.isFinite(data.time) || data.time < 0 ||
             !Number.isFinite(data.duration) || data.duration <= 0 || !Number.isFinite(data.rate)) return;
         const first = !duration, previous = state;
-        ({ state, duration, time, rate, fraction } = data);
+        ({ state, duration, time, rate } = data);
+        fraction = Number.isFinite(data.fraction) ? data.fraction : 0;
         if (state !== cued && state !== unstarted) cue = 0;
         if (Math.abs(time - desired) < 0.25) seekingUntil = 0;
         if (first) {

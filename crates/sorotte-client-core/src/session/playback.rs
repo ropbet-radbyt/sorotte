@@ -46,9 +46,7 @@ impl ClientSession {
         vec![ClientRuntimeAction::SetPosition(target_position)]
     }
 
-    /// Builds the ordered protocol edge paired with a runtime-owned local
-    /// seek. The public action API keeps its established exhaustive enum
-    /// surface; only `ClientRuntime` consumes this internal state obligation.
+    /// Pair a local seek with its ordered protocol edge for both player adapters.
     pub(crate) fn causal_state_for_local_seek_actions(
         &mut self,
         actions: &[ClientRuntimeAction],
@@ -72,25 +70,27 @@ impl ClientSession {
             })
             .or(self.model.playback.local_paused)
             .unwrap_or(true);
-        self.model.playback.client_ignoring_on_the_fly = self
-            .model
-            .playback
-            .client_ignoring_on_the_fly
-            .saturating_add(1);
+        Some(self.local_transport_state(*target_position, paused, true))
+    }
+
+    pub(super) fn local_transport_state(
+        &mut self,
+        position: f64,
+        paused: bool,
+        seek: bool,
+    ) -> StatePayload {
         let playstate = self.with_current_transport_revision(
             PlaystatePayload::new()
-                .with_position(*target_position)
+                .with_position(position)
                 .with_paused(paused)
-                .with_do_seek(true),
+                .with_do_seek(seek),
         );
-        Some(
-            StatePayload::new()
-                .with_playstate(playstate)
-                .with_ignoring_on_the_fly(
-                    IgnoringOnTheFlyPayload::new()
-                        .with_client(self.model.playback.client_ignoring_on_the_fly),
-                ),
-        )
+        // A user command is not a receipt for a pending server correction.
+        StatePayload::new()
+            .with_playstate(playstate)
+            .with_ignoring_on_the_fly(
+                IgnoringOnTheFlyPayload::new().with_client(self.advance_local_transport_counter()),
+            )
     }
 
     pub fn runtime_actions_for_local_seek_offset(

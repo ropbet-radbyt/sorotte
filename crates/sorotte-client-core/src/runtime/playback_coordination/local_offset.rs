@@ -67,7 +67,8 @@ where
             .filter(|seek| {
                 self.playback_coordination
                     .local_transport_scope_matches(seek, &self.session)
-                    && self.session.current_room_transport_revision() == Some(seek.base_revision)
+                    && self.session.current_room_transport_revision()
+                        == Some(seek.receipt.base_revision)
             })
             .map(|seek| {
                 self.playback_coordination

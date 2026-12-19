@@ -4,6 +4,7 @@
 //! reload attempts. New attachment/load, seek, progress or terminal completion
 //! resets the corresponding evidence; it never advances a shared playlist.
 use super::*;
+use sorotte_player_api::recovery::{RecoveryBudget, StallTimer};
 
 impl MpvAdapter {
     pub(super) fn interrupted_network_stream_recovery_load_command(
@@ -12,6 +13,11 @@ impl MpvAdapter {
         resume_position_seconds: f64,
     ) -> Value {
         let mut options = self.network_media_options_map();
+        // Only pay for a format probe when refreshing an interrupted stream.
+        // Append to the player's options for this file, preserving user settings.
+        if sorotte_player_api::YoutubeVideo::from_playlist_url(path).is_some() {
+            options.insert("ytdl-raw-options-append".into(), json!("check-formats="));
+        }
         options.insert(
             "start".to_owned(),
             Value::String(resume_position_seconds.to_string()),
@@ -25,6 +31,58 @@ impl MpvAdapter {
         ])
     }
 
+    // With keep-open, a failed delayed track open can look like a successful
+    // load followed by a seek to the very end, before any playable frame.
+    // Only the Sorotte-issued YouTube load may retry from the beginning.
+    pub(super) fn maintain_youtube_startup(&mut self) {
+        let Some(mut startup) = self.stream_recovery.youtube_startup else {
+            return;
+        };
+        let Some(active) = self.player_lifecycle.active_attempt() else {
+            return;
+        };
+        if active.id != startup.attempt_id
+            || !self.active_file_loaded
+            || self.active_load_attempt_id != Some(active.id)
+        {
+            return;
+        }
+        let generation = active.media_generation;
+        let state = &self.observed_state;
+        let started = *startup.loaded_at.get_or_insert_with(Instant::now);
+        if active.attachment_epoch != self.lifecycle_epoch()
+            || active.state.is_terminal()
+            || active.superseded_by.is_some()
+            || active.logical_ownership_revoked
+            || !self.network_cache_stall_is_not_known_live(generation)
+            || started.elapsed() > Duration::from_secs(10)
+            || state.logical_pause == Some(false)
+            || self.retained_completion_playing_attempt == Some(active.id)
+            || state.buffered_ahead_seconds.is_some_and(|s| s > 0.5)
+        {
+            self.stream_recovery.youtube_startup = None;
+            return;
+        }
+        self.stream_recovery.youtube_startup = Some(startup);
+        let Some((position, duration)) = state.position_seconds.zip(state.duration_seconds) else {
+            return;
+        };
+        if duration <= INTERRUPTED_NETWORK_STREAM_MINIMUM_REMAINING_SECONDS
+            || !duration.is_finite()
+            || !position.is_finite()
+            || (duration - position).abs() > 0.5
+            || state.logical_pause != Some(true)
+            || state.eof_reached != Some(true)
+            || state.seeking == Some(true)
+            || self.current_path.as_deref() != Some(active.requested_target.as_str())
+        {
+            return;
+        }
+        let path = active.requested_target.clone();
+        self.stream_recovery.youtube_startup = None;
+        self.reload_network_stream(generation, path, 0.0, Some(startup.retries + 1));
+    }
+
     pub(super) fn observe_interrupted_network_stream_recovery_progress(
         &mut self,
         position_seconds: f64,
@@ -34,15 +92,13 @@ impl MpvAdapter {
             .stream_recovery
             .interrupted_network_stream_recovery
             .as_mut()
-            .filter(|recovery| {
-                Some(recovery.media_generation) == generation
-                    && position_seconds
-                        >= recovery.resume_position_seconds
-                            + INTERRUPTED_NETWORK_STREAM_RECOVERY_PROGRESS_SECONDS
-            })
+            .filter(|recovery| Some(recovery.media_generation) == generation)
         {
-            recovery.resume_position_seconds = position_seconds;
-            recovery.consecutive_attempts = 0;
+            recovery.budget.observe_progress(
+                &mut recovery.resume_position_seconds,
+                position_seconds,
+                INTERRUPTED_NETWORK_STREAM_RECOVERY_PROGRESS_SECONDS,
+            );
         }
     }
 
@@ -170,7 +226,7 @@ impl MpvAdapter {
         {
             self.stream_recovery.network_cache_stall = Some(NetworkCacheStall {
                 media_generation,
-                last_progress_at: Instant::now(),
+                timer: StallTimer(Instant::now()),
                 last_sample: NetworkCacheProgressSample::from_observed_state(&self.observed_state),
             });
         }
@@ -223,34 +279,16 @@ impl MpvAdapter {
         }
 
         let sample = NetworkCacheProgressSample::from_observed_state(&self.observed_state);
-        if let Some(active_stall) = self
-            .stream_recovery
-            .network_cache_stall
-            .as_mut()
-            .filter(|active| active.media_generation == stall.media_generation)
-        {
-            if sample.made_progress_since(active_stall.last_sample) {
-                active_stall.last_progress_at = Instant::now();
-                active_stall.last_sample = sample;
-                return;
-            }
-            active_stall.last_sample = sample;
-        }
-        if stall.last_progress_at.elapsed() < self.network_cache_stall_recovery_delay() {
+        let delay = self.network_cache_stall_recovery_delay();
+        let Some(active) = self.stream_recovery.network_cache_stall.as_mut() else {
             return;
-        }
-
-        if self.try_recover_stalled_network_stream(stall.media_generation) {
-            self.stream_recovery.network_cache_stall = None;
-        } else if let Some(active_stall) = self
-            .stream_recovery
-            .network_cache_stall
-            .as_mut()
-            .filter(|active| active.media_generation == stall.media_generation)
+        };
+        let progress = sample.made_progress_since(active.last_sample);
+        active.last_sample = sample;
+        if active.timer.due(Instant::now(), progress, delay)
+            && self.try_recover_stalled_network_stream(stall.media_generation)
         {
-            // A rejected recovery stays bounded and backs off for another
-            // watchdog interval instead of spinning in every runtime pump.
-            active_stall.last_progress_at = Instant::now();
+            self.stream_recovery.network_cache_stall = None;
         }
     }
 
@@ -259,7 +297,7 @@ impl MpvAdapter {
     pub fn network_stream_recovery_attempt_count(&self) -> usize {
         self.stream_recovery
             .interrupted_network_stream_recovery
-            .map_or(0, |recovery| recovery.total_attempts)
+            .map_or(0, |recovery| recovery.budget.total_attempts)
     }
 
     pub(super) fn invalidate_network_stream_recovery_position_for_seek(&mut self) {
@@ -276,8 +314,7 @@ pub(super) struct InterruptedNetworkStreamRecovery {
     pub(super) media_generation: PlayerMediaGeneration,
     pub(super) latest_attempt_id: LoadAttemptId,
     pub(super) resume_position_seconds: f64,
-    pub(super) consecutive_attempts: usize,
-    pub(super) total_attempts: usize,
+    pub(super) budget: RecoveryBudget,
 }
 
 #[derive(Clone, PartialEq)]
@@ -306,7 +343,7 @@ impl fmt::Debug for NetworkStreamRecoveryEvidence {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct NetworkCacheStall {
     pub(super) media_generation: PlayerMediaGeneration,
-    pub(super) last_progress_at: Instant,
+    pub(super) timer: StallTimer<Instant>,
     pub(super) last_sample: NetworkCacheProgressSample,
 }
 
@@ -360,8 +397,16 @@ impl NetworkCacheProgressSample {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct YoutubeStartup {
+    pub(super) attempt_id: LoadAttemptId,
+    pub(super) loaded_at: Option<Instant>,
+    pub(super) retries: usize,
+}
+
 #[derive(Default)]
 pub(super) struct StreamRecoveryState {
+    pub(super) youtube_startup: Option<YoutubeStartup>,
     pub(super) interrupted_network_stream_recovery: Option<InterruptedNetworkStreamRecovery>,
     pub(super) network_stream_recovery_evidence: Option<NetworkStreamRecoveryEvidence>,
     pub(super) network_cache_stall: Option<NetworkCacheStall>,
@@ -418,19 +463,26 @@ impl MpvAdapter {
             return false;
         }
 
-        let (consecutive_attempts, total_attempts) = self
+        self.reload_network_stream(generation, path, position_seconds, None)
+    }
+
+    fn reload_network_stream(
+        &mut self,
+        generation: PlayerMediaGeneration,
+        path: String,
+        position_seconds: f64,
+        startup_retry: Option<usize>,
+    ) -> bool {
+        let mut budget = self
             .stream_recovery
             .interrupted_network_stream_recovery
             .filter(|recovery| recovery.media_generation == generation)
-            .map_or((1, 1), |recovery| {
-                (
-                    recovery.consecutive_attempts.saturating_add(1),
-                    recovery.total_attempts.saturating_add(1),
-                )
-            });
-        if consecutive_attempts > MAX_CONSECUTIVE_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS
-            || total_attempts > MAX_TOTAL_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS
-        {
+            .map(|recovery| recovery.budget)
+            .unwrap_or_default();
+        if !budget.try_retry(
+            MAX_CONSECUTIVE_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS,
+            MAX_TOTAL_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS,
+        ) {
             return false;
         }
 
@@ -438,13 +490,19 @@ impl MpvAdapter {
         let baseline_playlist_entry_ids = self.capture_authoritative_playlist_baseline();
         let attempt_id =
             self.submit_lifecycle_load(None, generation, &path, baseline_playlist_entry_ids);
+        self.stream_recovery.youtube_startup = startup_retry
+            .filter(|&n| n < MAX_CONSECUTIVE_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS)
+            .map(|retries| YoutubeStartup {
+                attempt_id,
+                loaded_at: None,
+                retries,
+            });
         self.stream_recovery.interrupted_network_stream_recovery =
             Some(InterruptedNetworkStreamRecovery {
                 media_generation: generation,
                 latest_attempt_id: attempt_id,
                 resume_position_seconds: position_seconds,
-                consecutive_attempts,
-                total_attempts,
+                budget,
             });
         let command =
             self.interrupted_network_stream_recovery_load_command(&path, position_seconds);

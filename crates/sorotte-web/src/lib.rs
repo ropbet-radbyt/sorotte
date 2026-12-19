@@ -5,6 +5,18 @@
 
 mod browser;
 mod matching;
+mod recovery;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn part_page_size() -> usize {
+    sorotte_plex::PART_SEARCH_PAGE_SIZE
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn part_page_complete(rows: usize, total: f64, size: f64) -> bool {
+    let count = |n: f64| (n.is_finite() && n >= 0.0 && n.fract() == 0.0).then_some(n as u64);
+    sorotte_plex::complete_part_search_page(rows, count(total), count(size))
+}
 
 use sorotte_player_api::{PlayerPlaybackTelemetryUpdate, PlayerTransportPhase};
 use std::{cell::RefCell, collections::VecDeque};

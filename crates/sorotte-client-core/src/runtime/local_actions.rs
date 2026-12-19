@@ -827,7 +827,7 @@ where
         self.drain_ordered_player_events(unix_wall_clock_time_seconds())
     }
 
-    fn causal_state_for_local_seek_actions(
+    pub(super) fn causal_state_for_local_seek_actions(
         &mut self,
         actions: &[ClientRuntimeAction],
     ) -> Option<StatePayload> {

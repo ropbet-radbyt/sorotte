@@ -18,6 +18,7 @@ WASM = "wasm32-unknown-unknown"
 LOCAL = ("auth", "folders", "plex-login", "playlist", "audio", "local-plex", "legacy",
          "plex", "cross-plex", "room", "youtube", "youtube-web", "ac3")
 LIVE = ("live-browser", "live-mpv")
+PRIVATE = ("live-server", "live-plex", "live-integration", "live-desktop")
 WINDOWS = sys.platform == "win32"
 
 
@@ -33,6 +34,8 @@ def environment():
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("SOROTTE_")}
     env["CARGO_TARGET_DIR"] = str(ROOT / "target")
     env.pop("NODE_PATH", None)
+    env.pop("WEB_TEST_YTDLP", None)
+    env.pop("WEB_TEST_LONG_SEEK", None)
     discover(env, "BRAVE", "brave-browser")
     if WINDOWS:
         programs = Path(env["PROGRAMFILES"])
@@ -84,9 +87,15 @@ def main():
     parser.add_argument("--setup", action="store_true", help="Install Wasm target, locked npm packages and Chromium")
     parser.add_argument("--full", action="store_true", help="Include formatting, strict Clippy and workspace tests")
     parser.add_argument("--live", action="store_true", help="Also stream a public YouTube sample in browser and mpv")
-    parser.add_argument("--only", nargs="+", choices=(*LOCAL, "brave", *LIVE), help="Select browser scenarios")
+    parser.add_argument("--only", nargs="+", choices=(*LOCAL, "brave", *LIVE, *PRIVATE), help="Select browser scenarios")
     parser.add_argument("--repeat", type=int, default=1, help="Repeat each selected scenario with fresh processes")
+    parser.add_argument("--yt-dlp", type=Path, help="Test live-mpv with a specific yt-dlp executable")
+    parser.add_argument("--long-seek", action="store_true", help="Also exercise an uncached YouTube seek in live-mpv")
     args = parser.parse_args()
+    if (args.yt_dlp or args.long_seek) and not args.live and "live-mpv" not in (args.only or []):
+        parser.error("--yt-dlp and --long-seek require --live or --only live-mpv")
+    if args.yt_dlp and not args.yt_dlp.is_file():
+        parser.error("--yt-dlp must point to an executable file")
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     with tempfile.TemporaryDirectory(prefix="sorotte-web-build-") as tmp:
@@ -125,6 +134,9 @@ def run_suite(args, snapshot):
                   "log": log.relative_to(run).as_posix(),
                   "artifacts": sorted(p.relative_to(run).as_posix() for p in folder.iterdir()
                                       if p.suffix in {".png", ".json"})}
+        startup = folder / "startup.json"
+        if name.startswith("live-mpv") and startup.is_file():
+            result["startup"] = json.loads(startup.read_text(encoding="utf-8"))
         report["results"].append(result)
         save()
         print(f"  {status} ({result['seconds']}s)", flush=True)
@@ -150,9 +162,58 @@ def run_suite(args, snapshot):
         packages = ["--workspace"] if args.full else ["-p", "sorotte-web", "-p", "sorotte-client-core", "-p", "sorotte-player-mpv"]
         step("rust", ["cargo", "test", "--locked", *packages], timeout=1800)
 
+    # Live personal checks exercise the running preview without rebuilding or restarting it.
+    private_only = all(name in PRIVATE for name in selected) and not args.full
+    build_error = None if private_only else build_snapshot(step, env, snapshot)
+    for number in range(1, args.repeat + 1):
+        for name in selected:
+            child = env.copy()
+            label = f"{name}-{number}" if args.repeat > 1 else name
+            if name in PRIVATE:
+                for key in ("DEBUG", "PWDEBUG", "NODE_DEBUG", "NODE_OPTIONS", "SSLKEYLOGFILE"):
+                    child.pop(key, None)
+                step(label, ["node", "scripts/web-private.cjs", name], 300, child_env=child,
+                     blocked=None if env.get("BRAVE") else "Set BRAVE to the Brave executable.")
+                continue
+            reason = None
+            if build_error:
+                reason = build_error
+            elif not (WEB / "node_modules/playwright").is_dir():
+                reason = "Playwright missing. Run with --setup."
+            elif name == "brave" and not env.get("BRAVE"):
+                if args.only:
+                    reason = "Set BRAVE to the Brave executable."
+                else:
+                    print("Brave unavailable, skipping the optional Brave run.")
+                    report["brave"] = "unavailable"
+                    continue
+            if name == "brave" or (name in LIVE and env.get("BRAVE")):
+                child["CHROMIUM"] = env.get("BRAVE", "")
+            if name == "live-mpv" and args.long_seek:
+                child["WEB_TEST_LONG_SEEK"] = "1"
+            if name == "live-mpv" and args.yt_dlp:
+                child["WEB_TEST_YTDLP"] = str(args.yt_dlp.resolve())
+            if name == "live-mpv" and WINDOWS:
+                helper = Path(env["APPDATA"]) / "Sorotte/tools/stream-helper/bin"
+                if helper.is_dir():
+                    child["PATH"] = str(helper) + os.pathsep + env["PATH"]
+            step(label, ["node", "scripts/web-smoke.cjs", name], 150 if name in LIVE else 100,
+                 child_env=child, blocked=reason)
+
+    failed = [r["name"] for r in report["results"] if r["status"] != "passed"]
+    report["local_failures"] = [name for name in failed if not name.startswith("live-")]
+    report["live_failures"] = [name for name in failed if name.startswith("live-")]
+    report["status"] = "failed" if failed else "passed"
+    save()
+    print("Failed or blocked", ", ".join(failed) or "none")
+    print("Report", run / "report.json")
+    return int(bool(failed))
+
+
+def build_snapshot(step, env, snapshot):
     wasm = step("player", ["cargo", "build", "--locked", "--release", "--lib", "--target", WASM, "-p", "sorotte-web"])
     native = step("native", ["cargo", "build", "--locked", "-p", "sorotte-web", "-p", "sorotte-server", "-p", "sorotte-cli"])
-    step("session", ["node", "--test", "scripts/web-plex-match.test.mjs"], 60,
+    step("session", ["node", "--test", "scripts/web-plex-match.test.mjs", "scripts/web-private.test.cjs"], 60,
          blocked=None if wasm else "Wasm build failed")
     # A running .exe in target/debug prevents the next build on Windows.
     # Keep the same native and Wasm pair across every repeat of this run.
@@ -168,40 +229,10 @@ def run_suite(args, snapshot):
             build_error = f"Could not isolate test binaries. {exc}"
     else:
         build_error = "Build failed. Refusing to run stale binaries."
-    for number in range(1, args.repeat + 1):
-        for name in selected:
-            child = env.copy()
-            reason = None
-            if build_error:
-                reason = build_error
-            elif not (WEB / "node_modules/playwright").is_dir():
-                reason = "Playwright missing. Run with --setup."
-            elif name == "brave" and not env.get("BRAVE"):
-                if args.only:
-                    reason = "Set BRAVE to the Brave executable."
-                else:
-                    print("Brave unavailable, skipping the optional Brave run.")
-                    report["brave"] = "unavailable"
-                    continue
-            if name == "brave" or (name in LIVE and env.get("BRAVE")):
-                child["CHROMIUM"] = env.get("BRAVE", "")
-            if name == "live-mpv" and WINDOWS:
-                helper = Path(env["APPDATA"]) / "Sorotte/tools/stream-helper/bin"
-                if helper.is_dir():
-                    child["PATH"] = str(helper) + os.pathsep + env["PATH"]
-            label = f"{name}-{number}" if args.repeat > 1 else name
-            step(label, ["node", "scripts/web-smoke.cjs", name], 150 if name in LIVE else 100,
-                 child_env=child, blocked=reason)
-
-    failed = [r["name"] for r in report["results"] if r["status"] != "passed"]
-    report["local_failures"] = [name for name in failed if not name.startswith("live-")]
-    report["live_failures"] = [name for name in failed if name.startswith("live-")]
-    report["status"] = "failed" if failed else "passed"
-    save()
-    print("Failed or blocked", ", ".join(failed) or "none")
-    print("Report", run / "report.json")
-    return int(bool(failed))
+    return build_error
 
 
 if __name__ == "__main__":
+    # A legacy Windows console may not encode a Unicode mpv diagnostic.
+    sys.stdout.reconfigure(errors="backslashreplace")
     sys.exit(main())

@@ -285,8 +285,10 @@ fn commandless_recovery_load_deadline_retains_started_physical_state() {
             media_generation: generation,
             latest_attempt_id: attempt_id,
             resume_position_seconds: 42.0,
-            consecutive_attempts: 1,
-            total_attempts: 1,
+            budget: sorotte_player_api::recovery::RecoveryBudget {
+                consecutive_attempts: 1,
+                total_attempts: 1,
+            },
         });
     adapter.lifecycle_reconciliation_due = true;
     let accepted_at_tick = adapter.player_lifecycle.now_tick;
@@ -315,8 +317,10 @@ fn commandless_recovery_load_deadline_retains_started_physical_state() {
             media_generation: generation,
             latest_attempt_id: attempt_id,
             resume_position_seconds: 42.0,
-            consecutive_attempts: 1,
-            total_attempts: 1,
+            budget: sorotte_player_api::recovery::RecoveryBudget {
+                consecutive_attempts: 1,
+                total_attempts: 1,
+            },
         })
     );
     assert_eq!(adapter.transport_phase, PlayerTransportPhase::Loading);

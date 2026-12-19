@@ -236,8 +236,8 @@ const DEFAULT_PERSISTENT_ROOM_INACTIVITY_EXPIRY_SECONDS: f64 = 30.0 * 24.0 * 60.
 const PERSISTENT_ROOM_ACTIVITY_HEARTBEAT_MAX_INTERVAL_SECONDS: f64 = 30.0;
 const UNATTRIBUTED_PERSISTENT_ROOM_OWNER_BUCKET: &str = "quota:legacy-unattributed";
 const DEFAULT_MAX_FILENAME_LENGTH: usize = 250;
-const DEFAULT_PLAYLIST_MAX_ITEMS: usize = 250;
-const DEFAULT_PLAYLIST_MAX_CHARACTERS: usize = 10_000;
+#[cfg(test)]
+use sorotte_protocol::DEFAULT_PLAYLIST_MAX_ITEMS;
 const SERVER_STATE_INTERVAL_SECONDS: f64 = 1.0;
 const INITIAL_SERVER_STATE_DELAY_SECONDS: f64 = 0.1;
 // GUI clients can spend tens of seconds doing local media-match fingerprinting

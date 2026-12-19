@@ -611,6 +611,54 @@ pub fn choose_best_media_match(
     Some((*best).clone().into_matched_item())
 }
 
+/// A file search may identify one item, justify looking for a renamed copy,
+/// or leave no safe automatic choice. Never break a filename tie by size.
+pub enum FileSearchDecision {
+    Matched(PlexMatchedItem),
+    SearchSize { bytes: u64, duration_millis: u64 },
+    Ambiguous,
+    Missing,
+}
+
+pub fn file_search_decision(
+    file: &LocalFileUpdate,
+    results: &[PlexMediaSearchResult],
+    size: Option<u64>,
+    duration_millis: Option<u64>,
+) -> FileSearchDecision {
+    if let Some(item) = choose_file_path_media_match(file, results) {
+        return FileSearchDecision::Matched(item);
+    }
+    if let Some(name) = media_file_name_for_file(file)
+        && results.iter().any(|item| {
+            item.media_type.is_video_watch_type()
+                && item.file_paths.iter().any(|path| {
+                    path_file_name(path).is_some_and(|part| part.eq_ignore_ascii_case(&name))
+                })
+        })
+    {
+        return FileSearchDecision::Ambiguous;
+    }
+    match (size, duration_millis) {
+        (Some(bytes), Some(duration_millis)) if bytes > 0 && duration_millis > 0 => {
+            FileSearchDecision::SearchSize {
+                bytes,
+                duration_millis,
+            }
+        }
+        _ => FileSearchDecision::Missing,
+    }
+}
+
+pub const PART_SEARCH_PAGE_SIZE: usize = 16;
+
+/// A full page with no total could hide another matching part.
+pub fn complete_part_search_page(rows: usize, total: Option<u64>, size: Option<u64>) -> bool {
+    rows <= PART_SEARCH_PAGE_SIZE
+        && (total.is_some() || rows < PART_SEARCH_PAGE_SIZE)
+        && total.or(size) == Some(rows as u64)
+}
+
 pub fn choose_file_path_media_match(
     file: &LocalFileUpdate,
     results: &[PlexMediaSearchResult],
@@ -904,6 +952,17 @@ pub fn seconds_to_millis(seconds: f64) -> Option<u64> {
         return None;
     }
     Some((seconds * 1000.0).round() as u64)
+}
+
+/// The caller supplies the complete set of equal-size candidates. A matching
+/// duration can corroborate a unique result, never break a tie.
+pub fn unique_size_match<T>(
+    candidates: &[T],
+    duration: u64,
+    candidate_duration: impl FnOnce(&T) -> Option<u64>,
+) -> Option<&T> {
+    let [only] = candidates else { return None };
+    size_match_duration(candidate_duration(only), duration).then_some(only)
 }
 
 /// Size alone cannot identify a renamed video. Require corroborating duration.

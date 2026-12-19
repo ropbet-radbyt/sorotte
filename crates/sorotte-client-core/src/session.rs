@@ -65,11 +65,15 @@ pub(crate) struct LocalPauseMutationIntent {
 }
 
 mod apply;
+mod direct;
 mod file_metadata;
 mod helpers;
 mod lifecycle;
 mod participant_status;
+pub use direct::DirectPlayback;
 mod playback;
+mod transport;
+pub(crate) use transport::TransportReceipt;
 mod playback_barrier;
 mod playlist;
 mod queries;

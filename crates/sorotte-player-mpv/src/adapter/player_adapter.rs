@@ -713,6 +713,9 @@ impl PlayerAdapter for MpvAdapter {
         let result = match command {
             PlayerCommand::OpenFile(path) => self.open_file(&path),
             PlayerCommand::SetPosition(position_seconds) => {
+                if position_seconds > 0.0 {
+                    self.stream_recovery.youtube_startup = None;
+                }
                 self.stream_recovery.interrupted_network_stream_recovery = None;
                 self.stream_recovery.network_cache_stall = None;
                 self.invalidate_network_stream_recovery_position_for_seek();
@@ -909,6 +912,14 @@ impl PlayerAdapter for MpvAdapter {
             path,
             baseline_playlist_entry_ids,
         );
+        self.stream_recovery.youtube_startup =
+            sorotte_player_api::YoutubeVideo::from_playlist_url(path).map(|_| {
+                stream_recovery::YoutubeStartup {
+                    attempt_id: lifecycle_attempt_id,
+                    loaded_at: None,
+                    retries: 0,
+                }
+            });
         let lifecycle_epoch = self.lifecycle_epoch();
         let previous_phase = self.transport_phase;
         self.pending_load_request = Some(path.to_owned());
@@ -1081,6 +1092,9 @@ impl PlayerAdapter for MpvAdapter {
     }
 
     fn set_position(&mut self, position_seconds: f64) -> Result<(), PlayerError> {
+        if position_seconds > 0.0 {
+            self.stream_recovery.youtube_startup = None;
+        }
         self.stream_recovery.interrupted_network_stream_recovery = None;
         self.stream_recovery.network_cache_stall = None;
         self.invalidate_network_stream_recovery_position_for_seek();

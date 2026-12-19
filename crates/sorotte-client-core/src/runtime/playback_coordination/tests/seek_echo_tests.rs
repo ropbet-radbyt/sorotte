@@ -5,6 +5,151 @@ mod offset_progress;
 mod correction_authority;
 mod local_offset;
 
+fn native_delta(fixture: &mut SeekFixture, phase: PlayerTransportPhase, position: f64) {
+    fixture.sequence += 1;
+    let epoch = PlayerAttachmentEpoch::new(1);
+    let millis = 1000 + fixture.sequence * 100;
+    let delta = PlayerTransportDelta {
+        load_attempt_id: Some(LoadAttemptId::new(1)),
+        media_generation: Some(fixture.generation),
+        observed_at: Some(PlayerObservationTimestamp::from_adapter_start(
+            Duration::from_millis(millis),
+        )),
+        phase: Some(phase),
+        logical_pause: Some(true),
+        position_seconds: Some(position),
+        playback_rate: Some(1.0),
+        paused_for_cache: Some(phase == PlayerTransportPhase::Rebuffering),
+        core_idle: Some(true),
+        seeking: Some(phase == PlayerTransportPhase::Seeking),
+        ..Default::default()
+    };
+    fixture
+        .runtime
+        .player
+        .ordered_batches
+        .push_back(ordered_batch(
+            epoch,
+            fixture.sequence,
+            fixture.sequence,
+            None,
+            vec![SequencedPlayerEvent {
+                order: PlayerEventOrder::new(epoch, fixture.sequence),
+                event: PlayerEvent::TransportDelta(delta),
+            }],
+            Vec::new(),
+        ));
+    fixture
+        .runtime
+        .drain_player_transport_coordination(millis as f64 / 1000.0)
+        .unwrap();
+}
+
+#[test]
+fn native_paused_seek_survives_rebuffer_then_waits_for_its_room_echo() {
+    let mut fixture = SeekFixture::new();
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 0.0);
+    native_delta(&mut fixture, PlayerTransportPhase::Seeking, 0.0);
+    native_delta(&mut fixture, PlayerTransportPhase::Rebuffering, 11.0);
+    assert!(
+        fixture
+            .runtime
+            .playback_coordination
+            .unacknowledged_local_seek
+            .is_none()
+    );
+    assert!(fixture.runtime.awaiting_native_seek_sample(1.45));
+    assert!(!fixture.runtime.awaiting_native_seek_sample(4.0));
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+    let commands: Vec<_> = fixture
+        .runtime
+        .deliver_queued_protocol_messages()
+        .into_iter()
+        .filter_map(|m| match m {
+            ProtocolMessage::State(s) => s.state.playstate,
+            _ => None,
+        })
+        .filter(|p| p.do_seek == Some(true))
+        .collect();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].position, Some(11.0));
+    assert_eq!(commands[0].paused, Some(true));
+    assert_eq!(commands[0].transport_revision().unwrap(), Some(34));
+    assert!(
+        fixture
+            .runtime
+            .playback_coordination
+            .awaiting_seek_echo(&fixture.runtime.session, 1.7)
+    );
+    assert!(
+        !fixture
+            .runtime
+            .playback_coordination
+            .awaiting_seek_echo(&fixture.runtime.session, 4.0)
+    );
+    fixture
+        .runtime
+        .run_desync_correction_if_needed(1.7, true, false, true)
+        .unwrap();
+    assert!(
+        !fixture
+            .runtime
+            .player
+            .commands
+            .iter()
+            .any(|c| matches!(c, PlayerCommand::SetPosition(_)))
+    );
+}
+
+#[test]
+fn early_position_needs_a_seek_edge_and_settled_sample() {
+    let mut fixture = SeekFixture::new();
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 0.0);
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+    assert!(fixture.runtime.awaiting_native_seek_sample(1.35));
+    assert!(!fixture.runtime.awaiting_native_seek_sample(1.8));
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+    assert!(
+        fixture
+            .runtime
+            .playback_coordination
+            .unacknowledged_local_seek
+            .is_none()
+    );
+    native_delta(&mut fixture, PlayerTransportPhase::Seeking, 11.0);
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+    assert!(
+        fixture
+            .runtime
+            .playback_coordination
+            .unacknowledged_local_seek
+            .is_some()
+    );
+}
+
+#[test]
+fn ordered_position_jump_without_native_seek_or_after_new_authority_is_not_published() {
+    for newer_authority in [false, true] {
+        let mut fixture = SeekFixture::new();
+        native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 0.0);
+        if newer_authority {
+            native_delta(&mut fixture, PlayerTransportPhase::Seeking, 0.0);
+            fixture.runtime.session_mut().apply_message_json_at(
+                r#"{"State":{"playstate":{"position":0.0,"paused":true,"doSeek":false,"setBy":"bob","sorotteTransportRevision":35}}}"#, 1.35
+            ).unwrap();
+        }
+        native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+        assert!(
+            fixture
+                .runtime
+                .playback_coordination
+                .unacknowledged_local_seek
+                .is_none()
+        );
+    }
+}
+
 #[test]
 fn rejected_seek_is_corrected_even_when_canonical_state_names_the_local_user() {
     for revision in [34, 35] {

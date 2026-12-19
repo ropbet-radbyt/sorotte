@@ -85,6 +85,7 @@ impl MpvAdapter {
         self.stream_recovery.interrupted_network_stream_recovery = None;
         self.stream_recovery.network_stream_recovery_evidence = None;
         self.stream_recovery.network_cache_stall = None;
+        self.stream_recovery.youtube_startup = None;
         self.clear_physical_projection();
         self.latest_start_file_observation = None;
         self.deferred_start_file_observation = None;
@@ -143,6 +144,7 @@ impl MpvAdapter {
         self.stream_recovery.interrupted_network_stream_recovery = None;
         self.stream_recovery.network_stream_recovery_evidence = None;
         self.stream_recovery.network_cache_stall = None;
+        self.stream_recovery.youtube_startup = None;
         self.last_polled_local_file_update = None;
         self.active_generation_has_restarted = false;
         self.transport_phase = PlayerTransportPhase::Empty;

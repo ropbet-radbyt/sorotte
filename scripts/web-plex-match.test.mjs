@@ -87,6 +87,28 @@ test("a Plex row resolves a local file from its filename hint, before opening an
     assert.equal((await localMatch(conflicting, [root])).copy, undefined);
 });
 
+test("renamed local Plex candidates require unique size and corroborating duration", async () => {
+    const root = { name: "TV", index: new Map() };
+    const renamed = { ...file, name: "Original.mkv" };
+    indexFile(root.index, renamed);
+    const match = (ms, target = selection) => localMatch(target, [root], undefined, async () => ms);
+    assert.equal((await match(124250)).copy.file, renamed);
+    assert.equal((await match(124251)).copy, undefined);
+    assert.equal((await match(0)).copy, undefined);
+    assert.equal((await match(123250, { ...selection, reference: null })).copy, undefined);
+    assert.equal((await match(123250, { ...selection, conflict: true })).copy, undefined);
+    indexFile(root.index, { ...file, name: "Second.mkv" });
+    assert.equal((await localMatch(selection, [root])).ambiguous, true);
+});
+
+test("cancelled and incomplete local scans cannot pick a renamed file", async () => {
+    const root = { name: "TV", index: new Map() };
+    indexFile(root.index, { ...file, name: "Original.mkv" });
+    indexFile(root.index, { name: "Missing.mkv", getFile() { throw Error("Moved"); } });
+    assert.equal((await localMatch(selection, [root], undefined, () => 123250)).copy, undefined);
+    await assert.rejects(localMatch(selection, [root], AbortSignal.abort()), { name: "AbortError" });
+});
+
 test("exact case precedes configured folder order, and equal ranks are ambiguous", async () => {
     const root = { name: "Local", index: new Map() };
     const other = { name: "Also local", index: new Map() };
@@ -205,4 +227,110 @@ test("the session projects the running room clock and holds a pause during a med
     assert.equal(core.room_position(5), playback.position + 3);
     receive({ State: { playstate: { paused: true, position: 15 } } }, 6);
     assert.equal(core.room_position(12), 15);
+});
+
+test("pause then seek keeps the latest intent until acknowledged, even with stale player samples", () => {
+    call("join", { name: "Viewer", room: "Movies" });
+    receive({ Hello: hello });
+    const state = (paused, position, counter) => receive({ State: {
+        playstate: { paused, position, sorotteTransportRevision: 3 },
+        ignoringOnTheFly: counter && { client: counter },
+    } });
+    state(false, 10);
+    const pause = call("transport", { paused: true, position: 11, seek: false }).at(-1).State;
+    assert.deepEqual(pause.ignoringOnTheFly, { client: 1 });
+    core.sample(1, 11, 0, 1, 0, 1);
+    const [seek] = call("transport", { paused: false, position: 98, seek: true });
+    assert.equal(seek.State.playstate.paused, true);
+    assert.deepEqual(seek.State.ignoringOnTheFly, { client: 2 });
+    assert.equal(state(false, 12, 1).playback, undefined);
+    assert.equal(state(true, 98, 2).playback.position, 98);
+    state(false, 100);
+    const [next] = call("transport", { paused: true, position: 110, seek: true });
+    assert.equal(next.State.playstate.paused, false);
+    assert.deepEqual(next.State.ignoringOnTheFly, { client: 1 });
+});
+
+test("a seek cannot replenish the embed retry budget, but playback can", () => {
+    core.reset_watch(true);
+    assert.equal(core.watch_embed(0, 1, false), 0);
+    assert.equal(core.watch_embed(7, 1, false), 1);
+    core.reset_watch(false);
+    assert.equal(core.watch_embed(10, 1, true), 0);
+    core.embed_seek();
+    assert.equal(core.watch_embed(16, 100, true), 0);
+    assert.equal(core.watch_embed(17, 100, true), 2);
+    assert.equal(core.watch_embed(18, 100.5, true), 0);
+    assert.equal(core.watch_embed(25, 100.5, true), 1);
+});
+
+test("a full Plex page without a total cannot establish uniqueness", async () => {
+    const row = part(1, "Renamed.mkv");
+    const others = Array.from({ length: 15 }, (_, i) => part(i + 2, "Other.mkv", 123250, 5));
+    const get = results([], [row, ...others]);
+    const noTotal = async path => {
+        const page = await get(path);
+        delete page.totalSize;
+        return page;
+    };
+    assert.equal((await findCopy(target, noTotal)).match, undefined);
+    assert.equal((await findCopy(target, get)).match.name, "Renamed.mkv");
+});
+
+test("publishing a file keeps the desktop roster refresh after the file message", () => {
+    call("join", { name: "Viewer", room: "Movies" });
+    receive({ Hello: hello });
+    const [publish, refresh] = call("publish", { file });
+    assert.equal(publish.Set.file.name, file.name);
+    assert.ok("List" in refresh);
+});
+
+test("a seek can carry a later Play across its own accepted revision exactly once", () => {
+    for (const mismatch of ["none", "author", "counter", "position", "revision", "kind", "selection", "cancel"]) {
+        call("join", { name: "Viewer", room: "Movies" });
+        receive({ Hello: hello });
+        receive({ State: { playstate: { paused: true, position: 1, sorotteTransportRevision: 9 } } });
+        const [seek] = call("transport", { paused: true, position: 23, seek: true });
+        assert.equal(seek.State.ignoringOnTheFly.client, 1);
+        assert.deepEqual(call("transport", { paused: false, position: 1, seek: false }), []);
+        if (mismatch === "selection") {
+            receive({ Set: { playlistChange: { files: ["other.mkv"], sorottePlaylistEpoch: 8 } } });
+        }
+        if (mismatch === "cancel") {
+            assert.deepEqual(call("transport", { paused: true, position: 1, seek: false }), []);
+        }
+        const echo = { State: {
+            playstate: { paused: true, position: mismatch === "position" ? 22 : 23,
+                doSeek: mismatch !== "kind", sorotteTransportRevision: mismatch === "revision" ? 11 : 10,
+                setBy: mismatch === "author" ? "Peer" : "Viewer" },
+            ignoringOnTheFly: { server: 5, client: mismatch === "counter" ? 2 : 1 },
+        } };
+        const { reply } = receive(echo);
+        assert.deepEqual(reply[0].State.ignoringOnTheFly, { server: 5 });
+        const plays = reply.filter(frame => frame.State?.playstate);
+        if (mismatch === "none") {
+            assert.equal(plays.length, 1);
+            const state = plays[0].State.playstate;
+            assert.equal(state.sorotteTransportRevision, 10);
+            assert.equal(state.position, 23);
+            assert.equal(state.paused, false);
+        } else assert.deepEqual(plays, [], mismatch);
+        assert.ok(!receive(echo).reply.some(frame => frame.State?.playstate));
+    }
+});
+
+test("a reused counter on the same revision cannot authorize delayed Play", () => {
+    call("join", { name: "Viewer", room: "Movies" });
+    receive({ Hello: hello });
+    receive({ State: { playstate: { paused: true, position: 1, sorotteTransportRevision: 9 } } });
+    const seek = () => call("transport", { paused: true, position: 23, seek: true })[0].State;
+    assert.equal(seek().ignoringOnTheFly.client, 1);
+    receive({ State: { ignoringOnTheFly: { server: 7 } } });
+    assert.equal(seek().ignoringOnTheFly.client, 1);
+    call("transport", { paused: false, position: 1, seek: false });
+    const stale = receive({ State: {
+        playstate: { paused: true, position: 23, doSeek: true, setBy: "Viewer", sorotteTransportRevision: 10 },
+        ignoringOnTheFly: { server: 8, client: 1 },
+    } });
+    assert.ok(!stale.reply.some(frame => frame.State?.playstate));
 });

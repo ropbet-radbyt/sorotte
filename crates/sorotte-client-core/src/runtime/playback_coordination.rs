@@ -221,6 +221,7 @@ impl PreparedPlaylistSelection {
 
 #[derive(Debug, Clone)]
 struct CurrentTransportEvidence {
+    load_restart_baseline: u64,
     adapter_generation: u64,
     observation: PlayerTransportObservation,
     position_observation: Option<LocalPositionObservation>,
@@ -456,6 +457,7 @@ impl RuntimePlaybackCoordination {
                         && binding.logical_generation == current_generation
                         && observation.media_generation == current_generation)
                         .then_some(CurrentTransportEvidence {
+                            load_restart_baseline: self.coordinator.load_restart_baseline()?,
                             adapter_generation,
                             observation,
                             position_observation: self.latest_position_observation,
@@ -604,7 +606,9 @@ impl RuntimePlaybackCoordination {
                 },
             );
             self.pending_media_identity = None;
-            let actions = self.coordinator.rebase_observation(evidence.observation);
+            let actions = self
+                .coordinator
+                .rebase_observation(evidence.observation, evidence.load_restart_baseline);
             self.record_observation_outcomes(&actions);
             carried_actions = actions;
         }
@@ -2376,7 +2380,12 @@ impl RuntimePlaybackCoordination {
             } else {
                 self.coordinator.recovery_episode().is_some()
             })
-            .with_seek_preparation(self.coordinator.seek_preparation_snapshot().is_some())
+            // A completed preparation stays visible while recovery proves
+            // stability. Its UI status must not absorb a new native pause
+            // once playback is healthy. Recovery and command guards still apply.
+            .with_seek_preparation(self.coordinator.seek_preparation_snapshot().is_some_and(
+                |preparation| observation.logical_pause != Some(true) || preparation.terminal_outcome.is_none(),
+            ))
             .with_room_buffering_policy(matches!(
                 authority,
                 Some(RoomPlaystateAuthority::ServerBufferingPolicy { .. })

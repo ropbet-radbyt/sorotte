@@ -227,16 +227,18 @@ pub fn logical_media_id_for_local_file_update(update: &LocalFileUpdate) -> Logic
         .expect("SHA-256 logical media identity is non-empty")
 }
 
-mod youtube;
-pub use youtube::YoutubeVideo;
-use youtube::youtube_video_id;
+pub use sorotte_player_api::YoutubeVideo;
+use sorotte_player_api::youtube_video_id;
 
 mod config;
 mod control;
 mod inbound;
 mod inbound_order;
 pub mod media_resolution;
+mod playlist_additions;
+pub use playlist_additions::unique_playlist_additions;
 mod model;
+pub mod native_seek;
 mod notifications;
 mod outbox;
 mod ping;
@@ -298,7 +300,9 @@ pub use self::runtime::{
     PlaybackCoordinationSnapshot,
 };
 pub(crate) use self::session::ClientSessionLocalActionSnapshot;
-pub use self::session::{ClientSession, DesyncCorrectionDispatchSnapshot, playback_uri_is_trusted};
+pub use self::session::{
+    ClientSession, DesyncCorrectionDispatchSnapshot, DirectPlayback, playback_uri_is_trusted,
+};
 pub use self::views::{
     ClientMediaMatchPeerFileState, ClientParticipantStatusFreshness, ClientParticipantStatusView,
     ClientUserView, RoomPlaylistView, RoomPlaystateAuthority, RoomPlaystateView,

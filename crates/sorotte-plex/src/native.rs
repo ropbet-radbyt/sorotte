@@ -2116,34 +2116,48 @@ fn search_media_match_for_file<T>(
 where
     T: PlexSyncTransport,
 {
-    if let Some(file_name) = media_file_name_for_file(file)
-        && let Ok(results) =
-            transport.search_media_by_file_name(server.url, server.token, &file_name)
-        && let Some(item) = choose_file_path_media_match(file, &results)
-    {
-        unmatched_keys.remove(file_key);
-        return Ok(Some(item));
-    }
-    // A virtual library can rename the same bytes. Never break an exact-size
-    // tie or override conflicting part evidence with a fuzzy title search.
-    if let Some(size) = file.size_bytes.filter(|size| *size > 0)
-        && let Some(duration) = file
-            .duration_seconds
-            .and_then(seconds_to_millis)
-            .filter(|ms| *ms > 0)
-    {
-        match transport
-            .search_media_by_file_size(server.url, server.token, size)
-            .as_deref()
-        {
-            Ok([]) => {}
-            Ok([item]) if size_match_duration(item.duration_millis, duration) => {
-                unmatched_keys.remove(file_key);
-                return Ok(Some(item.clone()));
-            }
-            _ => {
-                unmatched_keys.insert(file_key.to_owned(), now);
-                return Ok(None);
+    let results = media_file_name_for_file(file)
+        .and_then(|name| {
+            transport
+                .search_media_by_file_name(server.url, server.token, &name)
+                .ok()
+        })
+        .unwrap_or_default();
+    match file_search_decision(
+        file,
+        &results,
+        file.size_bytes,
+        file.duration_seconds.and_then(seconds_to_millis),
+    ) {
+        FileSearchDecision::Matched(item) => {
+            unmatched_keys.remove(file_key);
+            return Ok(Some(item));
+        }
+        FileSearchDecision::Ambiguous => {
+            unmatched_keys.insert(file_key.to_owned(), now);
+            return Ok(None);
+        }
+        FileSearchDecision::Missing => {}
+        FileSearchDecision::SearchSize {
+            bytes: size,
+            duration_millis: duration,
+        } => {
+            match transport
+                .search_media_by_file_size(server.url, server.token, size)
+                .as_deref()
+            {
+                Ok([]) => {}
+                Ok(items)
+                    if let Some(item) =
+                        unique_size_match(items, duration, |item| item.duration_millis) =>
+                {
+                    unmatched_keys.remove(file_key);
+                    return Ok(Some(item.clone()));
+                }
+                _ => {
+                    unmatched_keys.insert(file_key.to_owned(), now);
+                    return Ok(None);
+                }
             }
         }
     }

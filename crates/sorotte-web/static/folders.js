@@ -13,7 +13,67 @@ export function indexFile(index, entry, depth = 1) {
     index.get(key).push({ entry, depth });
 }
 
-export async function localMatch(target, roots) {
+// Only inspect the duration of a unique size candidate. This detached
+// element never plays, uploads, or changes the active room clock.
+async function durationMillis(file, signal) {
+    const video = document.createElement("video");
+    const url = URL.createObjectURL(file);
+    try {
+        return await new Promise(resolve => {
+            const stop = () => finish(0);
+            const timer = setTimeout(stop, 10000);
+            function finish(value) {
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", stop);
+                resolve(value);
+            }
+            video.preload = "metadata";
+            video.onloadedmetadata = () => finish(Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : 0);
+            video.onerror = stop;
+            signal?.addEventListener("abort", stop, { once: true });
+            video.src = url;
+        });
+    } finally {
+        video.removeAttribute("src");
+        video.load();
+        URL.revokeObjectURL(url);
+    }
+}
+
+// Store sizes on scan entries, not File objects for the entire library.
+// A rescan replaces the entries. Reopen the selected file to check its size.
+async function sameSize(target, roots, signal) {
+    const hits = [];
+    function* entries() {
+        for (const [order, root] of roots.entries()) {
+            for (const batch of root.index.values()) {
+                for (const item of batch) yield { item, order };
+            }
+        }
+    }
+    const queue = entries();
+    let incomplete = false;
+    async function worker() {
+        while (!incomplete && hits.length < 2) {
+            signal?.throwIfAborted();
+            const next = queue.next();
+            if (next.done) return;
+            const { item, order } = next.value;
+            const { entry, depth } = item;
+            if (item.size != null && item.size !== target.size) continue;
+            try {
+                const file = entry.getFile ? await entry.getFile() : entry;
+                item.size = file.size;
+                if (file.size === target.size) hits.push({ file, order, depth });
+            } catch { incomplete = true; }
+        }
+    }
+    await Promise.all(Array.from({ length: 12 }, worker));
+    signal?.throwIfAborted();
+    return incomplete ? [] : hits;
+}
+
+export async function localMatch(target, roots, signal, probe = durationMillis) {
     const copies = [], files = [];
     const names = new Set((target.aliases?.length ? target.aliases : [target.name]).map(fold));
     for (const [order, root] of roots.entries()) {
@@ -29,7 +89,18 @@ export async function localMatch(target, roots) {
         }
     }
     const match = call("local", { target, files });
-    return match.index == null ? match : { copy: copies[match.index] };
+    if (match.index != null) return { copy: copies[match.index] };
+    if (!match.trySize) return match;
+    const hits = await sameSize(target, roots, signal);
+    if (!hits.length) return {};
+    const duration = hits.length === 1 ? await probe(hits[0].file, signal) : 0;
+    signal?.throwIfAborted();
+    const fallback = call("local", { target, files: hits.map(({ file, depth, order }) => ({
+        name: file.name, size: file.size, root: order, depth, duration,
+    })) });
+    if (fallback.index == null) return fallback;
+    const { file, order } = hits[fallback.index];
+    return { copy: { file, name: file.name, size: file.size, folder: roots[order].name } };
 }
 
 // Adapt dropped directory entries in browsers without File System Access.
@@ -282,6 +353,6 @@ export function createFolders(changed) {
     return {
         get busy() { return restoring || adding > 0 || roots.some(root => root.busy || root.removing); },
         get needsAccess() { return roots.some(root => root.needsAccess); },
-        match: target => localMatch(target, roots),
+        match: (target, signal) => localMatch(target, roots, signal),
     };
 }

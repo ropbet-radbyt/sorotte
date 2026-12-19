@@ -204,10 +204,7 @@ pub(crate) fn truncate_text_to_max_chars(value: &str, max_chars: usize) -> Strin
 }
 
 pub(crate) fn playlist_is_valid(files: &[String]) -> bool {
-    if files.len() > DEFAULT_PLAYLIST_MAX_ITEMS {
-        return false;
-    }
-    files.iter().map(|file| file.chars().count()).sum::<usize>() <= DEFAULT_PLAYLIST_MAX_CHARACTERS
+    sorotte_protocol::playlist_fits_limits(files)
 }
 
 pub(crate) fn syncplay_server_password_token_md5_hex(token: &str) -> String {

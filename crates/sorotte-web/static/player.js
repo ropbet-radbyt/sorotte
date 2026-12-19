@@ -55,6 +55,7 @@ export async function createPlayer(video, events) {
                         video.play().catch(error => reject(id, error, captured));
                         break;
                     case action.seek:
+                        if (media?.youtube) core.embed_seek();
                         video.currentTime = Math.min(video.duration, value);
                         break;
                     case action.rate: video.playbackRate = value; break;
@@ -68,8 +69,31 @@ export async function createPlayer(video, events) {
         }
     }
 
+    function watchYouTube() {
+        if (target.paused || document.hidden || video.ended) {
+            core.reset_watch(false);
+            return false;
+        }
+        const playing = !video.paused && !video.seeking && video.readyState >= 3;
+        const decision = core.watch_embed(now(), video.currentTime, playing);
+        if (!decision) return false;
+
+        const selection = media;
+        if (decision === 2) {
+            unload();
+            events.error("YouTube stopped sending video. Retry here or open this room in another browser.", selection);
+        } else {
+            // Recreate the isolated player. startSampling asks the shared
+            // coordinator for the latest position, including time spent waiting.
+            open(selection, true);
+            events.warn("YouTube stalled. Reloading this video…");
+        }
+        return true;
+    }
+
     function observe() {
         if (!loaded || !target || blocked) return;
+        if (media.youtube && watchYouTube()) return;
         let ahead = 0;
         for (let i = 0; i < video.buffered.length; i++) {
             if (video.buffered.start(i) <= video.currentTime && video.currentTime <= video.buffered.end(i)) {
@@ -105,6 +129,7 @@ export async function createPlayer(video, events) {
 
     function reset({ retryBlocked = false } = {}) {
         epoch++;
+        core.reset_watch(false);
         restarts = 0;
         blocked = false;
         waiting = false;
@@ -146,15 +171,17 @@ export async function createPlayer(video, events) {
         align(Math.abs(position() - video.currentTime) > 0.18);
     }
 
-    function open(selection) {
+    function open(selection, retrying = false) {
         unload();
         media = selection;
         if (selection.youtube) {
+            core.reset_watch(!retrying);
             const active = () => media === selection && video === embed;
             const embed = createYouTube(selection.youtube, {
                 loaded() {
                     if (!active()) return;
                     loaded = true;
+                    if (retrying) events.warn("");
                     events.loaded(selection, embed);
                     if (target) startSampling();
                 },
@@ -234,6 +261,7 @@ export async function createPlayer(video, events) {
             const first = !target;
             const pauseChanged = target?.paused !== state.paused;
             target = state;
+            if (state.doSeek || pauseChanged) core.reset_watch(false);
             if (loaded) {
                 if (first) startSampling();
                 else align(Boolean(state.doSeek), pauseChanged);

@@ -523,7 +523,13 @@ where
         }
 
         let coordination = self.playback_coordination_snapshot();
-        if coordination.transport_telemetry_observed && coordination.ordinary_correction_blocked {
+        if coordination.transport_telemetry_observed
+            && (coordination.ordinary_correction_blocked
+                || self.awaiting_native_seek_sample(now_seconds)
+                || self
+                    .playback_coordination
+                    .awaiting_seek_echo(&self.session, now_seconds))
+        {
             self.session.model.playback.behind_first_detected_at_seconds = None;
             return Ok(());
         }

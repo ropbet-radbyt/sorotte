@@ -253,6 +253,40 @@ fn predecessor_command_failure_does_not_block_the_selected_successor() {
 }
 
 #[test]
+fn publishing_an_already_loaded_file_keeps_the_physical_restart_baseline() {
+    let mut runtime = selection_runtime(false);
+    let mut started = paused_transport(1, 0.2, PlayerTransportPhase::ReadyPaused, 1.0);
+    started.playback_restart_sequence = Some(7);
+    runtime
+        .playback_coordination
+        .observe_transport(started, 0.2);
+    let media = LogicalMediaId::new("a.mkv").unwrap();
+    runtime
+        .prepare_playback_media_for_current_file_publication(
+            media.clone(),
+            MediaTransportKind::LocalFile,
+            0.3,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime
+            .playback_coordination
+            .coordinator
+            .load_restart_baseline(),
+        Some(0)
+    );
+    // A real reload still needs a new mpv restart.
+    runtime.prepare_playback_media(media, MediaTransportKind::LocalFile, 0.4);
+    assert_eq!(
+        runtime
+            .playback_coordination
+            .coordinator
+            .load_restart_baseline(),
+        Some(7)
+    );
+}
+
+#[test]
 fn republishing_the_predecessor_file_does_not_rebind_its_carried_observations() {
     let mut runtime = selection_runtime(true);
     runtime

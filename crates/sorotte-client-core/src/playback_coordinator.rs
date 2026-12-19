@@ -1274,10 +1274,23 @@ impl PlaybackCoordinator {
         self.observe_with_seek_preparation_evidence(observation, true, false)
     }
 
+    pub(crate) fn load_restart_baseline(&self) -> Option<u64> {
+        self.media.as_ref().map(|media| media.load_restart_baseline)
+    }
+
     pub(crate) fn rebase_observation(
         &mut self,
         observation: PlayerTransportObservation,
+        load_restart_baseline: u64,
     ) -> Vec<PlaybackCoordinatorAction> {
+        // Publishing the identity of an already loaded file does not issue
+        // another load. Keep the pre-load counter so its first Play can
+        // complete using the restart mpv already reported for this file.
+        if let Some(media) = self.media.as_mut()
+            && media.generation == observation.media_generation
+        {
+            media.load_restart_baseline = load_restart_baseline;
+        }
         self.observe_with_seek_preparation_evidence(observation, true, true)
     }
 
@@ -2443,9 +2456,9 @@ impl PlaybackCoordinator {
                             > self.config.position_tolerance_seconds
                     })
             });
-            if observed.logical_pause == Some(true) {
-                self.completed_seek_restart_baseline = Some(observed.playback_restart_sequence);
-            }
+            // complete_observed_commands records the restart counter from
+            // dispatch. Refill can finish after mpv's only playback-restart.
+            // An already-aligned target without a seek needs no new restart.
             self.desired_seek_satisfied_revision = (!paused_alignment_needed).then_some(revision);
             self.finish_seek_preparation(SeekPreparationTerminalOutcome::Ready);
             if self.desired.is_some_and(|desired| !desired.paused) {

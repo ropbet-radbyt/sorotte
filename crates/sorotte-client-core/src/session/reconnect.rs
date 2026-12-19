@@ -271,6 +271,15 @@ impl ClientSession {
             self.apply_state_at(inbound_state.clone(), Some(received_at_seconds));
         }
 
+        let ping = Self::response_ping(&inbound_state, client_latency_calculation, client_rtt);
+        self.with_ignore_counters(StatePayload::new().with_ping(ping))
+    }
+
+    fn response_ping(
+        inbound_state: &ClientStateUpdate,
+        client_latency_calculation: f64,
+        client_rtt: f64,
+    ) -> PingPayload {
         let mut ping = PingPayload::new()
             .with_client_latency_calculation(client_latency_calculation)
             .with_client_rtt(client_rtt);
@@ -283,7 +292,10 @@ impl ClientSession {
             ping = ping.with_latency_calculation(latency_calculation);
         }
 
-        let mut response = StatePayload::new().with_ping(ping);
+        ping
+    }
+
+    fn with_ignore_counters(&mut self, mut response: StatePayload) -> StatePayload {
         if self.model.playback.server_ignoring_on_the_fly != 0
             || self.model.playback.client_ignoring_on_the_fly != 0
         {
@@ -549,42 +561,22 @@ impl ClientSession {
         self.model.playback.local_position = Some(local_position);
         self.model.playback.local_paused = Some(local_paused);
 
-        let mut ping = PingPayload::new()
-            .with_client_latency_calculation(client_latency_calculation)
-            .with_client_rtt(client_rtt);
-        if let Some(latency_calculation) = inbound_state
-            .ping
-            .as_ref()
-            .and_then(|ping| ping.latency_calculation)
-            && latency_calculation != 0.0
-        {
-            ping = ping.with_latency_calculation(latency_calculation);
-        }
-        response.ping = Some(ping);
+        response.ping = Some(Self::response_ping(
+            &inbound_state,
+            client_latency_calculation,
+            client_rtt,
+        ));
 
         if state_change {
-            self.model.playback.client_ignoring_on_the_fly = self
-                .model
-                .playback
-                .client_ignoring_on_the_fly
-                .saturating_add(1);
+            self.advance_local_transport_counter();
         }
+        self.with_ignore_counters(response)
+    }
 
-        if self.model.playback.server_ignoring_on_the_fly != 0
-            || self.model.playback.client_ignoring_on_the_fly != 0
-        {
-            let mut ignore = IgnoringOnTheFlyPayload::new();
-            if self.model.playback.server_ignoring_on_the_fly != 0 {
-                ignore = ignore.with_server(self.model.playback.server_ignoring_on_the_fly);
-                self.model.playback.server_ignoring_on_the_fly = 0;
-            }
-            if self.model.playback.client_ignoring_on_the_fly != 0 {
-                ignore = ignore.with_client(self.model.playback.client_ignoring_on_the_fly);
-            }
-            response.ignoring_on_the_fly = Some(ignore);
-        }
-
-        response
+    pub(super) fn advance_local_transport_counter(&mut self) -> u32 {
+        let counter = &mut self.model.playback.client_ignoring_on_the_fly;
+        *counter = counter.saturating_add(1);
+        *counter
     }
 
     fn stage_pending_playstate_transport_evidence(

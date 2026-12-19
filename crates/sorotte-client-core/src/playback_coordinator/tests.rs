@@ -3694,6 +3694,41 @@ fn transient_ready_paused_waits_for_delayed_refill_and_its_release() {
 }
 
 #[test]
+fn refill_does_not_require_an_extra_restart_after_the_seek_completed() {
+    let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+    begin_fetch_required_seek(&mut coordinator, generation, 1, 40.0);
+    let actions = coordinator.observe(
+        PlayerTransportObservation::new(generation, 1.1)
+            .with_phase(PlayerTransportPhase::ReadyPaused)
+            .with_position(40.0)
+            .with_logical_pause(true)
+            .with_cache_pause(false)
+            .with_seeking(false)
+            .with_seekable(true)
+            .with_restart_sequence(1)
+            .with_buffered_ahead_seconds(5.0),
+    );
+    assert_eq!(
+        coordinator.last_seek_preparation_terminal_outcome(),
+        Some(SeekPreparationTerminalOutcome::Ready)
+    );
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            PlaybackCoordinatorAction::Execute {
+                command: CoordinatorPlayerCommand::Play(PlayerPlayIntent::StartAfterSeek {
+                    baseline_restart_sequence: 0
+                }),
+                ..
+            }
+        )),
+        "{actions:?}"
+    );
+    coordinator.observe(playing(generation, 1.2, 40.1).with_restart_sequence(1));
+    assert_eq!(coordinator.desired_revision_pending(), None);
+}
+
+#[test]
 fn target_scoped_headroom_must_cross_the_configured_threshold() {
     let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
     begin_fetch_required_seek(&mut coordinator, generation, 1, 40.0);

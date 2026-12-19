@@ -28,6 +28,10 @@ const library = createLibrary(sourcesChanged, () => {
 const folders = createFolders(sourcesChanged);
 
 function send(message) {
+    if (Array.isArray(message)) {
+        for (const frame of message) send(frame);
+        return;
+    }
     if (message && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 
@@ -99,16 +103,17 @@ function clearMedia(warning) {
     note(warning);
 }
 
-function requestPlayback(paused, position, seek = false) {
+function requestPlayback(paused, position, seek = false, replay = false) {
     if (!connected() || !player.media || !player.target) return;
     const target = Math.max(0, Math.min(position, player.video.duration));
-    for (const frame of call("transport", { paused, position: target, seek })) send(frame);
+    send(call("transport", { paused, position: target, seek, replay }));
 }
 
 function toggle() {
     if (player.target) {
         const replay = player.video.ended;
-        requestPlayback(replay ? false : !player.target.paused, replay ? 0 : player.video.currentTime, replay);
+        if (replay) requestPlayback(false, 0, true, true);
+        else requestPlayback(!player.target.paused, player.video.currentTime);
     }
 }
 
@@ -298,7 +303,7 @@ function resolveCurrent(skipLocal = false) {
     const current = () => lookup === request && connected() && !player.selection;
     async function match() {
         hint("Checking your media folders…");
-        let outcome = skipLocal ? {} : await folders.match(video);
+        let outcome = skipLocal ? {} : await folders.match(video, request.controller.signal);
         if (!current()) return;
         if (source(Boolean(outcome.copy)) === "plex") {
             hint("Looking on " + library.server + "…");

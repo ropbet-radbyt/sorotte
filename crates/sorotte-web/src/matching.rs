@@ -8,9 +8,10 @@ use sorotte_client_core::media_resolution::{
 use sorotte_media_match::ExactMatches;
 use sorotte_player_api::LocalFileUpdate;
 use sorotte_plex::{
-    PlexMediaSearchResult, PlexMediaType, PlexPartSelectionHint, PlexPlayablePart, PlexPlaylistUri,
-    choose_file_path_media_match, format_plex_playlist_uri, parse_plex_playlist_uri,
-    seconds_to_millis, select_video_part, size_match_duration,
+    FileSearchDecision, PlexMediaSearchResult, PlexMediaType, PlexPartSelectionHint,
+    PlexPlayablePart, PlexPlaylistUri, file_search_decision, format_plex_playlist_uri,
+    parse_plex_playlist_uri, seconds_to_millis, select_video_part, size_match_duration,
+    unique_size_match,
 };
 
 pub fn basename(path: &str) -> &str {
@@ -160,6 +161,7 @@ pub struct Target {
     name: String,
     #[serde(default)]
     aliases: Vec<String>,
+    reference: Option<Reference>,
     #[serde(default)]
     size: u64,
     #[serde(default)]
@@ -174,6 +176,7 @@ pub struct Local {
     size: u64,
     root: usize,
     depth: usize,
+    duration: Option<u64>,
 }
 
 pub fn local(target: Target, files: Vec<Local>) -> Value {
@@ -194,6 +197,19 @@ pub fn local(target: Target, files: Vec<Local>) -> Value {
     match hits.finish() {
         Some(hit) if hit.count == 1 => json!({"index":hit.candidate}),
         Some(_) => json!({"ambiguous":true}),
+        None if target.reference.is_some_and(|r| r.valid())
+            && target.size > 0
+            && target.duration > 0 =>
+        {
+            let candidates = files
+                .iter()
+                .enumerate()
+                .filter(|(_, file)| file.size == target.size)
+                .collect::<Vec<_>>();
+            let hit = unique_size_match(&candidates, target.duration, |(_, file)| file.duration);
+            json!({"index": hit.map(|(index, _)| index), "trySize": candidates.is_empty(),
+                "ambiguous": candidates.len() > 1})
+        }
         None => json!({"ambiguous":false}),
     }
 }
@@ -250,10 +266,11 @@ pub fn parts(target: Target, parts: Vec<Part>, mode: Search) -> Value {
         return json!({});
     }
     if mode == Search::MediaSize {
-        let unique = parts.len() == 1
-            && target.size != 0
-            && parts[0].size == target.size
-            && size_match_duration(Some(parts[0].duration), target.duration);
+        let unique = target.size != 0
+            && unique_size_match(&parts, target.duration, |part| {
+                (part.size == target.size).then_some(part.duration)
+            })
+            .is_some();
         return json!({"index": unique.then_some(0)});
     }
     let mut candidates = parts
@@ -266,9 +283,6 @@ pub fn parts(target: Target, parts: Vec<Part>, mode: Search) -> Value {
                     || size_match_duration(Some(p.duration), target.duration))
         })
         .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        return json!({"trySize": mode == Search::File && target.size > 0 && target.duration > 0});
-    }
     if mode == Search::File {
         let results = candidates
             .iter()
@@ -282,12 +296,18 @@ pub fn parts(target: Target, parts: Vec<Part>, mode: Search) -> Value {
                 file_paths: vec![p.name.clone()],
             })
             .collect::<Vec<_>>();
-        let Some(item) =
-            choose_file_path_media_match(&LocalFileUpdate::new(&target.name), &results)
-        else {
-            return json!({});
-        };
-        candidates.retain(|(_, p)| p.key == item.rating_key);
+        match file_search_decision(
+            &LocalFileUpdate::new(&target.name),
+            &results,
+            Some(target.size),
+            Some(target.duration),
+        ) {
+            FileSearchDecision::Matched(item) => {
+                candidates.retain(|(_, p)| p.key == item.rating_key)
+            }
+            FileSearchDecision::SearchSize { .. } => return json!({"trySize": true}),
+            FileSearchDecision::Missing | FileSearchDecision::Ambiguous => return json!({}),
+        }
     }
     let Some((_, first)) = candidates.first() else {
         return json!({});

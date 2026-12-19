@@ -4,13 +4,12 @@ use crate::matching::{self, Media, Target};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sorotte_client_core::{
-    ClientPingMetrics, ClientRuntimeAction as Action, ClientSession, PrivacyMode,
-    SYNCPLAY_COMPAT_VERSION, SYNCPLAY_WIRE_VERSION, YoutubeVideo,
+    ClientSession, DirectPlayback, PrivacyMode, SYNCPLAY_COMPAT_VERSION, SYNCPLAY_WIRE_VERSION,
+    YoutubeVideo,
 };
 use sorotte_protocol::{
-    HelloPayload, IgnoringOnTheFlyPayload, PingPayload, PlaylistIndexPayload, PlaystatePayload,
-    ProtocolMessage as Message, ReadyPayload, SetPayload, StatePayload, decode_message_line_items,
-    is_sorotte_plex_playlist_uri, playlist_change_with_plex_sidecar, syncplay_playlist_file_name,
+    HelloPayload, ProtocolMessage as Message, decode_message_line_items,
+    is_sorotte_plex_playlist_uri, syncplay_playlist_file_name,
 };
 use std::cell::RefCell;
 
@@ -37,6 +36,8 @@ enum Request {
         paused: bool,
         position: f64,
         seek: bool,
+        #[serde(default)]
+        replay: bool,
     },
     AddYoutube {
         url: String,
@@ -73,7 +74,7 @@ enum Request {
 #[derive(Default)]
 pub(crate) struct Browser {
     pub session: ClientSession,
-    ping: ClientPingMetrics,
+    playback: DirectPlayback,
     forward_delay: f64,
 }
 
@@ -158,7 +159,13 @@ impl Browser {
                 }
                 Value::Array(events)
             }
-            Request::List => json!(Message::list_request()),
+            Request::List => {
+                json!(
+                    session
+                        .direct_commands(&session.runtime_actions_for_local_user_list_request())
+                        .first()
+                )
+            }
             Request::Publish { file } => {
                 let payload = file.map_or_else(
                     || json!({}),
@@ -169,54 +176,32 @@ impl Browser {
                     PrivacyMode::SendRaw,
                     PrivacyMode::SendRaw,
                 );
-                self.commands(actions)
+                json!(session.direct_commands(&actions))
             }
             Request::Ready => {
                 let actions = session.runtime_actions_for_local_ready_toggle(true);
-                self.commands(actions)
+                json!(session.direct_commands(&actions).first())
             }
             Request::Chat { text } => {
                 let actions = session.runtime_actions_for_outbound_chat_message(text);
-                self.commands(actions)
+                json!(session.direct_commands(&actions).first())
             }
             Request::Transport {
                 paused,
                 position,
                 seek,
+                replay,
             } => {
-                let mut output = Vec::new();
-                if seek {
-                    let actions = session.runtime_actions_for_local_seek(position);
-                    if actions.is_empty() {
-                        return Some(json!([]));
-                    }
-                }
-                let changing =
-                    session.current_room_playstate().and_then(|p| p.paused) != Some(paused);
-                if changing {
-                    let actions = session.runtime_actions_for_local_pause_set(paused);
-                    let ready = self.commands(actions);
-                    if !ready.is_null() {
-                        output.push(ready);
-                    }
-                }
-                let session = &self.session;
-                if session.local_can_control() == Some(true)
-                    && (!changing || session.local_paused() == Some(paused))
-                {
-                    let p = session.with_current_transport_revision(
-                        PlaystatePayload::new()
-                            .with_position(position)
-                            .with_paused(paused)
-                            .with_do_seek(seek),
-                    );
-                    output.push(json!(Message::state(StatePayload::new().with_playstate(p))));
-                }
-                Value::Array(output)
+                let change = if replay {
+                    Some(false)
+                } else {
+                    (!seek).then_some(paused)
+                };
+                json!(self.playback.request(session, position, seek, change))
             }
             Request::Select { index } => {
                 let actions = session.runtime_actions_for_local_playlist_index_set(index);
-                self.commands(actions)
+                json!(session.direct_commands(&actions).first())
             }
             Request::AddYoutube { url } => {
                 let Some(video) = YoutubeVideo::from_playlist_url(&url) else {
@@ -224,14 +209,6 @@ impl Browser {
                         json!({"error": "Paste a link to one YouTube video. Live links and playlist imports are unsupported."}),
                     );
                 };
-                if session.current_room_playlist().is_some_and(|p| {
-                    p.files
-                        .iter()
-                        .filter_map(|key| YoutubeVideo::from_playlist_url(key))
-                        .any(|entry| entry.id() == video.id())
-                }) {
-                    return Some(json!({"error":"That video is already in the room playlist."}));
-                }
                 self.append(vec![video.watch_url()])
             }
             Request::Append { files } => {
@@ -274,59 +251,18 @@ impl Browser {
             .current_room_playlist()
             .map(|p| p.files.clone())
             .unwrap_or_default();
-        let mut added = Vec::new();
-        for (index, key) in files.into_iter().enumerate() {
-            if !next.contains(&key) {
-                added.push((key.clone(), index));
-                next.push(key);
-            }
-        }
+        let added = sorotte_client_core::unique_playlist_additions(&next, files);
+        next.extend(added.iter().map(|(key, _)| key.clone()));
         if added.is_empty() {
             return json!({"error": "Those videos are already in the room playlist."});
         }
-        if next.len() > 250 || next.iter().map(|key| key.chars().count()).sum::<usize>() > 10000 {
+        if !sorotte_protocol::playlist_fits_limits(&next) {
             return json!({"error": "The room playlist is too long. Try adding fewer videos."});
         }
         let actions = self
             .session
             .runtime_actions_for_local_playlist_replace(next, None);
-        json!({"added": added, "message": self.commands(actions)})
-    }
-
-    // Coalesce a replacement and its initial selection into one atomic Set.
-    fn commands(&self, actions: Vec<Action>) -> Value {
-        let mut set = SetPayload::new();
-        let mut changed = false;
-        for action in actions {
-            match action {
-                Action::SetPlaylist { files } => {
-                    set = set.with_playlist_change(playlist_change_with_plex_sidecar(files, true))
-                }
-                Action::SetPlaylistIndex { index } => {
-                    let mut selection = PlaylistIndexPayload::new(index);
-                    if let (Some(expected), Some(epoch)) = (
-                        self.session.current_room_playlist().and_then(|p| p.index),
-                        self.session.current_room_playlist_canonical_epoch(),
-                    ) {
-                        selection = selection.with_expected_playlist_state(expected, epoch);
-                    }
-                    set = set.with_playlist_index(selection);
-                }
-                Action::SetFile { file } => set = set.with_file(file),
-                Action::SetReady {
-                    ready,
-                    manually_initiated,
-                } => {
-                    set = set.with_ready(
-                        ReadyPayload::new(ready).with_manually_initiated(manually_initiated),
-                    )
-                }
-                Action::SendChat { message } => return json!(Message::chat_text(message)),
-                _ => continue,
-            }
-            changed = true;
-        }
-        json!(changed.then(|| Message::set(set)))
+        json!({"added": added, "message": self.session.direct_commands(&actions).first()})
     }
 
     fn receive(&mut self, mut frame: Message, now: f64) -> Option<Value> {
@@ -347,9 +283,11 @@ impl Browser {
             }
         }
         let before = self.session.current_room_playstate_receipt_sequence();
-        self.session
-            .apply_protocol_message_at(frame.clone(), now)
-            .ok()?;
+        if !matches!(frame, Message::State(_)) {
+            self.session
+                .apply_protocol_message_at(frame.clone(), now)
+                .ok()?;
+        }
         let session = &mut self.session;
         let mut event = json!({});
         match frame {
@@ -422,36 +360,18 @@ impl Browser {
                 session.runtime_actions_for_chat_notifications_if_needed();
             }
             Message::State(msg) => {
-                self.ping.observe_inbound_state_at(&msg.state, now);
-                let mut reply = StatePayload::new();
-                if let Some(p) = msg.state.ping {
-                    let mut ack = PingPayload::new().with_client_latency_calculation(now);
-                    if let Some(t) = p.latency_calculation {
-                        ack = ack.with_latency_calculation(t);
-                    }
-                    let rtt = self.ping.client_rtt_seconds();
-                    if (0.0..30.0).contains(&rtt) {
-                        ack = ack.with_client_rtt(rtt);
-                    }
-                    reply = reply.with_ping(ack);
+                let reply = self.playback.receive(session, msg.state, now);
+                if !reply.is_empty() {
+                    event["reply"] = json!(reply);
                 }
-                if let Some(server) = msg.state.ignoring_on_the_fly.and_then(|i| i.server) {
-                    reply = reply.with_ignoring_on_the_fly(
-                        IgnoringOnTheFlyPayload::new().with_server(server),
-                    );
-                }
-                if reply.ping.is_some() || reply.ignoring_on_the_fly.is_some() {
-                    event["reply"] = json!(Message::state(reply));
-                }
-                if msg.state.playstate.is_some()
-                    && session.current_room_playstate_receipt_sequence() != before
+                if session.current_room_playstate_receipt_sequence() != before
                     && let Some(p) = session.current_room_playstate()
                     && let (Some(position), Some(paused)) = (p.position, p.paused)
                 {
                     self.forward_delay = if paused {
                         0.0
                     } else {
-                        self.ping.forward_delay_seconds().clamp(0.0, 1.0)
+                        self.playback.forward_delay_seconds()
                     };
                     event["playback"] = json!({
                         "paused": paused,

@@ -2,7 +2,7 @@
 // relying on YouTube availability or sending synthetic links to YouTube.
 const assert = require("node:assert/strict");
 
-function installPlayer() {
+function installPlayer(attempt) {
     class Player {
         constructor(element, { videoId, events }) {
             this.id = videoId;
@@ -10,7 +10,7 @@ function installPlayer() {
             this.element.title = "Sample " + videoId;
             this.seconds = 0;
             this.state = 5;
-            if (videoId === "FixtureWait") this.blockOnce = events.onAutoplayBlocked;
+            if (videoId === "FixtureWait" && attempt === 1) this.blockOnce = events.onAutoplayBlocked;
             queueMicrotask(() => videoId === "FixtureFail" ? events.onError({ data: 150 }) : events.onReady());
         }
         getVideoUrl() { return "https://www.youtube.com/watch?v=" + this.id; }
@@ -27,6 +27,10 @@ function installPlayer() {
         mute() {}
         loadVideoById({ startSeconds }) { this.seconds = startSeconds; this.playVideo(); }
         playVideo() {
+            if (this.stalled || this.id === "FixtureStop") {
+                this.state = 3;
+                return;
+            }
             if (this.blockOnce) {
                 window.awaitingRetry = true;
                 this.blockOnce();
@@ -42,22 +46,31 @@ function installPlayer() {
             this.seconds = this.getCurrentTime();
             this.state = 2;
         }
-        seekTo(seconds) { this.seconds = seconds; this.started = performance.now(); }
+        seekTo(seconds) {
+            this.seconds = seconds;
+            this.started = performance.now();
+            if (window.stallSeek) {
+                this.stalled = true;
+                this.state = 3;
+            }
+        }
     }
     window.YT = { Player };
     window.onYouTubeIframeAPIReady();
 }
 
 async function mockPlayer(page) {
+    let attempts = 0;
     await page.route("https://www.youtube.com/iframe_api", route => route.fulfill({
-        contentType: "text/javascript", body: "(" + installPlayer.toString() + ")();",
+        contentType: "text/javascript", body: "(" + installPlayer.toString() + ")(" + ++attempts + ");",
     }));
+    return () => attempts;
 }
 
 async function browserFixture(url, newPage, until) {
     const join = async name => {
         const page = await newPage();
-        await mockPlayer(page);
+        page.embedLoads = await mockPlayer(page);
         await page.goto(url + "/#room=Cued");
         await page.fill("#name", name);
         await page.click("#connect");
@@ -89,8 +102,34 @@ async function browserFixture(url, newPage, until) {
     await b.click("#toggle");
     await until("pause reaches both browsers", async () => await a.innerText("#status") === "Paused" &&
         await b.innerText("#status") === "Paused");
-    await a.close();
+    // An iframe may report the exact target while no frames arrive.
+    // The healthy peer must keep playing and only the stalled tab reloads.
+    await a.frame({ url: /sorotte-player\.localhost/ }).evaluate(() => { window.stallSeek = true; });
+    await b.click("#toggle");
+    await until("peer resumes", async () => await b.innerText("#status") === "Playing");
+    await b.locator("#position").fill("25");
+    await until("stalled target", async () => await a.innerText("#status") === "Buffering" &&
+        await position(a) >= 24);
+    await until("stalled viewer catches up to moving peer", async () =>
+        a.embedLoads() === 2 && await a.innerText("#status") === "Playing" &&
+        await position(a) > 32 && Math.abs(await position(a) - await position(b)) < 0.6, 15000);
+    assert.equal(b.embedLoads(), 1);
+    assert.equal(await a.locator("#items button").count(), 1);
     await b.close();
+
+    await a.locator(".youtube:visible").first().click();
+    await a.fill("#youtubeUrl", "https://youtu.be/FixtureStop");
+    await a.click("#youtubeForm button");
+    await a.locator("#items button").nth(1).click();
+    await a.locator("#title").getByText("Sample FixtureStop").waitFor();
+    await a.waitForSelector("#toggle:enabled");
+    await until("persistent failure fixture is cued", async () => await a.innerText("#toggle") === "Play");
+    await a.click("#toggle");
+    await a.locator("#notice").getByText(/YouTube stopped/).waitFor({ timeout: 20000 });
+    assert(await a.isVisible("#retryYoutube"));
+    assert.equal(a.embedLoads(), 4);
+    await a.close();
+    console.log("YouTube stall recovery and bounded persistent failure passed.");
     console.log("Paused YouTube join, blocked autoplay, independent enable and catch-up passed.");
 }
 
@@ -122,6 +161,16 @@ async function youtubeFixture(page, desktop, command, until) {
         await command("get_property", "path") === "https://www.youtube.com/watch?v=FixtureTwo2");
     await page.waitForSelector("#toggle:enabled");
     const current = async () => Number(await page.inputValue("#position"));
+    await until("recovery from unavailable YouTube track", async () => {
+        const prop = key => command("get_property", key).catch(() => null);
+        const position = await prop("time-pos");
+        return await prop("user-data/sorotte-test-attempts") === 2 &&
+            Number.isFinite(position) && position < 1 && await prop("eof-reached") === false;
+    });
+    const options = await command("get_property", "options/ytdl-raw-options");
+    assert(Object.hasOwn(options, "check-formats"));
+    assert.equal(await page.locator("#items button").count(), 3);
+    assert(await current() < 1);
     await until("mpv ready for YouTube", async () =>
         (await page.locator("#people li").filter({ hasText: "Desktop" }).innerText()).includes("FixtureTwo2") &&
         await command("get_property", "pause"));
@@ -130,7 +179,16 @@ async function youtubeFixture(page, desktop, command, until) {
         (await page.innerText("#status")) === "Playing" && !(await command("get_property", "pause")) &&
         await current() > 1.5 && Math.abs(await current() - await command("get_property", "time-pos")) < 0.7);
     await command("set_property", "pause", true);
-    await until("desktop paused YouTube", async () => await page.innerText("#status") === "Paused");
+    let pausedSince;
+    await until("desktop paused YouTube", async () => {
+        if (await page.innerText("#status") !== "Paused" || !await command("get_property", "pause") ||
+            Math.abs(await current() - await command("get_property", "time-pos")) > 0.35) {
+            pausedSince = undefined;
+            return false;
+        }
+        pausedSince ??= performance.now();
+        return performance.now() - pausedSince > 400;
+    });
     const target = await current() + 10;
     await page.click("#ahead");
     await until("paused YouTube seek on both players", async () =>
