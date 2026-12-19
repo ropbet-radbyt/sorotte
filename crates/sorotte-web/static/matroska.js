@@ -46,17 +46,22 @@ function* subtitles(cluster, track, scale) {
     let base = 0;
     for (const [id, body] of children(cluster)) {
         if (id === 0xe7) base = number(body);
-        if (id !== 0xa0) continue;
-        const group = new Map(children(body));
-        const block = group.get(0xa1), duration = number(group.get(0x9b));
-        if (!block || !duration) continue;
+        if (id !== 0xa0 && !(track.pgs && id === 0xa3)) continue;
+        const group = id === 0xa0 ? new Map(children(body)) : null;
+        const block = group ? group.get(0xa1) : body, duration = number(group?.get(0x9b));
+        if (!block || (!duration && !track.pgs)) continue;
         const { value, next } = vint(block, 0);
-        if (value !== track.id || block.length <= next + 3 || block.length > 65536) continue;
+        if (value !== track.id || block.length <= next + 3 || block.length > (track.pgs ? 1048576 : 65536)) continue;
         const offset = new DataView(block.buffer, block.byteOffset).getInt16(next);
         const start = (base + offset) * scale;
+        if (track.pgs) {
+            yield { start, packet: block.slice(next + 3) };
+            continue;
+        }
         let text = string(block.subarray(next + 3));
+        const fields = track.assHeader ? text.split(",") : null;
         if (track.ass) text = text.split(",").slice(8).join(",");
-        yield { start, end: start + duration * scale, text };
+        yield { start, end: start + duration * scale, text, fields };
     }
 }
 
@@ -88,15 +93,31 @@ export async function matroska(copy, signal) {
     const find = id => top.get(id) || element(index.get(id), id);
     const info = new Map(children(await find(0x1549a966)));
     const scale = (number(info.get(0x2ad7b1)) || 1000000) / 1e9;
+    let fontData;
+    async function attachments() {
+        const fonts = [];
+        if (!index.has(0x1941a469) && !top.has(0x1941a469)) return fonts;
+        for (const [id, file] of children(await find(0x1941a469))) {
+            if (id !== 0x61a7) continue;
+            const fields = new Map(children(file)), data = fields.get(0x465c);
+            if (data && /\.(otf|ttf|woff2?)$/i.test(string(fields.get(0x466e)))) fonts.push(data);
+            if (fonts.length >= 48) break;
+        }
+        return fonts;
+    }
+    const fonts = () => fontData ??= attachments().catch(() => []);
     const tracks = [];
     for (const [id, data] of children(await find(0x1654ae6b))) {
         if (id !== 0xae) continue;
         const fields = new Map(children(data));
         const codec = string(fields.get(0x86));
-        if (!["S_TEXT/ASS", "S_TEXT/SSA", "S_TEXT/UTF8"].includes(codec) || fields.has(0x6d80)) continue;
+        const pgs = codec === "S_HDMV/PGS";
+        if ((!pgs && !["S_TEXT/ASS", "S_TEXT/SSA", "S_TEXT/UTF8"].includes(codec)) || fields.has(0x6d80)) continue;
         const language = string(fields.get(0x22b59c));
         const label = [language, string(fields.get(0x536e)), codec.slice(7)].filter(Boolean).join(" · ");
-        tracks.push({ label, language, ass: codec !== "S_TEXT/UTF8", id: number(fields.get(0xd7)), load });
+        const ass = !pgs && codec !== "S_TEXT/UTF8";
+        const assHeader = ass && fields.has(0x63a2) ? string(fields.get(0x63a2)) : null;
+        tracks.push({ label, language, pgs, ass, assHeader, fonts, id: number(fields.get(0xd7)), load });
     }
     let clusters;
     async function load(video, track, add, active) {
@@ -116,6 +137,11 @@ export async function matroska(copy, signal) {
         const seen = new Set();
         while (active()) {
             const now = video.currentTime;
+            if (track.pgs) {
+                clusters.forEach(([at, time], i) => {
+                    if (time > now + 50 || (clusters[i + 1]?.[1] ?? Infinity) < now - 50) seen.delete(at);
+                });
+            }
             const next = clusters.find(([at, time], i) => !seen.has(at) && time < now + 12 &&
                 (clusters[i + 1]?.[1] ?? Infinity) >= now - 10);
             if (!next) {

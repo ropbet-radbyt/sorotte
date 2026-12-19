@@ -22,6 +22,8 @@ enum Request {
         room: String,
         #[serde(default)]
         reconnect: bool,
+        #[serde(default)]
+        remote: bool,
     },
     Receive {
         line: String,
@@ -31,6 +33,17 @@ enum Request {
         file: Option<Media>,
     },
     Ready,
+    Timeline {
+        key: String,
+        state: sorotte_plex::PlexTimelineState,
+        time: f64,
+        duration: f64,
+        now: f64,
+        previous: Option<(sorotte_plex::PlexTimelineState, u64, f64)>,
+    },
+    Control {
+        password: String,
+    },
     Retry {
         attempt: u32,
     },
@@ -42,6 +55,8 @@ enum Request {
         forward: bool,
         slow: bool,
         threshold: f64,
+        rewind_at: Option<f64>,
+        forward_at: Option<f64>,
         start: Option<sorotte_protocol::PlaybackBarrierPolicy>,
         buffering: sorotte_protocol::RoomBufferingPolicy,
     },
@@ -187,6 +202,7 @@ impl Browser {
                 name,
                 room,
                 reconnect,
+                remote,
             } => {
                 let mut features = json!({
                     "chat": true, "readiness": true, "sharedPlaylists": true,
@@ -195,7 +211,11 @@ impl Browser {
                 });
                 let offered = features.as_object_mut()?;
                 ClientSession::advertise_readiness_v2(offered);
-                ClientSession::advertise_playback_barrier_v1(offered);
+                // A control-only tab has no player to prepare. The server
+                // excludes clients without this capability from the barrier.
+                if !remote {
+                    ClientSession::advertise_playback_barrier_v1(offered);
+                }
                 ClientSession::advertise_participant_status_v1(offered);
                 let mut hello = HelloPayload::new(&name, &room, SYNCPLAY_WIRE_VERSION)
                     .with_realversion(SYNCPLAY_COMPAT_VERSION)
@@ -236,6 +256,8 @@ impl Browser {
                 forward,
                 slow,
                 threshold,
+                rewind_at,
+                forward_at,
                 start,
                 buffering,
             } => {
@@ -246,6 +268,14 @@ impl Browser {
                         fastforward_on_desync: forward,
                         slow_on_desync: slow,
                         slowdown_threshold_seconds: threshold.clamp(0.2, 5.),
+                        rewind_threshold_seconds: rewind_at
+                            .unwrap_or(DesyncCorrectionConfig::default().rewind_threshold_seconds)
+                            .clamp(0.5, 60.),
+                        fastforward_threshold_seconds: forward_at
+                            .unwrap_or(
+                                DesyncCorrectionConfig::default().fastforward_threshold_seconds,
+                            )
+                            .clamp(0.5, 60.),
                         ..Default::default()
                     });
                 self.runtime
@@ -320,6 +350,41 @@ impl Browser {
                     events.push(self.receive(frame, now)?);
                 }
                 Value::Array(events)
+            }
+            Request::Timeline {
+                key,
+                state,
+                time,
+                duration,
+                now,
+                previous,
+            } => {
+                let time_millis = sorotte_plex::seconds_to_millis(time)?;
+                // Each browser reporter is scoped to one verified Plex item.
+                if let Some((last, at, when)) = previous
+                    && !state.should_report(
+                        last,
+                        false,
+                        time_millis.abs_diff(at),
+                        std::time::Duration::try_from_secs_f64(now - when).ok(),
+                    )
+                {
+                    return Some(Value::Null);
+                }
+                let report = sorotte_plex::PlexTimelineReport {
+                    rating_key: key,
+                    state,
+                    time_millis,
+                    duration_millis: sorotte_plex::seconds_to_millis(duration),
+                };
+                json!({"query":report.query(), "previous": [state, time_millis, now]})
+            }
+            Request::Control { password } => {
+                let room = session.room()?.to_owned();
+                self.runtime
+                    .run_request_controller_auth(room, password)
+                    .ok()?;
+                json!(self.runtime.drain_direct_messages())
             }
             Request::List => {
                 json!(
@@ -473,6 +538,8 @@ impl Browser {
                     "username": session.username(),
                     "room": {"name": session.room()},
                     "features": {
+                        "managedRooms": session.server_managed_rooms_supported(),
+                        "controlled": session.room().is_some_and(ClientSession::is_controlled_room_name),
                         "chat": caps.chat,
                         "sharedPlaylists": caps.shared_playlists,
                         "sorottePlexPlaylistUris": caps.plex_playlist_uris,
@@ -483,7 +550,16 @@ impl Browser {
             }
             Message::Set(msg) => {
                 let set = msg.set;
-                if set.user.is_some() || set.ready.is_some() {
+                if let Some(created) = &set.new_controlled_room {
+                    event["createdRoom"] = json!(created.room_name);
+                }
+                if let Some(auth) = &set.controller_auth
+                    && auth.user.as_deref() == session.username()
+                    && auth.room.as_deref() == session.room()
+                {
+                    event["authorized"] = json!(auth.success);
+                }
+                if set.user.is_some() || set.ready.is_some() || set.controller_auth.is_some() {
                     event["refresh"] = json!(true);
                 }
                 if set.playlist_change.is_some() || set.playlist_index.is_some() {
@@ -534,6 +610,17 @@ impl Browser {
                 }
             }
             Message::List(_) => {
+                event["rooms"] = Value::Array(
+                    session
+                        .room_names()
+                        .into_iter()
+                        .map(|name| {
+                            json!({"name": name, "count": session.usernames_in_room(&name).len(),
+                           "controlled": ClientSession::is_controlled_room_name(&name)})
+                        })
+                        .collect(),
+                );
+                event["canControl"] = json!(session.local_can_control());
                 let mut users = serde_json::Map::new();
                 for name in session.usernames_in_room(session.room()?) {
                     let file = session.user_file_name(&name).map(|filename| {
@@ -545,7 +632,7 @@ impl Browser {
                     });
                     users.insert(
                         name.clone(),
-                        json!({"isReady": session.user_ready(&name), "file": file}),
+                        json!({"isReady": session.user_ready(&name), "file": file, "controller":session.user_controller(&name)}),
                     );
                 }
                 event["users"] = Value::Object(users);
@@ -584,6 +671,12 @@ impl Browser {
             let _ = self.runtime.run_reconnect_playlist_restore_if_needed();
             self.runtime.drain_reconnect_notifications();
         }
+        let _ = self.runtime.run_controller_auth_notifications_if_needed();
+        self.runtime.drain_controller_auth_notifications();
+        let _ = self
+            .runtime
+            .run_controlled_room_creation_notifications_if_needed();
+        self.runtime.drain_controlled_room_creation_notifications();
         let _ = self.runtime.run_user_change_notifications_if_needed();
         self.runtime.drain_user_change_notifications();
         Some(event)

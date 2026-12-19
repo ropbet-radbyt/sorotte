@@ -116,6 +116,10 @@ dialog .actions{margin-top:16px}
 #folderDrop p{color:#b7d1d4;max-width:360px}
 #addFolder{margin:4px 0}
 .remember{display:flex;gap:8px;align-items:center;cursor:pointer;color:var(--light);margin:0;font-weight:500}
+.remoteOption{margin:16px 0 0}
+#session.remote :is(#mute,#volume,#full,#ready,#empty .actions,#addFiles,#addPlex){display:none}
+#session.remote #empty{position:relative;flex:1;min-height:180px}
+#session.remote #stage{aspect-ratio:auto}
 .remember input[type=checkbox]{flex:none;width:16px;height:16px;margin:0;accent-color:var(--mint)}
 #sources .sharing,#sources details,#plexPreference{margin-top:14px}
 #sources summary{color:var(--mint);cursor:pointer;width:fit-content}
@@ -192,3 +196,15 @@ header:has(#roomBar:not([hidden])){height:auto;flex-wrap:wrap;padding:12px 0}
 #tracks button{font-size:13px}
 .phase{font-size:12px;color:var(--mint)}
 @media(max-width:670px){header{height:auto;padding:12px 0;flex-wrap:wrap;gap:6px}header button{font-size:13px;padding:7px}#roomBar{margin-left:auto}}
+
+#roomsDialog form{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end;margin-bottom:20px}
+#roomsDialog form>p{grid-column:1/-1;margin:0}
+#roomsDialog input{min-width:0}
+#roomList{display:grid;gap:6px}
+#roomList button{display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;overflow-wrap:anywhere}
+#roomList small{white-space:nowrap}
+@media(max-width:570px){#roomsDialog form{grid-template-columns:1fr}#roomBar{flex-wrap:wrap}}
+
+.libassjs-canvas-parent{pointer-events:none;flex:0 0 0;z-index:1}
+
+.pgs{position:absolute;left:0;width:100%;object-fit:contain;pointer-events:none}

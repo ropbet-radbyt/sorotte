@@ -188,6 +188,12 @@ test("only a replacement socket for the same viewer in the same room returns the
     }
 });
 
+test("a remote receives participant status without offering a playback barrier", () => {
+    const { features } = call("join", { name: "Remote", room: "Movies", remote: true }).Hello;
+    assert.equal(features.sorotteParticipantStatusV1, true);
+    assert.equal(features.sorottePlaybackBarrierV1, undefined);
+});
+
 test("a guest uses its offered readiness mode and keeps the pre-Hello playlist and epoch", () => {
     const request = call("join", { name: "Viewer", room: "Movies" });
     assert.equal(request.Hello.features.sorotteReadinessV2, true);
@@ -373,4 +379,110 @@ test("a reused counter on the same revision cannot authorize delayed Play", () =
         ignoringOnTheFly: { server: 8, client: 1 },
     } });
     assert.ok(!stale.reply.some(frame => frame.State?.playstate));
+});
+
+test("watch reporting shares the desktop pause, seek, stop and heartbeat policy", async () => {
+    const tick = (state, time, now, previous) => call("timeline", { key: "99", state, time, now, duration: 90, previous });
+    const first = tick("playing", 2.5, 0);
+    assert.deepEqual(Object.fromEntries(first.query), { ratingKey: "99", state: "playing", time: "2500", duration: "90000" });
+    assert.equal(tick("playing", 3, 1, first.previous), null);
+    assert(tick("playing", 3, 10, first.previous));
+    assert(tick("playing", 19, 1, first.previous));
+    const paused = tick("paused", 3, 1, first.previous);
+    assert(tick("stopped", 3, 1, paused.previous));
+    const { streamOptions } = await import("../crates/sorotte-web/static/plex-playback.js");
+    const args = streamOptions({ plex: { key: "99" }, mediaIndex: 2, quality: "720", client: "test" }, "session");
+    assert.equal(args.get("mediaIndex"), "2");
+    assert.equal(args.get("videoResolution"), "1280x720");
+    assert.equal(args.get("path"), "/library/metadata/99");
+    assert(!args.has("X-Plex-Token"));
+});
+
+test("watch progress only starts on playback and sends ordered events to the selected Plex server", async t => {
+    const { progress } = await import("../crates/sorotte-web/static/plex-playback.js");
+    const sent = [];
+    const original = globalThis.fetch;
+    t.after(() => { globalThis.fetch = original; });
+    globalThis.fetch = async (input, options) => {
+        sent.push({ url: new URL(input), options });
+        return { ok: true };
+    };
+    const reporter = progress({
+        plex: { key: "99" }, client: "test",
+        url: "https://test.plex.direct/library/parts/1/episode?X-Plex-Token=private",
+    }, assert.fail);
+    const video = { paused: true, currentTime: 1, duration: 120, readyState: 3 };
+    reporter.sample(video);
+    reporter.stop();
+    video.paused = false;
+    reporter.sample(video);
+    reporter.sample(video);
+    video.paused = true;
+    reporter.sample(video);
+    reporter.stop();
+    reporter.stop();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(sent.map(({url}) => url.searchParams.get("state")), ["playing", "paused", "stopped"]);
+    for (const { url, options } of sent) {
+        assert.equal(url.origin + url.pathname, "https://test.plex.direct/:/timeline");
+        assert.equal(url.searchParams.get("ratingKey"), "99");
+        assert.equal(options.headers["X-Plex-Token"], "private");
+        assert.equal(options.redirect, "error");
+        assert(!url.searchParams.has("X-Plex-Token"));
+    }
+});
+
+test("Plex conversion obtains a decision, confines tokens to that server and stops once", async t => {
+    const { transcode } = await import("../crates/sorotte-web/static/plex-playback.js");
+    const original = globalThis.fetch;
+    t.after(() => {
+        globalThis.fetch = original;
+        delete globalThis.window;
+        delete globalThis.document;
+    });
+    const sent = [];
+    let engine, failures = 0;
+    class Hls {
+        static isSupported() { return true; }
+        static Events = { ERROR: "error" };
+        constructor(options) { this.options = options; engine = this; }
+        on() {}
+        loadSource(url) { this.manifest = new URL(url); }
+        attachMedia() {}
+        destroy() { this.destroyed = true; }
+    }
+    globalThis.window = Object.assign(new EventTarget(), { Hls });
+    globalThis.document = { createElement: () => ({}), head: { append: script => script.onload() } };
+    globalThis.fetch = async (input, options) => {
+        sent.push({ url: new URL(input), options });
+        return Response.json({ MediaContainer: { generalDecisionCode: 1001 } });
+    };
+    const stop = transcode({}, {
+        plex: { key: "42" }, client: "device", mediaIndex: 1, quality: "720",
+        url: "https://test.plex.direct/library/parts/2/episode?X-Plex-Token=private",
+    }, () => { failures++; });
+    assert.equal(sent.length, 1);
+    assert(sent[0].url.pathname.endsWith("/decision"));
+    assert.equal(sent[0].options.redirect, "error");
+    assert.equal(engine, undefined);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(failures, 0);
+    const session = sent[0].url.searchParams.get("session");
+    assert(session);
+    assert.equal(engine.manifest.searchParams.get("session"), session);
+    assert.equal(engine.manifest.searchParams.get("mediaIndex"), "1");
+    assert(!engine.manifest.searchParams.has("X-Plex-Token"));
+    const request = { open(method, url) { this.url = new URL(url); } };
+    const { xhrSetup } = engine.options;
+    assert.throws(() => xhrSetup(request, "https://other.plex.direct/video/:/transcode/universal/x"));
+    assert.throws(() => xhrSetup(request, "https://test.plex.direct/library/parts/3/video"));
+    assert.equal(request.url, undefined);
+    xhrSetup(request, engine.manifest.href);
+    assert.equal(request.url.searchParams.get("X-Plex-Token"), "private");
+    window.dispatchEvent(new Event("pagehide"));
+    stop();
+    assert(engine.destroyed);
+    assert.equal(sent.length, 2);
+    assert(sent[1].url.pathname.endsWith("/stop"));
+    assert.equal(sent[1].url.searchParams.get("session"), session);
 });

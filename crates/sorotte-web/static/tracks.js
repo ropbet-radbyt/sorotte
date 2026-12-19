@@ -27,16 +27,149 @@ function* externalCues(text, ass) {
 }
 function addCue(track, { start, end, text }) {
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= Math.max(0, start)) return;
-    // Plain text only, including for ASS. Never evaluate markup or load fonts.
+    // Native text fallback. Never evaluate subtitle markup.
     text = text.replace(/\{[^}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ")
         .replace(/<[^>]*>/g, "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
     if (text.trim()) track.addCue(new VTTCue(Math.max(0, start), end, text.trim()));
 }
+// Matroska stores the raw PGS segments without the 10-byte SUP timestamp.
+export function packetize(packets) {
+    const chunks = [];
+    for (const [time, packet] of packets) {
+        for (let i = 0; i + 3 <= packet.length;) {
+            const end = i + 3 + 256 * packet[i + 1] + packet[i + 2];
+            if (end > packet.length) throw Error("Truncated PGS packet");
+            const header = new Uint8Array(10);
+            header.set([0x50, 0x47]);
+            new DataView(header.buffer).setUint32(2, Math.round(time * 90000));
+            chunks.push(header, packet.subarray(i, end));
+            i = end;
+        }
+    }
+    return new Blob(chunks).arrayBuffer();
+}
+
+function bitmap(video, entry) {
+    const canvas = document.createElement("canvas");
+    canvas.className = "pgs";
+    video.after(canvas);
+    function resize() {
+        canvas.style.top = video.offsetTop + "px";
+        canvas.style.height = video.clientHeight + "px";
+    }
+    const observer = new ResizeObserver(resize);
+    observer.observe(video);
+    resize();
+    let renderer, closed = false, timer, generation = 0;
+    const packets = new Map();
+    async function render() {
+        const version = ++generation;
+        try {
+            const { PgsRenderer } = await import("/libpgs.js");
+            const bytes = entry.sup ? entry.sup.slice(0) : await packetize([...packets.values()].sort(([a], [b]) => a - b));
+            if (closed || version !== generation) return;
+            renderer ??= new PgsRenderer({ video, canvas, mode: "workerWithoutOffscreenCanvas", workerUrl: "/libpgs.worker.js" });
+            // libpgs caches index zero before the first draw. Invalidate it
+            // for the first caption and every replacement of the seek window.
+            renderer.renderAtTimestamp(-1);
+            await renderer.loadFromBuffer(bytes);
+            if (!closed) renderer.renderAtTimestamp(video.currentTime);
+        } catch {
+            if (!closed) el("notice").textContent = "Couldn’t render this bitmap subtitle.";
+        }
+    }
+    if (entry.sup) render();
+    return {
+        add({ start, packet }) {
+            for (const [key, [time]] of packets) {
+                if (Math.abs(time - video.currentTime) > 60) packets.delete(key);
+            }
+            if (packets.size >= 512) packets.delete(packets.keys().next().value);
+            // A display set may span multiple blocks with identical timestamps.
+            packets.set(packet, [start, packet]);
+            clearTimeout(timer);
+            timer = setTimeout(render, 50);
+        },
+        close() {
+            closed = true;
+            observer.disconnect();
+            clearTimeout(timer);
+            renderer?.dispose();
+            canvas.remove();
+        },
+    };
+}
+
+let libass;
+
+function timestamp(time) {
+    const cs = Math.max(0, Math.round(time * 100));
+    const two = n => String(n).padStart(2, "0");
+    return Math.floor(cs / 360000) + ":" + two(Math.floor(cs / 6000) % 60) + ":" +
+        two(Math.floor(cs / 100) % 60) + "." + two(cs % 100);
+}
+
+// Use the original ASS script header, style names, layers, timing and override
+// tags. Plain cues stay available as a fallback if the worker cannot start.
+function styled(video, entry) {
+    let renderer, closed = false, timer;
+    const urls = [];
+    const content = () => entry.assHeader + "\n" + (entry.dialogue || []).join("\n");
+    function close() {
+        closed = true;
+        clearTimeout(timer);
+        renderer?.dispose();
+        renderer = null;
+        urls.splice(0).forEach(url => URL.revokeObjectURL(url));
+    }
+    function fallback() {
+        if (closed) return;
+        close();
+        entry.track.mode = "showing";
+        el("notice").textContent = "Styled subtitles are unavailable. Showing plain text.";
+    }
+    libass ??= new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = "/subtitles-octopus.js";
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.append(script);
+    });
+    Promise.all([libass, entry.fonts?.()]).then(([, fonts]) => {
+        if (closed) return;
+        for (const font of fonts || []) urls.push(URL.createObjectURL(new Blob([font])));
+        renderer = new window.SubtitlesOctopus({
+            video, subContent: content(), workerUrl: "/subtitles-octopus-worker.js",
+            fonts: urls, maxRenderHeight: 1080, libassMemoryLimit: 32,
+            onReady() {
+                if (closed) return;
+                entry.track.mode = "hidden";
+                renderer.setCurrentTime(video.currentTime);
+            },
+            // The worker disposes itself on failure.
+            onError() { renderer = null; fallback(); },
+        });
+    }).catch(fallback);
+    return {
+        close,
+        update() {
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                if (!renderer) return;
+                renderer.setTrack(content());
+                renderer.setCurrentTime(video.currentTime);
+            }, 40);
+        },
+    };
+}
+
 export function createTracks() {
     const audio = el("audioTrack"), subtitles = el("subtitleTrack");
-    let video, controller, selected, defaultAudio;
+    let video, controller, selected, defaultAudio, style;
     function close() {
         controller?.abort();
+        style?.close();
+        style = null;
         video = selected = null;
         el("tracks").hidden = true;
         audio.onchange = subtitles.onchange = null;
@@ -56,25 +189,39 @@ export function createTracks() {
             subtitles.add(new Option(entry.label, String(options.length)));
         }
         function select() {
-            if (selected) selected.track.mode = "disabled";
+            style?.close();
+            style = null;
+            if (selected) {
+                selected.loading = null;
+                selected.track.mode = "disabled";
+            }
             selected = null;
             const entry = options[Number(subtitles.value) - 1];
             if (!entry) return;
             entry.track.mode = "showing";
             selected = entry;
-            if (entry.load && !entry.started) {
-                entry.started = true;
+            if (entry.assHeader) style = styled(current, entry);
+            if (entry.pgs) style = bitmap(current, entry);
+            if (entry.load) {
+                const loading = entry.loading = Symbol();
                 entry.seen ??= new Set();
                 entry.load(current, entry, cue => {
+                    if (cue.packet) return style?.add(cue);
                     const key = JSON.stringify(cue);
                     if (!entry.seen.has(key)) {
                         entry.seen.add(key);
                         addCue(entry.track, cue);
+                        if (cue.fields && entry.assHeader) {
+                            const [, layer, ...rest] = cue.fields;
+                            (entry.dialogue ??= []).push("Dialogue: " + [layer, timestamp(cue.start),
+                                timestamp(cue.end), ...rest].join(","));
+                            style?.update();
+                        }
                     }
-                }, () => !signal.aborted && selected === entry)
+                }, () => !signal.aborted && entry.loading === loading)
                     .catch(() => {
-                        if (!signal.aborted) el("notice").textContent = "Couldn’t read this subtitle index. Try an external subtitle file.";
-                    }).finally(() => { entry.started = false; });
+                        if (!signal.aborted && entry.loading === loading) el("notice").textContent = "Couldn’t read this subtitle index. Try an external subtitle file.";
+                    });
             }
         }
         subtitles.onchange = () => {
@@ -92,7 +239,9 @@ export function createTracks() {
         };
         for (const track of current.textTracks) addNative(track);
         current.textTracks.addEventListener("addtrack", e => addNative(e.track), { signal });
-        if (/\.mkv$/i.test(copy.name) || (copy.plex && /\.mkv$/i.test(new URL(copy.url).pathname))) {
+        // Opening the original part while Plex is converting it can retire
+        // an active HLS session. Use Plex output or an external file instead.
+        if (!copy.transcoding && (/\.mkv$/i.test(copy.name) || (copy.plex && /\.mkv$/i.test(new URL(copy.url).pathname)))) {
             matroska(copy, signal).then(entries => {
                 if (signal.aborted) return;
                 for (const entry of entries) {
@@ -112,6 +261,16 @@ export function createTracks() {
             event.target.value = "";
             if (!file) return;
             try {
+                if (/\.sup$/i.test(file.name)) {
+                    if (file.size > 64 * 1024 * 1024) throw Error();
+                    const sup = await file.arrayBuffer();
+                    if (signal.aborted) return;
+                    if (new DataView(sup).getUint16(0) !== 0x5047) throw Error();
+                    append({ label: file.name, track: current.addTextTrack("subtitles", file.name), pgs: true, sup });
+                    subtitles.value = String(options.length);
+                    select();
+                    return;
+                }
                 if (file.size > 8 * 1024 * 1024) throw Error();
                 const text = await file.text();
                 if (signal.aborted) return;
@@ -119,11 +278,11 @@ export function createTracks() {
                 track.mode = "hidden";
                 for (const cue of externalCues(text, /\.(ass|ssa)$/i.test(file.name))) addCue(track, cue);
                 if (!track.cues.length) throw Error();
-                append({ label: file.name, track });
+                append({ label: file.name, track, assHeader: /\.(ass|ssa)$/i.test(file.name) ? text : null });
                 subtitles.value = String(options.length);
                 select();
             } catch {
-                if (!signal.aborted) el("notice").textContent = "Choose an SRT, VTT, ASS or SSA subtitle file up to 8 MB.";
+                if (!signal.aborted) el("notice").textContent = "Choose an SRT, VTT, ASS or SSA file up to 8 MB, or a SUP file up to 64 MB.";
             }
         };
     }

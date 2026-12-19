@@ -15,6 +15,7 @@
     <button id="manageSources">Media sources</button>
     <button id="settingsButton" class="quiet">Settings</button>
     <div id="roomBar" hidden>
+      <button class="quiet" id="roomsButton">Rooms</button>
       <span id="connection" role="status"></span>
       <button id="leave" class="quiet">Leave room</button>
     </div>
@@ -30,6 +31,7 @@
         </label>
         <label>Display name<input id="name" required autocomplete="nickname" maxlength="16" placeholder="Your name"></label>
         <label>Room<input id="room" required autocomplete="off" maxlength="35" placeholder="Room name"></label>
+        <label class="remember remoteOption"><input id="remoteOnly" type="checkbox">Join as remote control only</label>
         <button class="primary" id="connect" disabled><b id="joinLabel">Join room</b><span aria-hidden="true">→</span></button>
         <p id="joinError" role="alert"></p>
       </form>
@@ -88,7 +90,7 @@
             <label>Audio<select id="audioTrack"></select></label>
             <label>Subtitles<select id="subtitleTrack"></select></label>
             <button id="addSubtitle">Open subtitles</button>
-            <input type="file" id="subtitleFile" accept=".srt,.vtt,.ass,.ssa" hidden>
+            <input type="file" id="subtitleFile" accept=".srt,.vtt,.ass,.ssa,.sup" hidden>
           </div>
           <p id="notice" role="alert"></p>
         </div>
@@ -115,6 +117,21 @@
       </div>
     </section>
   </main>
+  <dialog id="roomsDialog" aria-labelledby="roomsTitle">
+    <div class="heading"><h2 id="roomsTitle">Rooms</h2><button id="closeRooms" class="quiet">Done</button></div>
+    <p id="roomHint"></p>
+    <form id="controllerForm" hidden>
+      <label>Controller password<input id="controllerPassword" type="password" placeholder="AB-123-456" pattern="[a-zA-Z]{2}-[0-9]{3}-[0-9]{3}" required autocomplete="off" maxlength="10"></label>
+      <button class="primary" id="controlSubmit">Become controller</button>
+      <p id="controlResult" role="status"></p>
+    </form>
+    <form id="switchForm">
+      <label>Join or create another room<input id="switchName" maxlength="35" autocomplete="off" required></label>
+      <button>Switch rooms</button>
+    </form>
+    <h3>Visible rooms</h3>
+    <div id="roomList"></div>
+  </dialog>
   <dialog id="listDialog" aria-labelledby="listTitle">
     <div class="heading"><h2 id="listTitle">Edit room playlist</h2><button id="closeList">Done</button></div>
     <p>Changes apply to everyone in the room.</p>
@@ -136,10 +153,24 @@
       </select></label>
       <fieldset><legend>Keep my player in sync</legend>
         <label><input type="checkbox" id="rewind" checked> Rewind when too far ahead</label>
+        <label>Rewind when ahead by (seconds)<input type="number" id="rewindAt" min="0.5" max="60" step="0.1" value="4" required></label>
         <label><input type="checkbox" id="forward" checked> Skip ahead when too far behind</label>
+        <label>Skip when behind by (seconds)<input type="number" id="forwardAt" min="0.5" max="60" step="0.1" value="5" required></label>
         <label><input type="checkbox" id="slow" checked> Slow down to correct small differences</label>
         <label>Slow down when ahead by (seconds)<input type="number" min="0.2" max="5" step="0.05" id="threshold" required value="0.75"></label>
       </fieldset>
+      <fieldset><legend>Plex playback</legend>
+        <label>Quality<select id="quality">
+          <option value="auto">Original, convert if unsupported</option>
+          <option value="direct">Original only</option>
+          <option value="1080">Convert up to 1080p · 10 Mbps</option>
+          <option value="720">Convert up to 720p · 4 Mbps</option>
+        </select></label>
+        <p>Changes apply when a video opens. Conversion uses your Plex server and limits track selection to the converted stream and external subtitles.</p>
+        <label><input type="checkbox" id="history"> Save watch progress to Plex</label>
+        <p>Reports playback for your Plex videos and looks up local copies by filename and size on your selected server.</p>
+      </fieldset>
+      <label>Seek step (seconds)<input type="number" id="seekStep" min="1" max="600" value="10" required></label>
       <label class="check"><input type="checkbox" id="restore" checked> Rejoin this room when I reload the tab</label>
       <button class="primary">Save settings</button>
     </form>

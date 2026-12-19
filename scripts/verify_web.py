@@ -15,7 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "crates/sorotte-web"
 WASM = "wasm32-unknown-unknown"
-LOCAL = ("auth", "folders", "plex-login", "playlist", "audio", "local-plex", "legacy",
+LOCAL = ("auth", "controls", "folders", "plex-login", "playlist", "audio", "local-plex", "legacy",
          "plex", "cross-plex", "room", "youtube", "youtube-web", "ac3")
 LIVE = ("live-browser", "live-mpv")
 PRIVATE = ("live-server", "live-plex", "live-integration", "live-desktop", "live-hosted")
@@ -159,7 +159,9 @@ def run_suite(args, snapshot):
         step("lint-wasm", ["cargo", "clippy", "--locked", "-p", "sorotte-web", "--release", "--lib",
                            "--target", WASM, "--", "-D", "warnings"])
     if args.full or not args.only:
-        packages = ["--workspace"] if args.full else ["-p", "sorotte-web", "-p", "sorotte-client-core", "-p", "sorotte-player-mpv"]
+        packages = ["--workspace"] if args.full else [
+            "-p", "sorotte-web", "-p", "sorotte-client-core", "-p", "sorotte-player-mpv", "-p", "sorotte-plex",
+        ]
         step("rust", ["cargo", "test", "--locked", *packages], timeout=1800)
 
     # Live personal checks exercise the configured site without rebuilding or restarting it.

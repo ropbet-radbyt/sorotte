@@ -1,4 +1,5 @@
 import { loadCore } from "./core.js";
+import { transcode } from "./plex-playback.js";
 import { createSound } from "./sound.js";
 import { createYouTube } from "./youtube.js";
 
@@ -22,7 +23,7 @@ export async function createPlayer(video, events) {
     let target = null;
     let epoch = 0;
     let restarts = 0;
-    let timer = 0;
+    let timer = 0, stopStream;
     let blocked = false;
     let reportedBlock = false;
     let loaded = false;
@@ -160,6 +161,8 @@ export async function createPlayer(video, events) {
     }
 
     function unload() {
+        stopStream?.();
+        stopStream = null;
         reset({ detach: true });
         if (media) events.detach();
         sound.close();
@@ -258,7 +261,9 @@ export async function createPlayer(video, events) {
         listen("seeked", () => { if (!next.paused) restarts++; observe(); });
         listen("ended", () => events.ended(next));
         listen("click", events.toggle);
-        next.src = selection.url;
+        if (selection.transcoding) {
+            stopStream = transcode(next, selection, () => { if (next === video && media === selection) fail(); });
+        } else next.src = selection.url;
         sound.open(next, selection);
     }
 

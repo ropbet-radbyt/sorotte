@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { candidateParts, sameContent, room } = require("./web-private.cjs");
+const { candidateParts, sameContent, verifiedPart, room } = require("./web-private.cjs");
 
 test("hosted verification rejects insecure or ambiguous origins before connecting", async () => {
     const { checkHosted } = require("./web-qa-profile.cjs");
@@ -57,7 +57,18 @@ test("range guard rejects changed contents, ignored ranges and mismatched length
         });
     };
     assert.equal(await sameContent("", target, request), true);
+    target.verified = new Map();
+    const url = new URL("https://test.plex.direct/library/parts/1/episode?X-Plex-Token=test");
+    const part = { episode: "1", mediaIndex: 0 };
+    assert(await verifiedPart(url, part, target, request));
     data[size - 1]++;
+    // Only the exact same part in the same run can reuse the checked ranges.
+    assert(await verifiedPart(url, part, target, request));
+    assert(!await verifiedPart(url, { ...part, mediaIndex: 1 }, target, request));
+    assert(!await verifiedPart(url, { ...part, episode: "2" }, target, request));
+    assert(!await verifiedPart(url, part, { ...target, verified: new Map() }, request));
+    url.searchParams.set("X-Plex-Token", "different");
+    assert(!await verifiedPart(url, part, target, request));
     assert.equal(await sameContent("", target, request), false);
     assert.equal(await sameContent("", { file, size: size + 1 }, request), false);
     assert.equal(await sameContent("", target, async () => new Response(data)), false);

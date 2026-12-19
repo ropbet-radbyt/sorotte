@@ -26,9 +26,7 @@ const DEFAULT_PLEX_TV_BASE_URL: &str = "https://plex.tv";
 const DEFAULT_PLEX_AUTH_APP_URL: &str = "https://app.plex.tv/auth";
 const DEFAULT_CLIENT_PRODUCT: &str = "Sorotte";
 const DEFAULT_CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-const DEFAULT_TIMELINE_INTERVAL: Duration = Duration::from_secs(10);
 const MATCH_RETRY_INTERVAL: Duration = Duration::from_secs(10);
-const SEEK_REPORT_THRESHOLD_MILLIS: i64 = 15_000;
 const PLEX_CACHE_ABANDONED_TEMP_FILE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 static RUSTLS_PROVIDER_INIT: OnceLock<()> = OnceLock::new();
 static PLEX_CACHE_TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -226,31 +224,6 @@ pub struct PlexStreamTarget {
     pub matched_item: PlexMatchedItem,
     pub logical_file: LocalFileUpdate,
     pub playback_url: SecretPlexPlaybackUrl,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlexTimelineState {
-    Playing,
-    Paused,
-    Stopped,
-}
-
-impl PlexTimelineState {
-    pub fn as_plex_value(self) -> &'static str {
-        match self {
-            Self::Playing => "playing",
-            Self::Paused => "paused",
-            Self::Stopped => "stopped",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlexTimelineReport {
-    pub rating_key: String,
-    pub state: PlexTimelineState,
-    pub time_millis: u64,
-    pub duration_millis: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1215,15 +1188,7 @@ impl PlexSyncTransport for PlexHttpClient {
             return Err(PlexError::MissingToken);
         }
         let url = format!("{}/:/timeline", server_url.trim_end_matches('/'));
-        let mut query = vec![
-            ("ratingKey".to_owned(), report.rating_key.clone()),
-            ("state".to_owned(), report.state.as_plex_value().to_owned()),
-        ];
-        query.push(("time".to_owned(), report.time_millis.to_string()));
-        query.push((
-            "duration".to_owned(),
-            report.duration_millis.unwrap_or(0).to_string(),
-        ));
+        let mut query = report.query();
         self.append_plex_identity_query_params(&mut query);
 
         let response = self
@@ -1914,19 +1879,15 @@ where
         let Some(previous) = self.last_report_signature.as_ref() else {
             return true;
         };
-        if previous.rating_key != signature.rating_key || previous.state != signature.state {
-            return true;
-        }
-        if (signature.position_millis as i64 - previous.position_millis as i64).abs()
-            >= SEEK_REPORT_THRESHOLD_MILLIS
-        {
-            return true;
-        }
-        signature
-            .reported_at
-            .duration_since(previous.reported_at)
-            .map(|elapsed| elapsed >= DEFAULT_TIMELINE_INTERVAL)
-            .unwrap_or(true)
+        signature.state.should_report(
+            previous.state,
+            signature.rating_key != previous.rating_key,
+            signature.position_millis.abs_diff(previous.position_millis),
+            signature
+                .reported_at
+                .duration_since(previous.reported_at)
+                .ok(),
+        )
     }
 
     fn retry_pending_stops(&mut self, now: SystemTime) {

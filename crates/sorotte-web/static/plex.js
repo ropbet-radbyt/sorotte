@@ -250,7 +250,7 @@ export function createLibrary(changed, stop) {
         if (!selected()) setStatus(login.machine ? "Your previous server is unavailable. Choose a server." : "Choose a server to use for matching.");
         else if (!choose) setStatus("Connected. Sorotte will look here when a local copy is unavailable.");
         else if (target) setStatus("Finding " + target.name + "…");
-        else setStatus("Search for a movie, show or episode. Only Direct Play is available.");
+        else setStatus("Search for a movie, show or episode.");
     }
 
     function media(server, origin, part, name, key) {
@@ -258,7 +258,7 @@ export function createLibrary(changed, stop) {
         if (url.origin !== origin || !url.pathname.startsWith("/library/parts/")) throw Error("Invalid part");
         url.searchParams.set("X-Plex-Token", server.token);
         return { name: part.name || name || "Video", size: part.size, duration: part.duration,
-            url: url.href, plex: { machine: server.machine, key: String(key) } };
+            url: url.href, client, mediaIndex: part.mediaIndex, plex: { machine: server.machine, key: String(key) } };
     }
 
     function openPart(copy) {
@@ -383,6 +383,7 @@ export function createLibrary(changed, stop) {
                 setStatus("Sign in to find " + target.name + " on Plex. Only your selected server receives the file name and size.");
             }
         },
+        get machine() { return selected()?.machine; },
         get server() { return selected()?.name; },
         get connected() { return Boolean(login); },
         get status() {

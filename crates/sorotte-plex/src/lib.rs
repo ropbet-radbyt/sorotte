@@ -26,6 +26,63 @@ pub use native::*;
 const PLEX_METADATA_NOT_FOUND_RESPONSE: &str = "Plex metadata was not found";
 const PLEX_AMBIGUOUS_PLAYABLE_PARTS_RESPONSE_PREFIX: &str =
     "ambiguous playable parts for Plex metadata ";
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlexTimelineState {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+impl PlexTimelineState {
+    pub fn as_plex_value(self) -> &'static str {
+        match self {
+            Self::Playing => "playing",
+            Self::Paused => "paused",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlexTimelineReport {
+    pub rating_key: String,
+    pub state: PlexTimelineState,
+    pub time_millis: u64,
+    pub duration_millis: Option<u64>,
+}
+
+const DEFAULT_TIMELINE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl PlexTimelineState {
+    pub fn should_report(
+        self,
+        previous: Self,
+        item_changed: bool,
+        delta_ms: u64,
+        elapsed: Option<std::time::Duration>,
+    ) -> bool {
+        item_changed
+            || self != previous
+            || delta_ms >= 15_000
+            || elapsed.is_none_or(|age| age >= DEFAULT_TIMELINE_INTERVAL)
+    }
+}
+
+impl PlexTimelineReport {
+    pub fn query(&self) -> Vec<(String, String)> {
+        vec![
+            ("ratingKey".into(), self.rating_key.clone()),
+            ("state".into(), self.state.as_plex_value().into()),
+            ("time".into(), self.time_millis.to_string()),
+            (
+                "duration".into(),
+                self.duration_millis.unwrap_or(0).to_string(),
+            ),
+        ]
+    }
+}
+
 pub type PlexResult<T> = Result<T, PlexError>;
 
 pub enum PlexError {

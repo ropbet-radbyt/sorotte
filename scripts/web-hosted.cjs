@@ -13,7 +13,7 @@ async function main(origin, desktopEndpoint) {
     const browser = await chromium.launch(options());
     const viewers = [];
     const errors = [];
-    async function join(name, link, hosted = true) {
+    async function join(name, link, hosted = true, remote = false) {
         const page = await browser.newPage();
         viewers.push(page);
         page.setDefaultTimeout(25000);
@@ -25,6 +25,7 @@ async function main(origin, desktopEndpoint) {
         assert.equal(await page.inputValue("#room"), room);
         assert.equal(await page.inputValue("#roomServer"), hosted ? "hosted" : desktopEndpoint);
         await page.fill("#name", name);
+        if (remote) await page.check("#remoteOnly");
         await page.click("#connect");
         await page.waitForSelector("#session:visible, #joinError:not(:empty)");
         assert(await page.isVisible("#session"), "Could not join " + name);
@@ -76,6 +77,15 @@ async function main(origin, desktopEndpoint) {
         }
         await bob.click("#toggle");
         await alice.waitForFunction(() => document.querySelector("#status").textContent === "Paused");
+        const remote = await join("WebRemote", invite, true, true);
+        await remote.waitForSelector("#toggle:enabled");
+        assert.equal(remote.frames().length, 1);
+        assert.equal(await remote.locator("video").evaluate(video => video.currentSrc), "");
+        const before = Number(await alice.inputValue("#position"));
+        await remote.click("#ahead");
+        await alice.waitForFunction(before => Number(document.querySelector("#position").value) > before + 8, before);
+        console.log("A remote-only tab sought without opening the YouTube player.");
+        await remote.click("#leave");
         await bob.reload();
         await bob.waitForSelector("#session:visible");
         await bob.waitForSelector("#items button");

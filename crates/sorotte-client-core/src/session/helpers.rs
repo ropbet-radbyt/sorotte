@@ -423,7 +423,7 @@ impl ClientSession {
         self.model.room.name = Some(room_name);
     }
 
-    pub(super) fn is_controlled_room_name(room_name: &str) -> bool {
+    pub fn is_controlled_room_name(room_name: &str) -> bool {
         if !room_name.starts_with('+') {
             return false;
         }

@@ -165,6 +165,7 @@ export function createSound(report) {
             levels();
             if (copy.youtube) return;
             tracks.open(current, copy);
+            if (copy.transcoding) return;
             const container = /\.(mkv|webm|mp4|m4v)$/i;
             if (!container.test(copy.name) && !(copy.plex && container.test(new URL(copy.url).pathname))) return;
             prepare(current, copy).catch(() => {

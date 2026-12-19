@@ -41,7 +41,17 @@ function episode(folder) {
 async function join(context, target, name, scan = false, plex = false) {
     const page = await context.newPage();
     page.setDefaultTimeout(25000);
-    if (plex) await guardMedia(page, target);
+    if (plex) {
+        await guardMedia(page, target);
+        // Keep QA preferences in this page. Never change an account's history.
+        await page.addInitScript(quality => {
+            const get = Storage.prototype.getItem;
+            Storage.prototype.getItem = function(key) {
+                if (key === "sorotte.playback") return JSON.stringify({ quality, history: false });
+                return get.call(this, key);
+            };
+        }, target.fallback ? "auto" : target.convert ? "720" : "direct");
+    }
     const invite = new URLSearchParams({ room: target.room });
     if (target.server !== "hosted") invite.set("server", target.server);
     await page.goto(target.site + "/#" + invite);
@@ -76,6 +86,7 @@ async function loaded(page, target, source) {
     requireTrue(await page.locator("#items button").count() === 1);
     requireTrue(await page.innerText("#title") === (source === "Plex" ? target.match?.name : target.name));
     requireTrue((await page.innerText("#usingSource")).startsWith(source));
+    if (source === "Plex" && target.convert) requireTrue((await page.innerText("#usingSource")).includes("Converting"));
     await ready(page);
 }
 
@@ -91,7 +102,7 @@ async function sample(page) {
     }));
 }
 
-async function sync(host, guest) {
+async function sync(host, guest, longSeek = false) {
     mark("two ready participants");
     // A departure can clear the remaining viewer's readiness. Enter the
     // next round only after both clients see the new two-person roster.
@@ -119,6 +130,29 @@ async function sync(host, guest) {
         since ??= a.time;
         return a.time > since + 1.5;
     });
+    if (longSeek) {
+        mark("long seek outside the initial Plex buffer");
+        const goal = await guest.locator("#position").evaluate(el => {
+            const goal = Math.floor(Number(el.max) * 0.5);
+            el.value = String(goal);
+            el.dispatchEvent(new Event("change"));
+            return goal;
+        });
+        requireTrue(goal > from + 60);
+        const started = Date.now();
+        let aligned;
+        await until(async () => {
+            const [a, b] = await both();
+            if (a.paused || b.paused || a.error || b.error ||
+                a.time < goal || b.time < goal || Math.abs(a.time - b.time) > 0.5) {
+                aligned = null;
+                return false;
+            }
+            aligned ??= a.time;
+            return a.time > aligned + 1.5;
+        }, 35000);
+        console.log("Long seek including 1.5s sustained sync (ms)", Date.now() - started);
+    }
     mark("pause and decoded audio");
     await host.click("#toggle");
     await until(async () => {
@@ -189,12 +223,12 @@ function candidateParts(data, target) {
     const parts = [];
     for (const item of data.Metadata || []) {
         if (item.type !== "episode" || !/^\d+$/.test(item.ratingKey)) continue;
-        for (const media of item.Media || []) {
+        for (const [mediaIndex, media] of (item.Media || []).entries()) {
             if (media.Part?.length !== 1) continue;
             const part = media.Part[0];
             if (part.file && Number(part.size) === target.size &&
                 /^\/library\/parts\/\d+\/(?:\d+\/)?[^?#\\/]+$/.test(part.key)) {
-                parts.push({ key: part.key, name: path.win32.basename(part.file), episode: String(item.ratingKey), season: String(item.parentRatingKey),
+                parts.push({ mediaIndex, key: part.key, name: path.win32.basename(part.file), episode: String(item.ratingKey), season: String(item.parentRatingKey),
                     show: String(item.grandparentRatingKey), title: item.grandparentTitle });
             }
         }
@@ -202,11 +236,29 @@ function candidateParts(data, target) {
     return parts;
 }
 
+// Plex treats reading a part as new direct playback and can stop the
+// previous transcode. Reuse the verified part for this run only, keyed by
+// the exact account URL, library item, media version and file size.
+async function verifiedPart(url, part, target, request = fetch) {
+    const key = JSON.stringify([url.href, part.episode, part.mediaIndex, target.size]);
+    if (!target.verified.has(key)) target.verified.set(key, sameContent(url, target, request).catch(() => false));
+    return target.verified.get(key);
+}
+
 async function guardMedia(page, target) {
     const allowed = new Map();
     const pending = new Set();
+    let conversion;
     page.on("response", response => {
         const url = new URL(response.url());
+        if (url.hostname.endsWith(".plex.direct") && url.pathname.startsWith("/video/:/transcode/") &&
+            (url.pathname.endsWith("start.m3u8") || !response.ok())) {
+            const kind = url.pathname.endsWith("start.m3u8") ? "start" : url.pathname.endsWith("/stop") ? "stop" :
+                url.pathname.endsWith("/decision") ? "decision" :
+                url.pathname.endsWith(".m3u8") ? "playlist" : "segment";
+            console.log("Transcode", kind, "HTTP", response.status());
+            if (kind !== "stop" && !response.ok()) target.playbackErrors.push(response.status());
+        }
         if (!url.hostname.endsWith(".plex.direct") || response.request().method() !== "GET" ||
             !/^\/library\/(sections\/\d+\/all|metadata\/\d+)$/.test(url.pathname) || !response.ok()) return;
         const inspect = response.json().then(({ MediaContainer }) => {
@@ -223,15 +275,42 @@ async function guardMedia(page, target) {
             (url.hostname === "plex.tv" && url.pathname === "/api/v2/resources");
         if (url.hostname.endsWith(".plex.direct")) {
             ok = /^\/(library\/(sections(\/\d+\/all)?|metadata\/\d+(\/children)?)|hubs\/search)$/.test(url.pathname);
+            if (target.convert && url.pathname.startsWith("/video/:/transcode/universal/")) {
+                const params = url.searchParams;
+                const session = params.get("session");
+                if (["start.m3u8", "decision"].includes(url.pathname.split("/").pop()) && /^[0-9a-f-]{36}$/.test(session)) {
+                    await Promise.all([...pending]);
+                    for (const [address, part] of allowed) {
+                        if (new URL(address).origin !== url.origin ||
+                            params.get("path") !== "/library/metadata/" + part.episode ||
+                            params.get("mediaIndex") !== String(part.mediaIndex)) continue;
+                        const source = new URL(address);
+                        source.searchParams.set("X-Plex-Token", params.get("X-Plex-Token"));
+                        if (!await verifiedPart(source, part, target)) continue;
+                        target.match ??= part;
+                        conversion = { origin: url.origin, session };
+                        ok = true;
+                        break;
+                    }
+                } else if (conversion?.origin === url.origin) {
+                    ok = session === conversion.session || url.pathname.includes("/session/" + conversion.session + "/");
+                }
+            }
             if (url.pathname.startsWith("/library/parts/")) {
                 await Promise.all([...pending]);
                 const part = allowed.get(url.origin + url.pathname);
                 if (part) {
-                    part.verified ??= sameContent(url, target).catch(() => false);
-                    ok = await part.verified;
+                    ok = await verifiedPart(url, part, target);
                     if (ok) target.match ??= part;
                 }
                 if (!ok) console.error("Blocked media outside the approved match. Approved parts", allowed.size);
+                // Force a decode error for the original without changing any
+                // Plex data. The fallback HLS stream must still play for real.
+                if (ok && target.fallback) {
+                    if (req.resourceType() !== "media") return route.abort();
+                    target.simulated.add(page);
+                    return route.fulfill({ contentType: "video/webm", body: "unsupported fixture" });
+                }
             }
         }
         if (ok && ["GET", "HEAD", "OPTIONS"].includes(req.method())) return route.continue();
@@ -286,11 +365,12 @@ async function fromPlex(local, account, target) {
         await peer.waitForFunction(() => document.querySelector("#subtitleTrack").options.length > 1);
         await peer.selectOption("#subtitleTrack", "1");
         await peer.waitForFunction(() => Array.from(document.querySelector("video").textTracks)
-            .some(t => t.mode === "showing" && t.cues?.length));
+            .some(t => t.cues?.length && (t.mode === "showing" ||
+                (t.mode === "hidden" && document.querySelector(".libassjs-canvas-parent canvas")))));
         await peer.selectOption("#subtitleTrack", "");
         console.log("Passed private Plex text track");
     }
-    await sync(host, peer);
+    await sync(host, peer, process.env.WEB_QA_LONG_SEEK === "1");
     console.log("Passed Plex to Plex");
     await peer.close();
     await until(async () => await host.locator("#people li").count() === 1);
@@ -312,7 +392,7 @@ async function fromPlex(local, account, target) {
     await host.close();
 }
 
-module.exports = { candidateParts, sameContent, episode, room };
+module.exports = { candidateParts, sameContent, verifiedPart, episode, room };
 
 // The desktop client uses an empty config root and only the approved
 // working directory. It never inherits the user's desktop Plex settings.
@@ -430,7 +510,10 @@ async function run(mode) {
     mark("approved episode folder");
     const previewRoom = mode === "live-plex" || mode === "live-desktop";
     const server = hosted ? "hosted" : previewRoom ? "local" : saved.server;
-    const target = { ...episode(hosted ? saved.hostedFolder : saved.folder), room: room(), server, site };
+    const target = { ...episode(hosted ? saved.hostedFolder : saved.folder), room: room(), server, site,
+        verified: new Map(), playbackErrors: [], simulated: new Set(),
+        fallback: hosted && process.env.WEB_QA_TRANSCODE === "fallback",
+        convert: hosted && ["1", "fallback"].includes(process.env.WEB_QA_TRANSCODE) };
     mark("isolated Brave viewers");
     const browser = await chromium.launch(options());
     let account;
@@ -445,6 +528,11 @@ async function run(mode) {
             await account.grantPermissions(["local-network-access"], { origin: site });
             await fromFile(local, account, target);
             await fromPlex(local, account, { ...target, room: room() });
+            if (target.convert) {
+                mark("no failed Plex conversion requests");
+                requireTrue(target.playbackErrors.length === 0);
+                if (target.fallback) requireTrue(target.simulated.size === 4);
+            }
         }
     } finally {
         try { await account?.close(); } finally { await browser.close(); }

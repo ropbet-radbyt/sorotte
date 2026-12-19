@@ -679,7 +679,18 @@ async function trackFixture(url) {
     assert.equal(await showing(), 1);
     await page.selectOption("#subtitleTrack", "");
     assert.equal(await showing(), 0);
+    const ass = path.join(output, "private-captions.ass");
+    execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-i", sub, ass], { windowsHide: true });
+    await page.setInputFiles("#subtitleFile", ass);
+    await page.waitForSelector(".libassjs-canvas-parent canvas", { state:"attached" });
     await page.click("#toggle:enabled");
+    await page.waitForFunction(() => {
+        const canvas = document.querySelector(".libassjs-canvas-parent canvas");
+        return canvas?.width && canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height)
+            .data.some((byte, i) => i % 4 === 3 && byte > 100);
+    });
+    await page.selectOption("#subtitleTrack", "");
+    assert.equal(await page.locator(".libassjs-canvas-parent").count(), 0);
     await page.waitForFunction(() => window.level?.() > 0.05).catch(async error => {
         console.log("Audio status", await page.innerText("#audioStatus"), await page.innerText("#audioTrack"));
         throw error;
@@ -687,6 +698,35 @@ async function trackFixture(url) {
     await page.waitForFunction(() => Math.abs(window.tone() - 880) < 25);
     await page.selectOption("#audioTrack", "0");
     await page.waitForFunction(() => Math.abs(window.tone() - 440) < 25);
+    // A one-object PGS display set followed by a clear frame.
+    const packets = [
+        [0x16, 1,64,0,180,16,0,0,128,0,0,1,0,0,0,0,0,8,0,8],
+        [0x17, 1,0,0,8,0,8,0,2,0,2],
+        [0x14, 0,0,1,235,128,128,255],
+        [0x15, 0,0,0,192,0,0,12,0,2,0,2,1,1,0,0,1,1,0,0],
+        [0x80],
+        [0x16, 1,64,0,180,16,0,1,0,0,0,0],
+        [0x80],
+    ];
+    const sup = Buffer.concat(packets.map(([type, ...bytes], i) => {
+        const header = Buffer.alloc(13);
+        header.write("PG");
+        header.writeUInt32BE(i < 5 ? 0 : 720000, 2);
+        header[10] = type;
+        header.writeUInt16BE(bytes.length, 11);
+        return Buffer.concat([header, Buffer.from(bytes)]);
+    }));
+    await page.setInputFiles("#subtitleFile", { name: "private-captions.sup", mimeType: "application/octet-stream", buffer: sup });
+    await page.waitForSelector("canvas.pgs");
+    await page.waitForFunction(() => {
+        const copy = document.createElement("canvas");
+        copy.width = 320; copy.height = 180;
+        const ctx = copy.getContext("2d");
+        ctx.drawImage(document.querySelector("canvas.pgs"), 0, 0, 320, 180);
+        return ctx.getImageData(0,0,320,180).data.some((b, i) => i % 4 === 3 && b > 0);
+    });
+    await page.selectOption("#subtitleTrack", "");
+    assert.equal(await page.locator("canvas.pgs").count(), 0);
     assert(!/private-captions|Private subtitles/.test(sent.join("")));
     await page.close();
     console.log("Alternate audio, embedded and private external subtitles passed.");
@@ -971,6 +1011,51 @@ async function run() {
     if (runs("audio") || runs("local-plex") || runs("cross-plex")) makeAudio();
     const cases = {
         auth: authFixture,
+        controls: async () => {
+            async function join(name, room, width) {
+                const page = await newPage({ viewport: { width, height: 850 } });
+                page.setDefaultTimeout(6500);
+                await page.goto(url + "/#" + new URLSearchParams({ room }));
+                await page.fill("#name", name);
+                await page.click("#connect");
+                await page.waitForSelector("#session");
+                return page;
+            }
+            const host = await join("Host", "Cinema", 1200);
+            await host.click("#settingsButton");
+            assert.equal(await host.isChecked("#history"), false);
+            await host.fill("#seekStep", "23");
+            await host.fill("#forwardAt", "6");
+            await host.click("#preferences .primary");
+            assert.equal(await host.innerText("#ahead"), "+23s");
+            await host.click("#roomsButton");
+            await host.fill("#controllerPassword", "AB-123-456");
+            await host.click("#controlSubmit");
+            await host.waitForFunction(() => document.querySelector("#roomTitle").textContent.startsWith("+Cinema:"));
+            await host.locator("#people").getByText(/Host .*Controller/).waitFor();
+            const name = await host.innerText("#roomTitle");
+            assert(!host.url().includes("AB-123-456"));
+            const guest = await join("Friend", name, 480);
+            await guest.locator("#people").getByText(/Host .*Controller/).waitFor();
+            assert(await guest.isDisabled("#empty .youtube"));
+            await guest.click("#roomsButton");
+            await guest.fill("#controllerPassword", "AB-123-457");
+            await guest.click("#controlSubmit");
+            await guest.locator("#controlResult").getByText(/Incorrect/).waitFor();
+            await guest.fill("#controllerPassword", "AB-123-456");
+            await guest.click("#controlSubmit");
+            await guest.waitForSelector("#empty .youtube:enabled");
+            await guest.click("#roomsButton");
+            await guest.fill("#switchName", "Second");
+            await guest.click("#switchForm button");
+            await guest.locator("#roomTitle").getByText("Second").waitFor();
+            await guest.click("#roomsButton");
+            await guest.locator("#roomList button").filter({ hasText: name }).click();
+            await guest.locator("#roomTitle").getByText(name).waitFor();
+            assert(await guest.isDisabled("#empty .youtube"));
+            await guest.close();
+            await host.close();
+        },
         "youtube-web": () => require("./web-youtube.cjs").browserFixture(url, newPage, until),
         ac3: async () => {
             makeAudio("ac3");
@@ -1072,13 +1157,26 @@ async function roomFixture(url, web, tcp) {
         }
     }
     await sleep(1200);
+    const remote = await newPage({ viewport: { width: 390, height: 760 } });
+    remote.setDefaultTimeout(8000);
+    await remote.goto(alice.url());
+    await remote.fill("#name", "Remote");
+    await remote.check("#remoteOnly");
+    await remote.click("#connect");
+    await remote.waitForSelector("#ahead:enabled");
+    await remote.reload();
+    await remote.waitForSelector("#ahead:enabled");
+    assert.equal(await remote.locator("video").evaluate(video => video.currentSrc), "");
+    assert(await remote.isHidden("#ready"));
     const target = await time(alice) + 10;
-    await alice.click("#ahead");
+    await remote.click("#ahead");
     await until("browser to mpv seek", async () => Math.abs(await mpvTime() - target) < 0.6);
-    await alice.click("#toggle");
+    await remote.click("#toggle");
     await until("browser to mpv play", async () => !(await mpvPaused()));
     await playingTogether("browser to mpv playback settled", [alice, bob]);
     const drift = Math.abs(await time(alice) - await mpvTime());
+    await remote.close();
+    console.log("Remote-only tab controlled both browsers and desktop mpv.");
     console.log("Observed local browser/mpv offset", drift.toFixed(3), "seconds");
     assert(drift < 1);
     await command("set_property", "pause", true);

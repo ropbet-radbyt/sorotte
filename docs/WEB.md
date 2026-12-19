@@ -6,6 +6,8 @@ Sorotte Web lets a guest use a browser in the same room as a Sorotte desktop cli
 
 Open the host’s HTTPS address, enter a display name and the room name, and choose **Join room**. **Copy invite link** includes the room name so the next guest only needs a display name. A desktop viewer can join the same room using the usual Sorotte server address. The guest needs no local gateway, mpv or Sorotte account.
 
+To use a phone or another browser as a remote, first join the room on the device that will play the video, including a Sorotte desktop client using mpv. On the second device check **Join as remote control only** before joining. Use Play, Pause, the seek buttons, or the playlist. The remote follows the room clock, skips media matching and stays outside the coordinated start barrier. Room controller restrictions still apply. To switch to watching, leave and rejoin with the option cleared. An mpv instance running independently of Sorotte cannot receive room commands.
+
 The site is for a guest-enabled server. Anyone with access to the site can join as a guest under the server’s normal rules. Room names and invite links are not passwords. The gateway does not grant controller rights. Each participant needs a playable copy, their own Plex access or access to the shared YouTube video. To match files automatically, add folders or sign in to Plex in **Media sources**. The HTTPS site has separate storage from the local preview. Saved permissions and logins cannot migrate from 8090.
 
 ## Host the web client
@@ -108,11 +110,15 @@ The gateway supports the following environment variables.
 
 The isolated local preview uses plain TCP. Keep that connection on a trusted test network. Hosted mode uses a single fixed server, requires verified TLS, and refuses the desktop credential option. The proxy forwards the original Host and Origin and upgrades WebSocket requests at `/session`. Origin checks do not authenticate visitors. Use this configuration only for a server that permits guest access.
 
+## Rooms and controllers
+
+After joining, open **Rooms** to see the rooms and viewer counts your server shares. Select a room or enter a name to switch. For a controlled room, use a controller password in the desktop format, for example `AB-123-456`. Creating a controlled room gives it a new name. Share that room name with viewers. Only people who should be able to control playback need the password. Enter it in the controller field, outside the room name. The tab can reuse it during a network reconnect. It is omitted from invites and saved sessions.
+
 ## Playback settings
 
 **Settings** saves preferences for this browser origin. The default is manual playback with independent buffering. For a coordinated start, choose **Wait for everyone eligible**, **Wait for 75% of eligible viewers** or **Wait for the controller** before starting a new selection. Each viewer chooses **Ready**. The server decides when the required viewers and players are ready and applies its timeout policy. Compatible clients show individual playback status in the roster, separately from the viewer’s Ready choice. Older servers retain their normal Ready button and playback controls.
 
-The buffering policy can keep the room playing or ask the server to pause for the controller, any eligible viewer or a quorum. Joining an existing video, reconnecting or changing your copy does not start a new room policy. The rewind, skip-ahead and slowdown preferences adjust the shared desktop drift correction policy. Explicit room seeks and startup alignment still apply. YouTube uses seeks for large differences because the embed only supports discrete speeds.
+The buffering policy can keep the room playing or ask the server to pause for the controller, any eligible viewer or a quorum. Joining an existing video, reconnecting or changing your copy does not start a new room policy. The rewind, skip-ahead and slowdown thresholds adjust the shared desktop drift correction policy. **Seek step** sets the jump size for the playback controls. Explicit room seeks and startup alignment still apply. YouTube uses seeks for large differences because the embed only supports discrete speeds.
 
 The browser remembers volume, mute and preferred track languages. If **Rejoin this room when I reload the tab** is enabled, reloading the same room and server in that tab rejoins with the previous identity. **Leave room** clears that intent. The server supplies the clock and playlist. A reload loses files opened for this tab only. Use saved folders or Plex for automatic matching after reload. During a network interruption, playback pauses while the desktop session schedules retries. A replacement socket can reuse the same room’s readiness token in memory.
 
@@ -120,7 +126,7 @@ The browser remembers volume, mute and preferred track languages. If **Rejoin th
 
 Use the selectors below a local or Plex video to switch tracks for your player. Choices stay local. Audio selection depends on browser or bundled decoder support. Matroska, WebM and MP4 tracks are inspected in the tab. Some Plex servers may block the extra range reads. A decoder failure falls back to browser audio.
 
-Select a native subtitle track or indexed Matroska text track, or choose **Open subtitles** for a local UTF-8 SRT, WebVTT, ASS or SSA file up to 8 MB. **Off** hides captions. The text reader shows dialogue without ASS styling, fonts or effects. Bitmap subtitles, compressed text tracks and Matroska files without a usable cue index may need an external file. Selecting embedded text can read additional clusters near playback from the local file or Plex. YouTube manages its own tracks.
+Select a native subtitle track or an indexed Matroska track. **Open subtitles** also accepts local UTF-8 SRT, WebVTT, ASS and SSA files up to 8 MB or PGS bitmap subtitles in a SUP file up to 64 MB. **Off** hides captions. The browser renders ASS styles with libass and can load embedded fonts. It falls back to plain text if the renderer fails to start. Compressed tracks or Matroska files without a usable cue index may require an external file. Selecting embedded subtitles can read extra clusters near playback from the local file or Plex. YouTube manages its own tracks.
 
 When the browser lacks AC-3 or E-AC-3 support, Sorotte reads the selected audio track and decodes it in the tab. Video still needs native browser support. A separate audio clock follows the video during seeks, pauses and speed corrections. Click **Enable sound** if the browser blocks audio. For Plex this can require a second range request stream to the same server, with CORS support and extra bandwidth. Local files stay on the device.
 
@@ -161,7 +167,7 @@ Choose **Edit** on the room playlist to move or remove a row, undo the last edit
 
 ## Media and privacy
 
-The local video and folder index stay on the viewer's machine. The tab sends the room server its display name, playlist entries, the playing file's base name, size and duration, readiness, messages and playback requests. Someone in the room can request a filename by selecting it, so choose folders and rooms you trust. The browser cannot stream from another viewer or control native mpv.
+The local video and folder index stay on the viewer's machine. The tab sends the room server its display name, playlist entries, the playing file's base name, size and duration, readiness, messages and playback requests. Someone in the room can request a filename by selecting it, so choose folders and rooms you trust. The browser cannot stream from another viewer or open a native mpv IPC connection.
 
 ### Local folders
 
@@ -173,7 +179,11 @@ Brave drops last for this tab only. To remember a folder in desktop Brave, paste
 
 ### Plex
 
-**Browse Plex** opens a sign-in flow using Plex's PIN service. After authorizing in the other tab, choose a server, then search for a movie, show or episode. Each viewer needs their own access. The prototype uses HTTPS `*.plex.direct` connections and the original, single-part media file. Direct Play depends on the browser's codec, track and container support. Secure server reachability, browser local-network permission, cross-origin access and Plex remote access policy can also affect playback. No server-side transcoding, watch-history updates or Plex relay support is included.
+**Browse Plex** opens a sign-in flow using Plex's PIN service. After authorizing in the other tab, choose a server, then search for a movie, show or episode. Each viewer needs their own access. Sorotte connects directly to the viewer’s Plex server over HTTPS using `*.plex.direct`. Single-part videos are supported. Server reachability, local-network permission, cross-origin access and Plex remote access policy can affect playback. Plex Relay is unsupported.
+
+Under **Settings → Quality**, the default tries the original first and requests conversion from your Plex server if playback fails. Choose **Original only** to avoid conversion or request up to 720p at 4 Mbps or 1080p at 10 Mbps. The new preference applies the next time a video opens. Conversion requires a server that permits transcoding. When converting, Sorotte uses the tracks supplied by Plex and still accepts external subtitles. It skips direct reads of the original Matroska file because those requests can stop a conversion.
+
+**Save watch progress to Plex** is off by default. Enabling it sends playback position, duration and play, pause and stop events to the selected Plex server. This can affect Continue Watching and watched status. For a local file, Sorotte first searches that server for a matching library item. The browser and desktop use the same reporting intervals and seek thresholds.
 
 **Stay signed in on this browser** is on by default. Turn it off on a shared computer to keep access in this tab only. Leaving a room keeps Plex connected. Reopening the same Sorotte address restores the account and asks Plex for fresh server access. If the previously selected server is missing, choose a replacement before automatic searches resume. A temporary network error leaves the saved login available for **Retry connection**. If Plex rejects the account token, sign in again.
 
@@ -185,7 +195,7 @@ Use **Media sources → Manage Plex → Disconnect** to remove the saved sign-in
 
 The gateway forwards one bounded text frame per protocol line, with one upstream connection per tab and a 64-connection limit. The native clients share server authentication, certificate trust and STARTTLS decisions in `sorotte-client-app`. The CLI and gateway also share the asynchronous TCP connection, TLS handshake and protocol framing. The browser cannot supply a new upstream address.
 
-The server retains playback authority. The browser uses the Syncplay-compatible guest protocol with desktop readiness V2, playback barrier V1 and participant status V1 when offered by the server. Controlled-room administration remains a desktop feature. A reconnect pauses local playback until fresh room state arrives. Browser autoplay restrictions may require a click to resume.
+The server retains playback authority. The browser uses the Syncplay-compatible guest protocol with desktop readiness V2, playback barrier V1 and participant status V1 when offered by the server. The shared client session handles controller authentication and room changes. A reconnect pauses local playback until fresh room state arrives. Browser autoplay restrictions may require a click to resume.
 
 Each tab runs the desktop Rust client libraries compiled to WebAssembly. `sorotte-protocol` decodes room messages. `ClientSession` in `sorotte-client-core` maintains playlist and playback revisions, projects the room clock and handles local commands and drift correction. The browser uses `ClientRuntime<DirectPlayback, QueuedRuntimeControl>` and the same `PlaybackCoordinator` as desktop. A direct player sends explicit controls to the server and applies the accepted echo. Its samples supply technical readiness, buffering and start evidence without inferring user gestures from a browser pause. The browser adapter sets its own tolerance for settling after a pause.
 
@@ -193,7 +203,7 @@ Both clients use `sorotte-client-core::media_resolution` for source priority and
 
 ## Automated verification
 
-Run from the repository root. No preview, user sign-in or manual file selection is needed. Each browser scenario runs in a new process with disposable browser storage, a local gateway, its own room server and random loopback ports. The runner strips inherited Sorotte settings and leaves the preview on 8090 running.
+Run from the repository root. No preview, user sign-in or manual file selection is needed. Each browser scenario runs in a new process with disposable browser storage, a local gateway, its own room server and random loopback ports. The runner strips inherited Sorotte settings and leaves port 8090 alone.
 
 | Goal | Command |
 | --- | --- |
@@ -211,11 +221,12 @@ Each isolated run builds the release Wasm player and native gateway, server and 
 
 | Scenarios | What they check |
 | --- | --- |
-| `auth`, `room` | Reject foreign origins, refuse a TLS downgrade with a synthetic saved password, join a saved test server, reject stale destinations, exchange invites and chat, toggle readiness, play, seek and pause between two browser guests and real mpv, leave and reconnect after a gateway restart. |
+| `auth`, `room` | Reject foreign origins, refuse a TLS downgrade with a synthetic saved password, join a saved test server, reject stale destinations, exchange invites and chat, toggle readiness, play, seek and pause between two browser guests and real mpv, operate the room from a remote-only tab, leave and reconnect after a gateway restart. |
+| `controls` | Create a controlled room, reject an incorrect password, authenticate a viewer, check invite privacy and switch between visible rooms. Verify the seek step and the watch history default. |
 | `folders`, `plex-login` | Scan nested folders and large drops, test permission prompts, remove and rescan, restore a folder handle and encrypted Plex login after closing the browser, retry discovery, handle expired access, opt out and sign out across tabs. |
 | `playlist`, `legacy` | Late joins, edits without restarting, missing copies and retry, private local filenames, coordinated starts and observed acknowledgements, settings reload and legacy file-only matching by size and duration. |
 | `local-plex`, `plex`, `cross-plex` | Resolve local to Plex, Plex to a local folder, and Plex to the same or a different library. Check playlist metadata, source order, ambiguous versions, token isolation, range requests and audio. |
-| `audio`, `ac3`, `brave` | Measure the Web Audio signal during playback, mute, seek and pause. The audio case distinguishes two frequencies after switching tracks and checks embedded and external text captions. Brave also exercises H.264 with E-AC-3 in MKV, temporary folder drops and playlist joins. |
+| `audio`, `ac3`, `brave` | Measure the Web Audio signal during playback, mute, seek and pause. The audio case distinguishes two frequencies after switching tracks and checks embedded and external text captions, rendered ASS and bitmap subtitle pixels, and clearing the overlays. Brave also exercises H.264 with E-AC-3 in MKV, temporary folder drops and playlist joins. |
 | `youtube`, `youtube-web` | Exercise both playlist directions, isolated embeds, duplicate URLs, blocked autoplay, a late join, catch-up, denied embedding and returning to local media. These use a simulated YouTube player and a generated clip in mpv. |
 | `live-browser`, `live-mpv` | Stream the public Big Buck Bunny video through the official embed using Brave when available. Compare two browser clocks, then browser and mpv clocks through playback, pause, seek and resume. Desktop streaming requires a working yt-dlp and JavaScript runtime. |
 | `live-stock` | Start a muted Brave window with a temporary profile and a local room. Use mpv to seek to 5:20, then the browser to seek back to 2:00. This check requires explicit selection and is excluded from `--live`. |
@@ -241,6 +252,8 @@ node scripts/web-qa-profile.cjs "https://watch.example.com" "D:\QA\Approved epis
 python scripts/verify_web.py --only live-hosted
 ```
 
+To check Plex conversion, run the hosted check again with the environment variable `WEB_QA_TRANSCODE=1`. The test requests 720p conversion for the verified single-file Plex match. Use `WEB_QA_TRANSCODE=fallback` to substitute an undecodable fixture for each original video response and require automatic recovery through real Plex conversion. All modes disable watch reporting for the run and block timeline requests. Set `WEB_QA_LONG_SEEK=1` for a seek to the midpoint during the Plex-to-Plex round on an episode longer than two minutes. The test requires 1.5 seconds of continuous playback within half a second of each other.
+
 To verify the local preview instead, use desktop-server mode at `http://127.0.0.1:8090/`. Run the normal setup once to install Playwright and build the CLI. Install Brave and mpv, or set `BRAVE` and `MPV` to their executable paths.
 
 ```powershell
@@ -258,11 +271,11 @@ Replace both example arguments. Approve Plex in the separate Brave window and se
 | `live-integration` | Runs the Plex scenarios on the configured desktop server. |
 | `live-desktop` | Local preview room with Brave and the CLI attached to headless mpv. Uses the approved folder as working directory and the local server on port 8999. Checks browser play and seek, mpv pause before and after the first seek, and repeated forward and backward seeks from paused mpv. |
 
-Set `WEB_QA_TEXT_TRACK=1` for a Plex integration run when the chosen episode has embedded text near the beginning. The check selects the first embedded text track, verifies that the browser reads cues and switches captions off.
+Set `WEB_QA_TEXT_TRACK=1` for an original-quality Plex integration run when the chosen episode has embedded text near the beginning. The check selects the first embedded text track, verifies that the browser reads cues and switches captions off.
 
 These cases require explicit `--only` selection. Neither the default suite nor `--live` enables them. A personal-only run uses the deployed site or running preview. Only `live-desktop` needs the existing CLI build. The report revision identifies the harness. Update the preview separately when testing a new build.
 
-Rooms use random `Sorotte-QA-` names. Closing clients leaves the rooms. Participants and media metadata may remain visible in server logs or history. Plex playback requires a single-file episode of the same size. The harness compares the first and last 64 KiB against the local file before allowing playback, including when Plex uses a different filename. These samples cannot establish equality of the entire file. This test restriction does not limit the account's underlying access. The harness records step labels and clock measurements, omitting screenshots, provider responses, raw exceptions and signed URLs. Audio counters verify browser decoding only. No physical speakers are tested.
+Rooms use random `Sorotte-QA-` names. Closing clients leaves the rooms. Participants and media metadata may remain visible in server logs or history. Plex playback requires a single-file episode of the same size. The harness compares the first and last 64 KiB against the local file before allowing playback, including when Plex uses a different filename. Within one run it reuses that check for the same authenticated part URL, item, version and file size. Opening the original again can interrupt an active conversion. These samples cannot establish equality of the entire file. This test restriction does not limit the account's underlying access. The harness records step labels and clock measurements, omitting screenshots, provider responses, raw exceptions and signed URLs. Audio counters verify browser decoding only. No physical speakers are tested.
 
 ### Diagnosing failures
 

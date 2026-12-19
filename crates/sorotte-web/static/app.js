@@ -1,5 +1,6 @@
 import { call } from "./core.js";
 import { createPlayer, formatTime } from "./player.js";
+import { progress } from "./plex-playback.js";
 import { createLibrary } from "./plex.js";
 import { roomVideo } from "./plex-match.js";
 import { createFolders } from "./folders.js";
@@ -19,26 +20,31 @@ function save(storage, key, value) {
     } catch { note("Browser storage unavailable. Changes apply until this page closes."); }
 }
 const preferences = read("localStorage", "sorotte.playback") || {};
-const settings = ["start", "buffering", "rewind", "forward", "slow", "threshold", "restore"];
+const settings = ["start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "quality", "history"];
 function displaySettings() {
     for (const key of settings) {
         const field = el(key);
-        if (field.type === "checkbox") field.checked = preferences[key] !== false;
+        if (field.type === "checkbox") field.checked = preferences[key] ?? field.defaultChecked;
         else {
-            field.value = preferences[key] ?? (field.type === "number" ? "0.75" : field.options[0].value);
+            field.value = preferences[key] ?? (field.type === "number" ? field.defaultValue : field.options[0].value);
             if (!field.value && field.tagName === "SELECT") field.selectedIndex = 0;
         }
     }
 }
 function configure() {
     displaySettings();
+    for (const [id, sign] of [["ahead", "+"], ["back", "−"]]) {
+        el(id).textContent = sign + seekStep() + "s";
+        el(id).setAttribute("aria-label", "Seek " + id + " " + seekStep() + " seconds");
+    }
     call("configure", { start: el("start").value || null, buffering: el("buffering").value,
         rewind: el("rewind").checked, forward: el("forward").checked, slow: el("slow").checked,
+        rewind_at: Number(el("rewindAt").value), forward_at: Number(el("forwardAt").value),
         threshold: Number(el("threshold").value) || 0.75 });
 }
 function rememberSession() {
     save("sessionStorage", "sorotte.session", preferences.restore !== false && joined ?
-        { ...identity, server: roomServer } : null);
+        { ...identity, server: roomServer, remote } : null);
 }
 function savePreferences() {
     preferences.volume = player.sound.volume;
@@ -54,6 +60,8 @@ el("preferences").onsubmit = event => {
         preferences[key] = field.type === "checkbox" ? field.checked : field.value;
     }
     savePreferences();
+    if (!preferences.history) endProgress();
+    else if (player.media && !tracking) startProgress(player.media);
     rememberSession();
     configure();
     el("settings").close();
@@ -69,8 +77,9 @@ let members = new Map(), playlist = [], selected = null, dragging = false;
 const copies = new Map();
 const youtubeTitles = new Map();
 let reconnects = 0;
-let lookup, haveRoster = false;
+let lookup, tracking, haveRoster = false;
 const library = createLibrary(sourcesChanged, () => {
+    endProgress();
     for (const [key, copy] of copies) if (copy.plex) copies.delete(key);
     if (player?.selection?.plex) retireMedia("Disconnected from Plex.");
     sourcesChanged();
@@ -89,8 +98,81 @@ function connected() {
     return joined && socket?.readyState === WebSocket.OPEN;
 }
 
+let rooms = [], controllerKey = "", canControl = true, remote = false;
+
+// Remote tabs use the same server clock and transport commands as a player.
+// They never open a copy or claim playback readiness.
+function remoteDuration() {
+    for (const { file } of members.values()) {
+        if (Number.isFinite(file?.duration) && file.duration > 0) return file.duration;
+    }
+    return 0;
+}
+const currentTime = () => remote ? player.position() : player.video.currentTime;
+function remoteClock() {
+    const duration = remoteDuration();
+    el("position").hidden = !duration;
+    el("position").max = duration || 1;
+    if (!dragging) el("position").value = currentTime();
+    el("clock").textContent = formatTime(dragging ? Number(el("position").value) : currentTime()) +
+        (duration ? " / " + formatTime(duration) : "");
+}
+const seekStep = () => Number(preferences.seekStep) || 10;
+
+function switchRoom(room, key = "") {
+    if (!connected() || !room || room === identity.room || /^\+.*:.*:/.test(room)) return;
+    const name = identity.name;
+    leave();
+    el("name").value = name;
+    el("room").value = room;
+    controllerKey = key;
+    el("join").requestSubmit();
+}
+
+function showRooms() {
+    el("roomList").replaceChildren();
+    for (const room of rooms) {
+        const button = textNode("button", room.name);
+        button.append(textNode("small", (room.controlled ? "Controlled · " : "") + room.count));
+        button.disabled = room.name === identity.room;
+        button.onclick = () => switchRoom(room.name);
+        el("roomList").append(button);
+    }
+    const controlled = features.controlled;
+    const manage = features.managedRooms && !(controlled && canControl);
+    el("controllerForm").hidden = !manage;
+    el("controlSubmit").textContent = controlled ? "Become controller" : "Create controlled room";
+    el("roomHint").textContent = controlled ?
+        (canControl ? "You control this room." : "Only controllers can change playback or edit the playlist.") :
+        manage ? "Create a separate controlled room using this room’s name. Keep the password for future visits. Anyone with the link can still watch." :
+        "Anyone in this room can control playback.";
+}
+el("roomsButton").onclick = () => {
+    el("switchName").value = "";
+    send(call("list"));
+    showRooms();
+    el("roomsDialog").showModal();
+};
+el("closeRooms").onclick = () => el("roomsDialog").close();
+el("roomsDialog").onclose = () => { el("controllerPassword").value = ""; };
+el("switchForm").onsubmit = event => {
+    event.preventDefault();
+    switchRoom(el("switchName").value.trim());
+};
+function authorize() {
+    const messages = call("control", { password: controllerKey });
+    el("controlResult").textContent = messages.length ? "Waiting for the server…" : "Controller access is unavailable.";
+    send(messages);
+}
+el("controllerForm").onsubmit = event => {
+    event.preventDefault();
+    controllerKey = el("controllerPassword").value;
+    el("controllerPassword").value = "";
+    authorize();
+};
+
 function setControls() {
-    const active = connected() && Boolean(player.media);
+    const active = connected() && (remote ? [...members.values()].some(member => member.file) : Boolean(player.media));
     const ready = Boolean(members.get(identity.name)?.isReady);
     el("ready").textContent = ready ? "Ready ✓" : "Ready";
     el("ready").setAttribute("aria-pressed", String(ready));
@@ -98,14 +180,17 @@ function setControls() {
     el("addPlex").hidden = !features.sorottePlexPlaylistUris;
     for (const button of document.querySelectorAll(".youtube")) {
         button.hidden = features.sharedPlaylists === false;
-        button.disabled = !connected();
+        button.disabled = !connected() || !canControl;
     }
+    el("roomsButton").disabled = !connected();
     el("retryYoutube").disabled = !connected();
     for (const id of ["choose", "replace", "addFiles", "addPlex"]) {
         el(id).disabled = !connected();
     }
+    for (const id of ["addFiles", "addPlex", "manageList"]) el(id).disabled = !connected() || !canControl;
+    for (const button of el("items").querySelectorAll("button")) button.disabled = !canControl && button.getAttribute("aria-current") !== "true";
     for (const id of ["position", "toggle", "back", "ahead"]) {
-        el(id).disabled = !active || !player.target;
+        el(id).disabled = !active || !player.target || !canControl;
     }
     el("toggle").textContent = player.target?.paused === false ? "Pause" : "Play";
     el("message").disabled = !connected() || features.chat === false;
@@ -128,7 +213,7 @@ function openMedia(media) {
     el("sourceBar").hidden = false;
     el("title").textContent = media.youtube ? youtubeTitles.get(media.youtube) || media.title : media.name;
     el("usingSource").textContent = media.youtube ? "YouTube · Use the room controls below the video to play, pause and seek." :
-        media.plex ? "Plex" : media.folder ? "Local · " + media.folder : "Local file";
+        media.plex ? (media.transcoding ? "Plex · Converting" : "Plex") : media.folder ? "Local · " + media.folder : "Local file";
     el("status").textContent = "Opening video…";
     if (player.media && connected()) send(call("publish"));
     player.open(media);
@@ -154,22 +239,46 @@ function clearMedia(warning) {
 }
 
 function requestPlayback(paused, position, seek = false, replay = false) {
-    if (!connected() || !player.media || !player.target) return;
-    const target = Math.max(0, Math.min(position, player.video.duration));
+    if (!canControl || !connected() || !player.target || (remote ? el("toggle").disabled : !player.media)) return;
+    const limit = remote ? remoteDuration() || Infinity : player.video.duration;
+    const target = Math.max(0, Math.min(position, limit));
     send(call("transport", { paused, position: target, seek, replay }));
 }
 
 function toggle() {
     if (player.target) {
-        const replay = player.video.ended;
+        const replay = !remote && player.video.ended;
         if (replay) requestPlayback(false, 0, true, true);
-        else requestPlayback(!player.target.paused, player.video.currentTime);
+        else requestPlayback(!player.target.paused, currentTime());
     }
 }
 
 function seek(position) {
     if (player.target) requestPlayback(player.target.paused, position, true);
 }
+
+function endProgress() {
+    tracking?.controller.abort();
+    tracking?.reporter?.stop();
+    tracking = null;
+}
+async function startProgress(media) {
+    endProgress();
+    if (!preferences.history || media.youtube || !library.server) return;
+    const task = tracking = { controller: new AbortController(), machine: library.machine };
+    try {
+        const target = !media.plex && roomVideo(null, [{
+            name: media.name, size: media.size, duration: player.video.duration,
+        }]);
+        const copy = media.plex ? media : target && (await library.find(target, task.controller.signal)).copy;
+        if (task !== tracking) return;
+        if (!copy || copy.plex.machine !== library.machine) return endProgress();
+        task.reporter = progress(copy, message => { if (tracking === task) note(message); });
+    } catch {
+        if (tracking === task) endProgress();
+    }
+}
+window.addEventListener("pagehide", endProgress);
 
 function mediaEvents() {
     return {
@@ -183,6 +292,7 @@ function mediaEvents() {
                 initiate, now: performance.now() / 1000 }));
         },
         detach() {
+            endProgress();
             if (connected()) send(call("detach"));
             el("tracks").hidden = true;
         },
@@ -192,12 +302,14 @@ function mediaEvents() {
             showPlaylist();
         },
         loaded(media, video) {
+            startProgress(media);
             el("position").max = video.duration;
             shareMedia();
             setControls();
             el("status").textContent = "Waiting for room state";
         },
         update(video, status) {
+            tracking?.reporter?.sample(video);
             if (!dragging) el("position").value = video.currentTime;
             const display = formatTime(Number(el("position").value)) + " / " + formatTime(video.duration);
             if (el("clock").textContent !== display) el("clock").textContent = display;
@@ -216,8 +328,13 @@ function mediaEvents() {
         error(message, media) {
             if (connected()) send(call("publish"));
             if (media.plex) {
+                if (!media.transcoding && media.quality === "auto" && connected()) {
+                    openMedia({ ...media, transcoding: true });
+                    return;
+                }
                 copies.delete(media.roomKey);
-                message = "Plex found the video, but this browser could not play the original file. Check server access or try a compatible version.";
+                message = media.transcoding ? "Plex conversion failed. Check server access or choose Original only in Settings." :
+                    "Plex found the video, but this browser could not play the original file. Check server access or try a compatible version.";
             }
             clearMedia(message);
             if (media.folder && library.server) resolveCurrent(true);
@@ -242,7 +359,7 @@ function roster() {
         const file = String(member.file?.name || "No video");
         const label = textNode("div", file, "detail");
         label.title = file;
-        person.append(textNode("div", name + (name === identity.name ? " (you)" : "")), label);
+        person.append(textNode("div", name + (name === identity.name ? " (you)" : "") + (member.controller ? " · Controller" : "")), label);
         person.append(textNode("div", member.phase || "", "phase"));
         row.append(textNode("span", Array.from(name)[0]?.toUpperCase(), "avatar"), person,
             textNode("small", member.isReady ? "Ready" : "Not ready", member.isReady ? "yes" : ""));
@@ -259,6 +376,7 @@ const phases = { loading: "Loading", prebuffering: "Buffering", rebuffering: "Bu
     readyPaused: "Paused", playing: "Playing", ended: "Ended", failed: "Playback blocked" };
 function poll() {
     if (!connected()) return;
+    if (remote) remoteClock();
     const { reply, people, gate } = call("poll", { now: performance.now() / 1000 });
     send(reply);
     const hint = gate === "preparing" ? "Waiting for viewers" :
@@ -284,11 +402,15 @@ function requestRoster() {
 }
 
 function loadCopy(item, copy) {
-    openMedia({ ...copy, roomKey: item?.key, url: copy.file ? URL.createObjectURL(copy.file) : copy.url });
+    if (remote) return;
+    const quality = preferences.quality || "auto";
+    const transcoding = Boolean(copy.plex && ["720", "1080"].includes(quality));
+    openMedia({ ...copy, quality, transcoding, roomKey: item?.key, url: copy.file ? URL.createObjectURL(copy.file) : copy.url });
 }
 
 function addToRoom(sources) {
     if (!connected() || !sources.length) return;
+    if (!canControl) return note("Only a controller can add videos to this room.");
     const files = sources.map(({ name, size, duration, plex }) => ({ name, size, duration, plex }));
     const { message, added, error } = call("append", { files });
     if (error) return note(error);
@@ -328,6 +450,7 @@ function selectItem(index) {
 }
 
 function followSelection() {
+    if (remote) return describeSelection();
     const item = playlist[selected];
     if (!item) {
         cancelLookup();
@@ -368,6 +491,7 @@ function cancelLookup() {
 }
 
 function sourcesChanged() {
+    if (tracking && tracking.machine !== library.machine) endProgress();
     el("serverInfo").textContent = library.status;
     el("configurePlex").textContent = library.connected ? "Manage Plex" : "Connect Plex";
     cancelLookup();
@@ -375,7 +499,7 @@ function sourcesChanged() {
 }
 
 function resolveCurrent(skipLocal = false) {
-    if (!connected() || player.selection || !haveRoster) return;
+    if (remote || !connected() || player.selection || !haveRoster) return;
     const video = roomTarget();
     const source = local => call("source", { scanning: folders.busy, local, plex: Boolean(library.server) });
     if (!video || source(false) === "wait") {
@@ -447,6 +571,15 @@ function openPlex() {
 
 function describeSelection() {
     const item = playlist[selected];
+    if (remote) {
+        el("title").textContent = "Room remote";
+        el("waiting").textContent = item?.name || [...members.values()].find(m => m.file)?.file.name || "Waiting for a player";
+        el("sourceHint").textContent = canControl ? "Control playback on devices in this room. This tab won’t play media." :
+            "Open Rooms to become a controller.";
+        el("transport").hidden = false;
+        remoteClock();
+        return;
+    }
     el("retryYoutube").hidden = !item?.youtube;
     if (item?.youtube) el("retryMatch").hidden = true;
     if (item?.youtube) {
@@ -485,6 +618,7 @@ function showPlaylist() {
         button.setAttribute("aria-current", String(index === selected));
         button.onclick = () => {
             if (index !== selected) selectItem(index);
+            else if (remote) return;
             else if (item.youtube) {
                 if (connected() && !player.selection) followSelection();
             }
@@ -556,6 +690,8 @@ function handle(message) {
         const hello = message.Hello;
         identity = { name: hello.username, room: hello.room.name };
         features = hello.features || {};
+        canControl = !features.controlled;
+        if (controllerKey && features.controlled) authorize();
         joined = true;
         rememberSession();
         clearInterval(phaseTimer);
@@ -591,6 +727,23 @@ function handle(message) {
         setControls();
     }
     if (!joined) return;
+    if (message.createdRoom && controllerKey && !features.controlled) {
+        switchRoom(message.createdRoom, controllerKey);
+        return;
+    }
+    if (typeof message.authorized === "boolean") {
+        canControl = message.authorized;
+        if (!canControl) controllerKey = "";
+        el("controlResult").textContent = canControl ? "" : "Incorrect controller password.";
+        if (canControl) el("roomsDialog").close();
+        note(canControl ? "You control this room." : "Incorrect controller password.");
+        setControls();
+    }
+    if (message.rooms) {
+        rooms = message.rooms;
+        canControl = message.canControl !== false;
+        if (el("roomsDialog").open) showRooms();
+    }
     if (message.refresh) requestRoster();
     if (message.users) {
         haveRoster = true;
@@ -614,7 +767,7 @@ function connect() {
     joining = setTimeout(() => current.close(), roomServer === "local" ? 10000 : 45000);
     current.onopen = () => {
         if (socket !== current) return;
-        send(call("join", { ...identity, reconnect: reconnects > 0 }));
+        send(call("join", { ...identity, remote, reconnect: reconnects > 0 }));
         configure();
     };
     current.onmessage = event => {
@@ -660,6 +813,14 @@ function leave(error = "") {
     pendingStart = null;
     rememberSession();
     el("listDialog").close();
+    el("roomsDialog").close();
+    el("controlResult").textContent = "";
+    controllerKey = "";
+    remote = dragging = false;
+    el("session").classList.remove("remote");
+    el("position").hidden = false;
+    rooms = [];
+    canControl = true;
     cancelLookup();
     player.suspend();
     player.unload();
@@ -692,11 +853,17 @@ el("join").onsubmit = event => {
     event.preventDefault();
     const name = el("name").value.trim();
     const room = el("room").value.trim();
+    if (/^\+.*:.*:/.test(room)) {
+        el("joinError").textContent = "Enter only the room name. Use Rooms after joining to enter a controller password.";
+        return;
+    }
     if (!name || !room) {
         el("joinError").textContent = "Enter a display name and a room.";
         return;
     }
     try { localStorage.setItem("sorotte.name", name); } catch { /* Ephemeral guest. */ }
+    remote = el("remoteOnly").checked;
+    el("session").classList.toggle("remote", remote);
     identity = { name, room };
     roomServer = el("roomServer").value;
     el("roomServer").disabled = true;
@@ -762,8 +929,8 @@ for (const button of document.querySelectorAll(".plex")) button.onclick = openPl
 el("enableSound").onclick = () => player.sound.enable();
 el("resume").onclick = () => { player.sound.enable(); player.enable(); };
 el("toggle").onclick = toggle;
-el("back").onclick = () => seek(player.video.currentTime - 10);
-el("ahead").onclick = () => seek(player.video.currentTime + 10);
+el("back").onclick = () => seek(currentTime() - seekStep());
+el("ahead").onclick = () => seek(currentTime() + seekStep());
 el("position").oninput = () => { dragging = true; };
 el("position").onchange = event => { dragging = false; seek(Number(event.target.value)); };
 el("mute").onclick = () => {
@@ -786,11 +953,11 @@ el("full").onclick = async () => {
     } catch { note("Fullscreen is unavailable in this browser."); }
 };
 document.addEventListener("keydown", event => {
-    if (!joined || !player.media || document.querySelector("dialog[open]") || event.altKey || event.ctrlKey || event.metaKey ||
+    if (!joined || (!remote && !player.media) || document.querySelector("dialog[open]") || event.altKey || event.ctrlKey || event.metaKey ||
         event.target.closest("input,button,select,a")) return;
     if (event.key === " ") toggle();
-    else if (event.key === "ArrowLeft") seek(player.video.currentTime - 10);
-    else if (event.key === "ArrowRight") seek(player.video.currentTime + 10);
+    else if (event.key === "ArrowLeft") seek(currentTime() - seekStep());
+    else if (event.key === "ArrowRight") seek(currentTime() + seekStep());
     else return;
     event.preventDefault();
 });
@@ -838,6 +1005,7 @@ if (player) {
         if (preferences.restore !== false && saved?.room === el("room").value &&
             saved.server === el("roomServer").value && performance.getEntriesByType("navigation")[0]?.type === "reload") {
             el("name").value = saved.name;
+            el("remoteOnly").checked = saved.remote === true;
             el("join").requestSubmit();
         }
     } catch {

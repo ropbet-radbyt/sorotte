@@ -12,13 +12,13 @@ export function roomVideo(item, peers) {
 
 export function playableParts(item) {
     const parts = [];
-    for (const media of item?.Media || []) {
+    for (const [mediaIndex, media] of (item?.Media || []).entries()) {
         if (media.Part?.length !== 1) continue;
         const part = media.Part[0];
         const match = /^\/library\/parts\/(\d+)\/[^?#\\]+$/.exec(part.key);
         if (!match) continue;
         parts.push({
-            id: match[1], kind: item.type, path: part.key, name: basename(part.file), size: positive(part.size),
+            mediaIndex, id: match[1], kind: item.type, path: part.key, name: basename(part.file), size: positive(part.size),
             duration: positive(part.duration) || positive(media.duration) || positive(item.duration),
             key: String(item.ratingKey), title: [item.grandparentTitle, item.parentTitle, item.title].filter(Boolean).join(" · "),
         });

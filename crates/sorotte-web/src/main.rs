@@ -165,7 +165,7 @@ fn browser_policy(player: &str, origin: &str) -> anyhow::Result<HeaderValue> {
     Ok(format!(
         "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
          style-src 'self'; img-src 'self'; media-src blob: https://*.plex.direct:*; \
-         connect-src 'self' {socket} https://plex.tv https://*.plex.direct:*; \
+         worker-src 'self'; connect-src 'self' blob: {socket} https://plex.tv https://*.plex.direct:*; \
          frame-src {player}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
     .parse()?)
@@ -252,13 +252,32 @@ fn router(site: Site) -> Router {
         };
     }
     let mut router = Router::new();
-    // Only publish the three pinned distributions. The rest of node_modules
+    // Only publish the pinned browser bundles. The rest of node_modules
     // and files named by a viewer are never addressable via the gateway.
     let modules = env::var_os("SOROTTE_WEB_NODE_MODULES").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("node_modules"),
         PathBuf::from,
     );
     for (route, bundle) in [
+        ("/libpgs.js", "libpgs/dist/libpgs.js"),
+        ("/libpgs.worker.js", "libpgs/dist/libpgs.worker.js"),
+        ("/hls.js", "hls.js/dist/hls.light.min.js"),
+        (
+            "/default.woff2",
+            "@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff2",
+        ),
+        (
+            "/subtitles-octopus.js",
+            "libass-wasm/dist/js/subtitles-octopus.js",
+        ),
+        (
+            "/subtitles-octopus-worker.js",
+            "libass-wasm/dist/js/subtitles-octopus-worker.js",
+        ),
+        (
+            "/subtitles-octopus-worker.wasm",
+            "libass-wasm/dist/js/subtitles-octopus-worker.wasm",
+        ),
         (
             "/mediabunny.js",
             "mediabunny/dist/bundles/mediabunny.min.cjs",
@@ -273,12 +292,21 @@ fn router(site: Site) -> Router {
         ),
     ] {
         let Ok(bytes) = std::fs::read(modules.join(bundle)).map(Bytes::from) else {
-            eprintln!("Missing {bundle}. Run npm ci in crates/sorotte-web for AC-3 playback.");
+            eprintln!(
+                "Missing {bundle}. Run npm ci in crates/sorotte-web to enable optional playback features."
+            );
             continue;
+        };
+        let mime = if route.ends_with(".wasm") {
+            "application/wasm"
+        } else if route.ends_with(".woff2") {
+            "font/woff2"
+        } else {
+            "text/javascript"
         };
         router = router.route(
             route,
-            get(move || async move { ([(header::CONTENT_TYPE, "text/javascript")], bytes) }),
+            get(move || async move { ([(header::CONTENT_TYPE, mime)], bytes) }),
         );
     }
     router
@@ -329,6 +357,10 @@ fn router(site: Site) -> Router {
         .route(
             "/plex-match.js",
             asset!("plex-match.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/plex-playback.js",
+            asset!("plex-playback.js", "text/javascript; charset=utf-8"),
         )
         .route("/player.wasm", get(wasm))
         .route(
