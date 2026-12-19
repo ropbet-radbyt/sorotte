@@ -1909,6 +1909,7 @@ impl ServerRuntime {
         let mut excluded_unsupported_clients = BTreeSet::new();
         for (peer_client_id, peer_session) in &self.sessions {
             if peer_session.room != session.room
+                || peer_session.capabilities.is_remote_only()
                 || self
                     .playback_barrier_fenced_clients
                     .contains(peer_client_id)

@@ -4093,3 +4093,49 @@ fn terminal_failure_preserves_intent_and_recovery_does_not_override_later_not_re
     assert!(!recovered.start_eligible);
     assert!(runtime.room_playback_state("room").paused);
 }
+
+#[test]
+fn explicit_non_playing_remote_does_not_veto_an_all_eligible_start() {
+    for late in [false, true] {
+        let mut runtime = ServerRuntime::default();
+        runtime
+            .handle_line("player", &readiness_hello("alice", "room"))
+            .unwrap();
+        let epoch = runtime.room_readiness["room"].participants["alice"]
+            .record
+            .membership_epoch;
+        send_intent(
+            &mut runtime,
+            "player",
+            "alice-ready",
+            1,
+            epoch,
+            UserReadinessIntent::Ready,
+        );
+        if late {
+            start_barrier(&mut runtime, "player");
+        }
+        runtime.handle_line("remote", r#"{"Hello":{"username":"remote","room":{"name":"room"},"version":"1.7.5","features":{"sorotteReadinessV2":true,"sorotteRemoteOnly":true}}}"#).unwrap();
+        if !late {
+            start_barrier(&mut runtime, "player");
+        }
+        let member = &runtime.room_readiness["room"].participants["remote"].record;
+        assert_eq!(member.participation_role, StartParticipationRole::Spectator);
+        assert!(!member.start_eligible);
+        assert!(
+            runtime.room_playback_barriers["room"]
+                .excluded_unsupported_clients
+                .is_empty()
+        );
+        send_technical(
+            &mut runtime,
+            "player",
+            unscoped_technical_report(1, TechnicalPlayabilityPhase::Playable),
+        );
+        send_barrier_ready(&mut runtime, "player", 1, true);
+        assert_eq!(
+            runtime.room_playback_barriers["room"].phase,
+            PlaybackBarrierPhase::Committed
+        );
+    }
+}

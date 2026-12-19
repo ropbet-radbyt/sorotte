@@ -564,6 +564,8 @@ impl ClientSession {
             if let Some(new_controlled_room) = new_controlled_room
                 && let (Some(room_name), Some(password)) =
                     (new_controlled_room.room_name, new_controlled_room.password)
+                && Self::is_controlled_room_name(&room_name)
+                && room_name.chars().count() <= self.room_name_limit()
             {
                 let normalized_password =
                     SecretValue::new(Self::normalize_control_password(password.expose_secret()));

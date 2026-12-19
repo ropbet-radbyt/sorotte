@@ -1436,10 +1436,11 @@ fn persistent_room_quota_bounds_client_created_durable_state_and_recovers_after_
     let rejected = runtime
         .handle_line_fanout(
             "client-b",
-            r#"{"Set":{"playlistChange":{"files":["b.mkv"]}}}"#,
+            r#"{"Set":{"playlistChange":{"files":["b.mkv"],"sorottePlaylistEditId":42},"playlistIndex":{"index":0}}}"#,
         )
         .expect("quota rejection should return the canonical snapshot");
     assert!(runtime.room_playlist_state("room-b").files.is_empty());
+    assert_eq!(rejected.len(), 2, "a rejected compound index cannot replay");
     assert!(
         decode_directed_lines(&rejected)
             .iter()
@@ -1450,6 +1451,8 @@ fn persistent_room_quota_bounds_client_created_durable_state_and_recovers_after_
                         ProtocolMessage::Set(payload)
                             if payload.set.playlist_change.as_ref().is_some_and(|playlist| {
                                 playlist.files.is_empty()
+                                    && playlist.extra["sorottePlaylistEditId"] == 42
+                                    && playlist.extra["sorottePlaylistRejected"] == "quota"
                             })
                     )
             })

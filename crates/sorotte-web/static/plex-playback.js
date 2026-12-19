@@ -107,7 +107,11 @@ export function progress(media, warn) {
         }
         const owner = delivery;
         if (owner.abort.signal.aborted) return;
-        if (owner.retry === state && state !== "stopped") return;
+        // sample() already refreshed last. A slow in-flight request owns
+        // this state until it settles, including the retry timer on failure.
+        // Never skip a transition queued behind an earlier state or stop.
+        if (state !== "stopped" && (owner.retry === state ||
+            (!owner.queued && owner.active === state))) return;
         clearTimeout(owner.timer);
         owner.retry = null;
         const sample = { state, ...last };
@@ -121,6 +125,7 @@ export function progress(media, warn) {
             const result = call("timeline", { key, ...sample, previous, now: performance.now() / 1000 });
             if (owner.queued === sample) owner.queued = null;
             if (!result) return;
+            owner.active = state;
             const args = new URLSearchParams(result.query);
             for (const [key, value] of Object.entries(identity(media))) args.append(key, value);
             try {
@@ -147,6 +152,8 @@ export function progress(media, warn) {
                         enqueue(state);
                     }, result.retryMs);
                 }
+            } finally {
+                owner.active = null;
             }
         });
     }

@@ -108,6 +108,8 @@ enum Request {
     Undo,
     Clear,
     Command {
+        #[serde(default)]
+        editing: bool,
         text: String,
         now: f64,
     },
@@ -120,6 +122,7 @@ enum Request {
     },
     List,
     Transport {
+        now: Option<f64>,
         paused: bool,
         position: f64,
         seek: bool,
@@ -181,6 +184,8 @@ pub(crate) struct Browser {
     pub(crate) recovery: Option<sorotte_client_core::RecoveryPolicy>,
     pub runtime: ClientRuntime<DirectPlayback, QueuedRuntimeControl>,
     pub viewer: crate::Viewer,
+    remote: bool,
+    controller_destination: Option<String>,
     forward_delay: f64,
     last_heartbeat: f64,
 }
@@ -196,6 +201,8 @@ impl Default for Browser {
                 QueuedRuntimeControl::default(),
             ),
             viewer: crate::Viewer::default(),
+            remote: false,
+            controller_destination: None,
             forward_delay: 0.0,
             last_heartbeat: 0.0,
         }
@@ -247,17 +254,24 @@ pub extern "C" fn response_buffer() -> *const u8 {
 pub extern "C" fn room_position(now: f64) -> f64 {
     BROWSER.with_borrow(|app| {
         app.runtime
-            .session()
-            .current_room_playstate_at(now)
-            .and_then(|state| state.position)
-            .map_or(0.0, |position| {
-                app.runtime
-                    .player_position_for_room(position + app.forward_delay)
-            })
+            .player_position_for_room(app.canonical_position(now))
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn canonical_position(now: f64) -> f64 {
+    BROWSER.with_borrow(|app| app.canonical_position(now))
+}
+
 impl Browser {
+    fn canonical_position(&self, now: f64) -> f64 {
+        self.runtime
+            .session()
+            .current_room_playstate_at(now)
+            .and_then(|state| state.position)
+            .map_or(0., |position| position + self.forward_delay)
+    }
+
     fn run(&mut self, request: Request) -> Option<Value> {
         let session = self.runtime.session();
         Some(match request {
@@ -287,6 +301,7 @@ impl Browser {
                         .session_mut()
                         .initialize_local_identity(name, room);
                 }
+                self.remote = remote;
                 self.runtime.session_mut().mark_awaiting_hello();
                 json!(Message::hello(hello))
             }
@@ -464,16 +479,31 @@ impl Browser {
             }
             Request::UndoSeek => json!(self.runtime.direct_undo_seek()),
             Request::Ended { position, now } => {
-                let Some((generation, file)) = self.viewer.binding.take() else {
+                let Some((generation, file)) = self.viewer.binding.as_ref() else {
                     return Some(json!([]));
                 };
-                if generation != session.playlist_playback_reset_generation()
+                if self.viewer.completion_sent
+                    || *generation != session.playlist_playback_reset_generation()
+                    || self.canonical_position(now) < position
                     || session.local_can_control() != Some(true)
                     || session.current_room_playstate().and_then(|s| s.paused) != Some(false)
                 {
                     return Some(json!([]));
                 }
-                let terminal = self.runtime.room_position_for_player(position);
+                // Give the player that installed this selection's start
+                // policy two polling intervals to advance first. Others
+                // still take over if it disconnected or cannot advance.
+                let elapsed = now - *self.viewer.ended_at.get_or_insert(now);
+                if !self.viewer.initiated
+                    && session
+                        .current_room_playlist()
+                        .is_some_and(|p| p.set_by.is_some())
+                    && elapsed < 0.4
+                {
+                    return Some(json!([]));
+                }
+                self.viewer.completion_sent = true;
+                let terminal = position;
                 if session
                     .current_room_playlist()
                     .is_none_or(|p| p.files.is_empty())
@@ -485,10 +515,10 @@ impl Browser {
                     )));
                 }
                 self.runtime
-                    .observe_external_player_end_of_file(file, Some(terminal), now)
+                    .observe_external_player_end_of_file(file.clone(), Some(terminal), now)
                     .ok()?;
                 self.runtime
-                    .run_advance_playlist_after_natural_completion()
+                    .request_direct_advance_after_completion()
                     .ok()?;
                 json!(self.runtime.drain_direct_messages())
             }
@@ -558,6 +588,14 @@ impl Browser {
             }
             Request::Control { password } => {
                 let room = session.room()?.to_owned();
+                if !ClientSession::is_controlled_room_name(&room) {
+                    let limit = session.controlled_room_base_limit();
+                    if room.chars().count() > limit {
+                        return Some(
+                            json!({"error":format!("Use a room name of {limit} characters or fewer to create a controlled room.")}),
+                        );
+                    }
+                }
                 self.runtime
                     .run_request_controller_auth(room, password)
                     .ok()?;
@@ -593,7 +631,7 @@ impl Browser {
                 self.runtime.run_toggle_ready(true).ok()?;
                 json!(self.runtime.drain_direct_messages())
             }
-            Request::Command { text, now } => self.command(&text, now)?,
+            Request::Command { text, now, editing } => self.command(&text, now, editing)?,
             Request::SeekDecision { choice, now } => {
                 let actions = match choice.as_str() {
                     "wait" => self.runtime.keep_waiting_for_external_seek_preparation(now),
@@ -611,6 +649,7 @@ impl Browser {
                 json!(session.direct_commands(&actions).first())
             }
             Request::Transport {
+                now,
                 paused,
                 position,
                 seek,
@@ -618,8 +657,11 @@ impl Browser {
             } => {
                 let position = if replay {
                     0.
-                } else {
+                } else if seek {
                     self.runtime.room_position_for_player(position)
+                } else {
+                    // The inverse of a clamped player timestamp is ambiguous.
+                    self.canonical_position(now.unwrap_or(self.viewer.now))
                 };
                 let change = if replay {
                     Some(false)
@@ -709,6 +751,24 @@ impl Browser {
             return Some(json!(frame));
         }
         let old_room = self.runtime.session().room().map(str::to_owned);
+        if let Message::Set(msg) = &frame
+            && let Some(created) = &msg.set.new_controlled_room
+        {
+            let name = created.room_name.as_deref().unwrap_or_default();
+            let session = self.runtime.session();
+            if !ClientSession::is_controlled_room_name(name)
+                || name
+                    .rsplit_once(':')
+                    .and_then(|(base, _)| base.strip_prefix('+'))
+                    != session.room()
+                || name.chars().count() > session.room_name_limit()
+            {
+                return Some(
+                    json!({"Error":{"message":"The server returned an invalid controlled room. You have not switched rooms."}}),
+                );
+            }
+            self.controller_destination = Some(name.to_owned());
+        }
         let reset = self.runtime.session().playlist_playback_reset_generation();
         let before = self
             .runtime
@@ -716,6 +776,11 @@ impl Browser {
             .current_room_playstate_receipt_sequence();
         // The server broadcasts list and index separately. Keep the
         // retained occurrence attached between the two frames.
+        let previous_index = self
+            .runtime
+            .session()
+            .current_room_playlist()
+            .and_then(|p| p.index);
         let previous = match &frame {
             Message::Set(msg)
                 if msg.set.playlist_change.is_some() && msg.set.playlist_index.is_none() =>
@@ -750,6 +815,13 @@ impl Browser {
         }
         let session = self.runtime.session();
         if matches!(frame, Message::Hello(_)) || old_room.as_deref() != session.room() {
+            if self
+                .controller_destination
+                .as_deref()
+                .is_some_and(|room| Some(room) != session.room())
+            {
+                return Some(json!({"unsafeRoom":true}));
+            }
             event["switched"] = json!(!matches!(frame, Message::Hello(_)));
 
             let caps = session.server_capabilities()?;
@@ -758,6 +830,7 @@ impl Browser {
                 "room": {"name": session.room()},
                 "features": {
                     "managedRooms": session.server_managed_rooms_supported(),
+                    "maxRoomNameLength": session.room_name_limit(),
                     "setOthers": session.server_set_others_readiness_supported(),
                     "readinessV2":session.server_readiness_v2_supported(),
                     "controlled": session.room().is_some_and(ClientSession::is_controlled_room_name),
@@ -776,6 +849,7 @@ impl Browser {
                     && auth.user.as_deref() == session.username()
                     && auth.room.as_deref() == session.room()
                 {
+                    self.controller_destination = None;
                     event["authorized"] = json!(auth.success);
                 }
                 if set.user.is_some() || set.ready.is_some() || set.controller_auth.is_some() {
@@ -783,6 +857,16 @@ impl Browser {
                 }
                 if set.playlist_change.is_some() || set.playlist_index.is_some() {
                     if let Some(change) = &set.playlist_change {
+                        event["editId"] =
+                            json!(change.extra.get(sorotte_protocol::SOROTTE_PLAYLIST_EDIT_ID));
+                        event["editRejected"] = json!(
+                            change
+                                .extra
+                                .get(sorotte_protocol::SOROTTE_PLAYLIST_REJECTED)
+                        );
+                        event["editSnapshot"] = json!(
+                            change.user.is_some() && change.user.as_deref() == session.room()
+                        );
                         event["editAck"] = json!(
                             change.user.is_some() && change.user.as_deref() == session.username()
                         );
@@ -812,7 +896,7 @@ impl Browser {
                         if p.files.is_empty() {
                             return None;
                         }
-                        if let Some(old) = previous
+                        if let Some(old) = &previous
                             && let Some(i) = old.index.and_then(|i| usize::try_from(i).ok())
                         {
                             let retained =
@@ -827,7 +911,25 @@ impl Browser {
                         }
                         p.index
                     });
-                    event["playlist"] = json!({"items": rows, "index": index, "reset":reset != session.playlist_playback_reset_generation()});
+                    let reset = reset != session.playlist_playback_reset_generation();
+                    let initiated = set.playlist_index.as_ref().is_some_and(|update| {
+                        update.user.is_some()
+                            && update.user.as_deref() == session.username()
+                            && update.index_value() == index
+                            && index.is_some()
+                            && (reset || index != previous_index)
+                    });
+                    // A peer append may win the compare-and-set at EOF. Only
+                    // re-arm for a strict extension retaining this occurrence.
+                    if !reset
+                        && index == previous_index
+                        && let Some((old, new)) = previous.as_ref().zip(list)
+                        && new.files.len() > old.files.len()
+                        && new.files.starts_with(&old.files)
+                    {
+                        self.viewer.completion_sent = false;
+                    }
+                    event["playlist"] = json!({"items": rows, "index": index, "reset":reset, "initiated":initiated});
                 }
             }
             Message::List(_) => {

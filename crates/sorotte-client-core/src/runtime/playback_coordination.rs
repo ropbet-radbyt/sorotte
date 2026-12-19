@@ -954,7 +954,7 @@ impl RuntimePlaybackCoordination {
             LocalControlAuthorityFreshness::Awaiting,
         );
         if let Some(intent) = self.pending_local_pause_intent.as_mut() {
-            if controlled_room_name(&intent.room) {
+            if ClientSession::is_controlled_room_name(&intent.room) {
                 // A controller projection restored from the previous session
                 // is not authority for the replacement transport. Keep the
                 // user's command as dormant semantic intent until this
@@ -1749,7 +1749,9 @@ impl RuntimePlaybackCoordination {
             // connection is now dormant.
             self.pending_local_pause_intent = None;
         } else if authority_may_accept_local_intent {
-            let controlled_room = session.room().is_some_and(controlled_room_name);
+            let controlled_room = session
+                .room()
+                .is_some_and(ClientSession::is_controlled_room_name);
             let local_control_authority = session.local_can_control();
             let connection_authority_allows_overlay =
                 !controlled_room || self.current_connection_local_control_is_authorized(session);
@@ -2750,16 +2752,6 @@ fn logical_media_ids_match(local: &str, room: &str) -> bool {
     // strings, and basenames are not safe equivalence relations: two distinct
     // YouTube videos or two private files can otherwise collapse together.
     local == room
-}
-
-fn controlled_room_name(room_name: &str) -> bool {
-    if !room_name.starts_with('+') {
-        return false;
-    }
-    let Some((_, hash)) = room_name.rsplit_once(':') else {
-        return false;
-    };
-    hash.len() == 12 && hash.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn normalized_positive_seconds(value: f64, fallback: f64) -> f64 {

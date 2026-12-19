@@ -227,6 +227,7 @@ pub(crate) fn server_feature_list(
         "setOthersReadiness": readiness_enabled,
         SOROTTE_PLAYBACK_BARRIER_V1: true,
         SOROTTE_READINESS_V2: readiness_enabled,
+        (sorotte_protocol::SOROTTE_REMOTE_ONLY): readiness_enabled,
         SOROTTE_PARTICIPANT_STATUS_V1: true,
         SOROTTE_LARGE_PROTOCOL_FRAMES_V1: true,
         "uiMode": SYNCPLAY_UI_MODE_UNKNOWN,

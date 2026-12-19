@@ -71,6 +71,9 @@ impl RuntimePlaybackCoordination {
             && position >= 0.0)
             .then(|| LocalSeekCorrectionCandidate {
                 seek: seek.clone(),
+                expected_position: inbound
+                    .transport_receipt(session, seek.receipt)
+                    .map(|r| r.target_position),
                 revision,
                 canonical: RoomPlaystateView {
                     position: Some(position),
@@ -96,8 +99,7 @@ impl RuntimePlaybackCoordination {
         {
             return;
         }
-        let corrected = candidate.canonical.position
-            != Some(candidate.seek.receipt.target_position)
+        let corrected = candidate.canonical.position != candidate.expected_position
             || candidate.canonical.paused != Some(candidate.seek.receipt.paused);
         // A replay of the unchanged base revision cannot acknowledge this
         // seek. Keep its identity until admission or an actual correction.
@@ -295,6 +297,7 @@ impl RuntimePlaybackCoordination {
         Some(LocalTransportEchoCandidate {
             predecessor: predecessor.clone(),
             matching_client_counter: predecessor.receipt.matches_counter(inbound),
+            receipt: inbound.transport_receipt(session, predecessor.receipt),
         })
     }
 
@@ -309,6 +312,7 @@ impl RuntimePlaybackCoordination {
         let Some(LocalTransportEchoCandidate {
             predecessor,
             matching_client_counter,
+            receipt,
         }) = candidate
         else {
             return;
@@ -329,8 +333,9 @@ impl RuntimePlaybackCoordination {
         // pause before admission and replace the canonical doSeek/setBy.
         // Validate that admitted transport once, using the counter captured
         // before Session reset it and the revision captured before admission.
-        let admitted =
-            matching_client_counter && scope_matches && predecessor.receipt.admitted(session);
+        let admitted = matching_client_counter
+            && scope_matches
+            && receipt.is_some_and(|r| r.admitted(session));
         let authorized = self
             .pending_local_pause_intent
             .as_ref()
@@ -358,7 +363,7 @@ impl RuntimePlaybackCoordination {
         if !matching_predecessor || !admitted || !authorized {
             return;
         }
-        intent.base_transport_revision = predecessor.receipt.base_revision.checked_add(1);
+        intent.base_transport_revision = session.current_room_transport_revision();
         intent.last_canonical_playstate_updated_at_seconds = session
             .model
             .room
@@ -384,11 +389,13 @@ pub(crate) struct PendingLocalTransportEcho {
 pub(crate) struct LocalTransportEchoCandidate {
     predecessor: PendingLocalTransportEcho,
     matching_client_counter: bool,
+    receipt: Option<TransportReceipt>,
 }
 
 #[derive(Debug)]
 pub(crate) struct LocalSeekCorrectionCandidate {
     seek: PendingLocalTransportEcho,
+    expected_position: Option<f64>,
     revision: u64,
     canonical: RoomPlaystateView,
 }

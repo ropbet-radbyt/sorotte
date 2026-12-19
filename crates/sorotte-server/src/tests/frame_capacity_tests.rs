@@ -35,7 +35,13 @@ fn controller_auth_room_creation_is_admitted_before_any_batched_authority_change
         let ProtocolMessage::Set(response) = decode_message_line(&generated[0]).unwrap() else {
             panic!("controlled room response expected");
         };
-        let room = response.set.new_controlled_room.unwrap().room_name.unwrap();
+        assert!(response.set.new_controlled_room.is_none());
+        assert_eq!(response.set.controller_auth.unwrap().success, Some(false));
+        // Still exercise the original admission boundary with a name a
+        // legacy peer could have obtained before the length guard.
+        let room = runtime
+            .room_password_provider
+            .controlled_room_name_for(&"x".repeat(20_000), password);
         let auth = json!({"room":room,"password":password}).to_string();
         let update = if auth_first {
             format!(r#"{{"Set":{{"controllerAuth":{auth},"file":{{"name":"new.mkv"}}}}}}"#)

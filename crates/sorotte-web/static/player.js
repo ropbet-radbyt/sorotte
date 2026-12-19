@@ -28,9 +28,23 @@ export async function createPlayer(video, events) {
     let reportedBlock = false;
     let loaded = false;
     let waiting = false;
+    let holdingStart = false;
 
     function position() {
         return target ? core.room_position(now()) : 0;
+    }
+
+    // Personal offsets can place the requested frame outside this
+    // file. Hold the boundary without pausing or advancing the room.
+    function holdBoundary() {
+        const desired = position();
+        holdingStart = desired === 0 && !target.paused;
+        if (!holdingStart && !(video.ended && desired >= video.duration - 0.05)) return false;
+        if (!video.paused) video.pause();
+        if (holdingStart && video.currentTime > 0 && !video.seeking) video.currentTime = 0;
+        sound.stop();
+        events.update(video, holdingStart ? "Waiting for offset" : "Ended");
+        return true;
     }
 
     function reject(id, error, captured) {
@@ -77,7 +91,7 @@ export async function createPlayer(video, events) {
 
     function watchYouTube() {
         if (!loaded || !target || blocked) return;
-        if (target.paused || document.hidden || video.ended) {
+        if (target.paused || document.hidden || video.ended || holdingStart) {
             core.reset_watch(false);
             return;
         }
@@ -99,6 +113,9 @@ export async function createPlayer(video, events) {
 
     function observe() {
         if (!loaded || !target) return;
+        const held = holdingStart;
+        if (holdBoundary()) return;
+        if (held) return align(true);
         if (blocked) {
             if (!reportedBlock) core.sample(now(), video.currentTime, 9, 1, restarts, 0);
             reportedBlock = true;
@@ -124,7 +141,7 @@ export async function createPlayer(video, events) {
     }
 
     function align(seek, pauseChanged = false) {
-        if (!target || !loaded) return;
+        if (!target || !loaded || holdBoundary()) return;
         if (target.paused) {
             blocked = false;
             events.blocked(false);
@@ -144,7 +161,7 @@ export async function createPlayer(video, events) {
         epoch++;
         core.reset_watch(false);
         restarts = 0;
-        blocked = reportedBlock = false;
+        holdingStart = blocked = reportedBlock = false;
         waiting = false;
         sound.stop();
         // A blocked embed may still be cued. Sending pause before retrying
@@ -282,6 +299,7 @@ export async function createPlayer(video, events) {
         get media() { return loaded ? media : null; },
         get video() { return video; },
         get target() { return target; },
+        atRoomEnd() { return target && core.canonical_position(now()) >= video.duration; },
         position,
         enable() {
             reset({ retryBlocked: blocked && Boolean(media?.youtube) });

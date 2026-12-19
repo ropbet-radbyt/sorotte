@@ -930,6 +930,12 @@ fn already_admitted_canonical_seek_cannot_be_replayed_as_a_fresh_acknowledgement
 
 #[test]
 fn ordered_playing_seek_echo_preserves_and_delivers_the_later_explicit_pause() {
+    for delay in [0., 0.012] {
+        assert_playing_seek_followed_by_pause(delay);
+    }
+}
+
+fn assert_playing_seek_followed_by_pause(delay: f64) {
     let mut fixture = SeekFixture::with_paused(false);
     fixture.seek();
     fixture.queue_observation(false, 11.0);
@@ -939,7 +945,14 @@ fn ordered_playing_seek_echo_preserves_and_delivers_the_later_explicit_pause() {
     assert!(fixture.take_response().playstate.is_none());
 
     fixture.queue_observation(true, 11.1);
-    let echo = fixture.echo();
+    let mut echo = fixture.echo();
+    if delay > 0. {
+        let state = echo.playstate.as_mut().unwrap();
+        state.position = Some(11. + delay);
+        state
+            .extra
+            .insert(sorotte_protocol::SOROTTE_ACCEPTED_SEEK.into(), 11.0.into());
+    }
     assert!(fixture.reconcile(echo).playstate.is_none());
     assert_eq!(
         fixture

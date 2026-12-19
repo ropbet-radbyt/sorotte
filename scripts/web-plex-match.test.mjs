@@ -192,6 +192,7 @@ test("a remote receives participant status without offering a playback barrier",
     const { features } = call("join", { name: "Remote", room: "Movies", remote: true }).Hello;
     assert.equal(features.sorotteParticipantStatusV1, true);
     assert.equal(features.sorottePlaybackBarrierV1, undefined);
+    assert.equal(features.sorotteRemoteOnly, true);
 });
 
 test("a guest uses its offered readiness mode and keeps the pre-Hello playlist and epoch", () => {
@@ -286,26 +287,46 @@ test("a revised running clock realigns an embed even without a wire seek flag", 
     assert(!clock(19, 121).doSeek);
 });
 
-test("pause then seek keeps the latest intent until acknowledged, even with stale player samples", () => {
-    call("join", { name: "Viewer", room: "Movies" });
-    receive({ Hello: hello });
-    const state = (paused, position, counter) => receive({ State: {
-        playstate: { paused, position, sorotteTransportRevision: 3 },
-        ignoringOnTheFly: counter && { client: counter },
-    } });
-    state(false, 10);
-    const pause = call("transport", { paused: true, position: 11, seek: false }).at(-1).State;
-    assert.deepEqual(pause.ignoringOnTheFly, { client: 1 });
-    core.sample(1, 11, 0, 1, 0, 1);
-    const [seek] = call("transport", { paused: false, position: 98, seek: true });
-    assert.equal(seek.State.playstate.paused, true);
-    assert.deepEqual(seek.State.ignoringOnTheFly, { client: 2 });
-    assert.equal(state(false, 12, 1).playback, undefined);
-    assert.equal(state(true, 98, 2).playback.position, 98);
-    state(false, 100);
-    const [next] = call("transport", { paused: true, position: 110, seek: true });
-    assert.equal(next.State.playstate.paused, false);
-    assert.deepEqual(next.State.ignoringOnTheFly, { client: 1 });
+test("a pause owns the revision until accepted, then the latest seek uses its successor", () => {
+    for (const actor of ["Viewer", "Peer"]) {
+        call("join", { name: "Viewer", room: "Movies" });
+        receive({ Hello: hello });
+        receive({ State: { playstate: { paused: false, position: 10, sorotteTransportRevision: 3 } } });
+        const pause = call("transport", { paused: true, position: 11, seek: false }).at(-1).State;
+        assert.deepEqual(pause.ignoringOnTheFly, { client: 1 });
+        core.sample(1, 11, 0, 1, 0, 1);
+        for (const position of [40, 98]) {
+            assert.deepEqual(call("transport", { paused: false, position, seek: true }), []);
+        }
+        const { reply } = receive({ State: {
+            playstate: { paused: true, position: 11, doSeek: false, setBy: actor,
+                sorotteTransportRevision: 5, sorotteAcceptedTransportBase: 3 },
+            ignoringOnTheFly: { client: 1, server: 7 },
+        } });
+        assert.deepEqual(reply[0].State.ignoringOnTheFly, { server: 7 });
+        if (actor === "Peer") assert.equal(reply.length, 1);
+        else assert.deepEqual(reply[1].State.playstate, {
+            paused: true, doSeek: true, position: 98, sorotteTransportRevision: 5,
+        });
+    }
+});
+
+test("playing seek receipts distinguish a projected target from a correction", () => {
+    for (const [marker, allowed] of [[20, true], [undefined, true], [null, false], [19.99, false]]) {
+        call("join", { name: "Viewer", room: "Movies" });
+        receive({ Hello: hello });
+        receive({ State: { playstate: { paused: false, position: 2, sorotteTransportRevision: 3 } } });
+        call("transport", { paused: false, position: 20, seek: true });
+        assert.deepEqual(call("transport", { paused: true, position: 2, seek: false }), []);
+        const { reply } = receive({ State: {
+            playstate: { paused: false, position: 20.012, doSeek: true, setBy: "Viewer",
+                sorotteTransportRevision: 4, sorotteAcceptedSeek: marker },
+            ignoringOnTheFly: { client: 1, server: 4 }, ping: { serverRtt: 0.024 },
+        } });
+        const pauses = reply.filter(frame => frame.State?.playstate?.paused);
+        assert.equal(pauses.length, Number(allowed));
+        if (allowed) assert.equal(pauses[0].State.playstate.position, 20.012);
+    }
 });
 
 test("a seek cannot replenish the embed retry budget, but playback can", () => {
@@ -458,10 +479,11 @@ test("failed Plex reports retry the latest sample, and reopening supersedes fail
         globalThis.clearTimeout = clear;
     });
     const sent = [], warnings = [];
-    let fail = true;
+    let fail = true, release;
     globalThis.fetch = async input => {
         const args = new URL(input).searchParams;
         sent.push([args.get("state"), Number(args.get("time"))]);
+        if (sent.length === 1) await new Promise(resolve => { release = resolve; });
         return { ok: !fail };
     };
     const create = () => progress({ plex: {key: "77", machine: "home"}, client: "test",
@@ -469,6 +491,10 @@ test("failed Plex reports retry the latest sample, and reopening supersedes fail
     const video = { paused:false, currentTime:1, duration:120, readyState:3 };
     const first = create();
     first.sample(video);
+    await flush();
+    video.currentTime = 1.5;
+    first.sample(video);
+    release();
     await flush();
     assert.equal(warnings.length, 1);
     video.currentTime = 2;

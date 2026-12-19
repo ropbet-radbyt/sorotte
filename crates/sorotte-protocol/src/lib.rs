@@ -75,6 +75,18 @@ pub use set::{
 };
 pub use state::{IgnoringOnTheFlyPayload, PingPayload, PlaystatePayload, StatePayload};
 
+/// Leading plus, separator and the twelve-character controller suffix.
+pub const CONTROLLED_ROOM_OVERHEAD: usize = 14;
+/// A non-playing participant that cannot take part in media preparation.
+pub const SOROTTE_REMOTE_ONLY: &str = "sorotteRemoteOnly";
+/// Revision the server accepted before changing pause ownership and the clock.
+pub const SOROTTE_ACCEPTED_TRANSPORT_BASE: &str = "sorotteAcceptedTransportBase";
+/// Original seek input before projection, or null on rejection.
+pub const SOROTTE_ACCEPTED_SEEK: &str = "sorotteAcceptedSeek";
+/// Per-connection correlation for a playlist edit and the resulting snapshot.
+pub const SOROTTE_PLAYLIST_EDIT_ID: &str = "sorottePlaylistEditId";
+pub const SOROTTE_PLAYLIST_REJECTED: &str = "sorottePlaylistRejected";
+
 #[cfg(test)]
 mod adversarial_input_tests;
 #[cfg(test)]

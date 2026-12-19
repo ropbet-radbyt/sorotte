@@ -21,6 +21,11 @@ impl ClientSession {
         Self::advertise_readiness_v2(&mut features);
         if player {
             Self::advertise_playback_barrier_v1(&mut features);
+        } else {
+            features.insert(
+                sorotte_protocol::SOROTTE_REMOTE_ONLY.into(),
+                Value::Bool(true),
+            );
         }
         Self::advertise_participant_status_v1(&mut features);
         features

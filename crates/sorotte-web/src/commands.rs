@@ -9,7 +9,7 @@ use sorotte_client_core::local_commands::{
 };
 
 impl Browser {
-    pub(crate) fn command(&mut self, text: &str, now: f64) -> Option<Value> {
+    pub(crate) fn command(&mut self, text: &str, now: f64, editing: bool) -> Option<Value> {
         let Some(command) = parse_local_input_command(text) else {
             return Some(json!({"help":true}));
         };
@@ -37,6 +37,21 @@ impl Browser {
             Plan::EmitPlaylist => return Some(json!({"panel":"queue"})),
             _ => return Some(json!({"help":true})),
         };
+        if editing
+            && matches!(
+                action,
+                Action::SetPlaylistIndex(_)
+                    | Action::AdvancePlaylistIndex
+                    | Action::DeletePlaylistIndex(_)
+                    | Action::UndoPlaylistChange
+                    | Action::ShuffleRemainingPlaylist
+                    | Action::ShuffleEntirePlaylist
+                    | Action::QueuePlaylistItem { .. }
+                    | Action::UndoSeek
+            )
+        {
+            return Some(json!({"waiting":true}));
+        }
         let binding = self.runtime.local_playback_offset_seconds();
         let position = session
             .current_room_playstate_at(now)
@@ -49,7 +64,11 @@ impl Browser {
             }
             Action::SetPlaylistIndex(index) => Request::Select { index },
             Action::AdvancePlaylistIndex => {
-                let actions = session.runtime_actions_for_local_playlist_next();
+                let actions = if self.remote {
+                    session.runtime_actions_for_remote_playlist_next()
+                } else {
+                    session.runtime_actions_for_local_playlist_next()
+                };
                 return Some(json!({"reply":session.direct_commands(&actions)}));
             }
             Action::DeletePlaylistIndex(index) => Request::Delete { index },

@@ -6,15 +6,26 @@ use crate::control::client_effect_player_error;
 #[derive(Default)]
 pub struct DirectPlayback {
     ping: ClientPingMetrics,
-    pending_pause: Option<bool>,
-    pending_seek: Option<DirectSeek>,
+    pending: Option<DirectTransport>,
     last_receipt: Option<TransportReceipt>,
 }
 
-struct DirectSeek {
+struct DirectTransport {
     receipt: TransportReceipt,
+    room: Option<String>,
     playlist_epoch: Option<u64>,
+    generation: u64,
     followup_pause: Option<bool>,
+    followup_seek: Option<(f64, bool)>,
+}
+
+impl DirectTransport {
+    fn current(&self, session: &ClientSession) -> bool {
+        self.room.as_deref() == session.room()
+            && self.playlist_epoch == session.current_room_playlist_canonical_epoch()
+            && self.generation == session.playlist_playback_reset_generation()
+            && session.local_can_control() == Some(true)
+    }
 }
 
 impl DirectPlayback {
@@ -30,9 +41,14 @@ impl DirectPlayback {
     ) -> Vec<ProtocolMessage> {
         let inbound = normalize_client_state_payload(state);
         let ping_requested = inbound.ping.is_some();
-        let matching_seek = self.pending_seek.as_ref().is_some_and(|seek| {
-            seek.receipt.matches_counter(&inbound)
-                && session.current_room_transport_revision() == Some(seek.receipt.base_revision)
+        let acknowledgement = self.pending.as_ref().and_then(|pending| {
+            let receipt = pending.receipt;
+            if !receipt.matches_counter(&inbound)
+                || session.current_room_transport_revision() != Some(receipt.base_revision)
+            {
+                return None;
+            }
+            inbound.transport_receipt(session, receipt)
         });
         self.ping.observe_normalized_inbound_state_at(&inbound, now);
         // Apply a state exactly once. The same reconciliation as a desktop
@@ -43,9 +59,6 @@ impl DirectPlayback {
             self.ping.client_rtt_seconds(),
             now,
         );
-        if session.client_ignoring_on_the_fly() == 0 {
-            self.pending_pause = None;
-        }
         if !ping_requested {
             reply.ping = None;
         }
@@ -56,18 +69,24 @@ impl DirectPlayback {
         // Acknowledge the server before sending the follow-up to avoid
         // racing the server's in-flight correction guard.
         if session.client_ignoring_on_the_fly() == 0
-            && let Some(seek) = self.pending_seek.take()
-            && let Some(paused) = seek.followup_pause
-            && matching_seek
-            && seek.receipt.admitted(session)
-            && seek.playlist_epoch == session.current_room_playlist_canonical_epoch()
-            && session.local_can_control() == Some(true)
+            && let Some(pending) = self.pending.take()
+            && pending.current(session)
+            && acknowledgement.is_some_and(|r| r.admitted(session))
+            && (pending.followup_seek.is_some() || pending.followup_pause.is_some())
         {
-            messages.extend(self.request(
+            let (position, undo) = pending.followup_seek.unwrap_or_else(|| {
+                let position = session
+                    .current_room_playstate_at(now)
+                    .and_then(|p| p.position)
+                    .unwrap_or(pending.receipt.target_position);
+                (position, false)
+            });
+            messages.extend(self.transport(
                 session,
-                seek.receipt.target_position,
-                false,
-                Some(paused),
+                position,
+                pending.followup_seek.is_some(),
+                pending.followup_pause,
+                undo,
             ));
         }
         messages
@@ -104,15 +123,23 @@ impl DirectPlayback {
         if !session.is_active() {
             return messages;
         }
-        // Sending Play immediately after Seek would put the old revision
-        // on both messages. Retain only the newest requested pause state.
-        if !seek && let Some(pending) = self.pending_seek.as_mut() {
-            pending.followup_pause = pause.filter(|&p| p != pending.receipt.paused);
+        // Keep one mutation on the wire per revision. A seek and a pause
+        // are independent intents. Coalesce the latest of each, then issue
+        // them together against the admitted successor of this operation.
+        if let Some(pending) = self.pending.as_mut()
+            && pending.current(session)
+            && session.current_room_transport_revision() == Some(pending.receipt.base_revision)
+        {
+            if let Some(paused) = pause {
+                pending.followup_pause = (paused != pending.receipt.paused).then_some(paused);
+            }
+            if seek {
+                pending.followup_seek = Some((position, undo));
+            }
             return messages;
         }
-        let previous = self
-            .pending_pause
-            .or_else(|| session.current_room_playstate().and_then(|p| p.paused));
+        self.pending = None;
+        let previous = session.current_room_playstate().and_then(|p| p.paused);
         let change = pause.filter(|&value| Some(value) != previous);
         if let Some(paused) = change {
             let actions = session.runtime_actions_for_local_pause_set(paused);
@@ -130,28 +157,27 @@ impl DirectPlayback {
             } else {
                 session.runtime_actions_for_local_seek(position)
             };
-            session.causal_state_for_local_seek_actions(&actions, change.or(self.pending_pause))
+            session.causal_state_for_local_seek_actions(&actions, change)
         } else {
             change.map(|paused| session.local_transport_state(position, paused, false))
         };
         if let Some(state) = state {
-            self.pending_pause = change.or(self.pending_pause);
             // Each join creates a new direct player. Within that connection
             // apply the same counter reuse guard as the desktop runtime.
-            self.pending_seek = None;
             if let Some(receipt) = TransportReceipt::capture(session, &state)
                 && !self
                     .last_receipt
                     .is_some_and(|last| receipt.repeats_counter(last))
             {
                 self.last_receipt = Some(receipt);
-                if receipt.is_seek {
-                    self.pending_seek = Some(DirectSeek {
-                        receipt,
-                        playlist_epoch: session.current_room_playlist_canonical_epoch(),
-                        followup_pause: None,
-                    });
-                }
+                self.pending = Some(DirectTransport {
+                    receipt,
+                    room: session.room().map(str::to_owned),
+                    playlist_epoch: session.current_room_playlist_canonical_epoch(),
+                    generation: session.playlist_playback_reset_generation(),
+                    followup_pause: None,
+                    followup_seek: None,
+                });
             }
             messages.push(ProtocolMessage::state(state));
         }

@@ -84,7 +84,7 @@ let pendingStart, phaseTimer, receivedPlaylist = false;
 let pendingEdit = null;
 const waitingForEdit = "Waiting for the room to confirm your playlist edit.";
 const params = new URLSearchParams(location.hash.slice(1));
-el("room").value = (params.get("room") || "").slice(0, 35);
+el("room").value = params.get("room") || "";
 el("name").value = localName() || "Guest" + Math.floor(Math.random() * 9000 + 1000);
 let socket, player, identity, roomServer, joined, retry, refresh, joining, features = {};
 let members = new Map(), playlist = [], selected = null, dragging = false;
@@ -104,18 +104,53 @@ const library = createLibrary(sourcesChanged, () => {
 });
 const folders = createFolders(sourcesChanged);
 
+let editSequence = 0;
 function send(message) {
-    if (Array.isArray(message)) {
-        for (const frame of message) send(frame);
-        return;
-    }
     if (!message || socket?.readyState !== WebSocket.OPEN) return;
-    if (message.Set?.playlistChange && features.readinessV2) {
-        if (pendingEdit) return note(waitingForEdit);
-        pendingEdit = "playlist";
+    const frames = Array.isArray(message) ? message : [message];
+    // Validate the batch before sending any of it. A deletion can include
+    // a separate same-row replay that must never outlive a blocked edit.
+    if (pendingEdit && frames.some(m => m.Set?.playlistChange || m.Set?.playlistIndex)) return note(waitingForEdit);
+    const change = frames.find(m => m.Set?.playlistChange)?.Set.playlistChange;
+    if (change && features.readinessV2) {
+        const id = ++editSequence;
+        change.sorottePlaylistEditId = id;
+        pendingEdit = { id, since: performance.now() };
         setControls();
     }
-    socket.send(JSON.stringify(message));
+    for (const frame of frames) {
+        if (frame.Set?.room && connected() && player.selection) {
+            // A server can announce our current file to the new membership
+            // immediately, before its room echo reaches this tab.
+            send(call("publish"));
+        }
+        socket.send(JSON.stringify(frame));
+    }
+}
+
+function editFailed(reason) {
+    pendingEdit = null;
+    const message = ({
+        quota: "The server reached a saved room limit. Use an existing room or try again later.",
+        controller: "Become a controller to edit this playlist.",
+        invalid: "The server rejected the playlist. Check the entries and playlist size.",
+        refused: "The server refused the edit. Check room permissions and saved room limits.",
+    })[reason] || "The server did not confirm the edit. Check the current playlist before retrying.";
+    if (el("listDialog").open) el("editMessage").textContent = message;
+    note(message);
+    setControls();
+}
+
+function checkEdit() {
+    if (!pendingEdit) return;
+    const elapsed = performance.now() - pendingEdit.since;
+    if (elapsed > 8000) return editFailed();
+    if (elapsed > 2500 && !pendingEdit.resync) {
+        // On older servers an unchanged edit can have no clock fanout.
+        // Ask for an ordered round trip and wait for the following clock.
+        pendingEdit.resync = true;
+        send(call("list"));
+    }
 }
 
 function connected() {
@@ -145,6 +180,11 @@ const seekStep = () => Number(preferences.seekStep) || 10;
 
 function switchRoom(room) {
     if (!connected() || !room || room === identity.room || /^\+.*:.*:/.test(room)) return;
+    const limit = features.maxRoomNameLength || 35;
+    if ([...room].length > limit) {
+        el("controlResult").textContent = "Use a room name of at most " + limit + " characters.";
+        return;
+    }
     const commands = call("switchRoom", { room });
     if (!commands.length) return note("This server could not switch rooms.");
     send(commands);
@@ -185,6 +225,10 @@ el("controllerForm").onsubmit = event => {
     event.preventDefault();
     const messages = call("control", { password: el("controllerPassword").value });
     el("controllerPassword").value = "";
+    if (messages.error) {
+        el("controlResult").textContent = messages.error;
+        return note(messages.error);
+    }
     el("controlResult").textContent = messages.length ? "Waiting for the server…" : "Controller access is unavailable.";
     send(messages);
 };
@@ -264,12 +308,12 @@ function requestPlayback(paused, position, seek = false, replay = false) {
     if (!canControl || !connected() || !player.target || (remote ? el("toggle").disabled : !player.media)) return;
     const limit = remote ? remoteDuration() || Infinity : player.video.duration;
     const target = Math.max(0, Math.min(position, limit));
-    send(call("transport", { paused, position: target, seek, replay }));
+    send(call("transport", { paused, position: target, seek, replay, now: performance.now() / 1000 }));
 }
 
 function toggle() {
     if (player.target) {
-        const replay = !remote && player.video.ended;
+        const replay = !remote && player.video.ended && player.atRoomEnd();
         if (replay) requestPlayback(false, 0, true, true);
         else requestPlayback(!player.target.paused, currentTime());
     }
@@ -339,11 +383,10 @@ function mediaEvents() {
             if (el("status").textContent !== status) el("status").textContent = status;
         },
         ended(video) {
-            if (player.target && !player.target.paused && player.position() >= video.duration - 1) {
-                tracking?.reporter?.sample(video);
-                endProgress();
-                send(call("ended", { position: video.duration, now: performance.now() / 1000 }));
-            }
+            if (video !== player.video) return;
+            tracking?.reporter?.sample(video);
+            endProgress();
+            finishPlayback();
         },
         blocked(value) { el("resume").hidden = !value; },
         sound(text, blocked) {
@@ -405,9 +448,16 @@ function roster() {
 
 const phases = { loading: "Loading", prebuffering: "Buffering", rebuffering: "Buffering", seeking: "Seeking",
     readyPaused: "Paused", playing: "Playing", ended: "Ended", failed: "Playback blocked" };
+function finishPlayback() {
+    if (pendingEdit || !player.media || !player.video.ended || !player.target || player.target.paused || !player.atRoomEnd()) return;
+    send(call("ended", { position: player.video.duration, now: performance.now() / 1000 }));
+}
+
 function poll() {
     if (!connected()) return;
+    checkEdit();
     if (remote) remoteClock();
+    else finishPlayback();
     const { reply, people, gate, countdown, seek: preparation } = call("poll", { now: performance.now() / 1000 });
     send(reply);
     const choices = ["wait", "join", "cancel"];
@@ -453,7 +503,6 @@ function addToRoom(sources) {
     if (error) return note(error);
     if (!message) return;
     for (const [key, index] of added) copies.set(key, sources[index]);
-    if (!playlist.length) pendingStart = added[0][0];
     note("");
     send(message);
 }
@@ -482,8 +531,8 @@ function useCopies(sources) {
 
 function selectItem(index) {
     if (!connected()) return;
+    if (pendingEdit) return note(waitingForEdit);
     const message = call("select", { index });
-    if (message) pendingStart = playlist[index].key;
     send(message);
 }
 
@@ -594,10 +643,11 @@ function resolveCurrent(skipLocal = false) {
 function openPlex() {
     if (!connected()) return;
     const item = roomTarget();
+    const owner = identity;
     // Browsing to change an existing local copy must not reopen it.
     library.open(player.selection ? null : item, media => {
         const current = roomTarget();
-        if (!connected() || current?.key !== item?.key || current?.legacy !== item?.legacy) {
+        if (!connected() || owner !== identity || current?.key !== item?.key || current?.legacy !== item?.legacy) {
             note("The room selection changed. Open Plex again for the current video.");
             return;
         }
@@ -672,6 +722,7 @@ function showPlaylist() {
 }
 function editList(op, data) {
     if (!connected()) return;
+    if (pendingEdit) return note(waitingForEdit);
     const messages = call(op, data);
     el("editMessage").textContent = messages.length ? "" : "No edit available for this playlist.";
     send(messages);
@@ -716,6 +767,7 @@ el("listFile").onchange = async event => {
         if (file.size > 512 * 1024) throw Error();
         const text = await file.text();
         if (!connected() || !canControl || owner !== identity || !el("listDialog").open) return;
+        if (pendingEdit) return note(waitingForEdit);
         const result = call("import", { text, m3u: /[.]m3u8?$/i.test(file.name), next: el("insertNext").checked });
         el("editMessage").textContent = result.error || (result.message ? "" : "Unable to import that list.");
         send(result.message);
@@ -758,6 +810,7 @@ function chat(message) {
 }
 
 function handle(message) {
+    if (message.unsafeRoom) return leave("The server did not confirm the requested controlled room. Please rejoin.");
     if (message.Error) {
         pendingEdit = null;
         if (joined) setControls();
@@ -772,6 +825,7 @@ function handle(message) {
         pendingEdit = null;
         if (message.switched) {
             cancelLookup();
+            copies.clear();
             player.suspend();
             retireMedia("");
             pendingStart = null;
@@ -822,9 +876,23 @@ function handle(message) {
     }
     // The shared session can accept a playlist snapshot before Hello.
     if (message.playlist) {
-        if (pendingEdit && message.editAck) pendingEdit = "clock";
+        if (pendingEdit) {
+            if (message.editId === pendingEdit.id) {
+                if (message.editRejected) editFailed(message.editRejected);
+                else pendingEdit.confirmed = true;
+            } else if (message.editId == null && message.editAck) {
+                pendingEdit.confirmed = true;
+            } else if (message.editId == null && message.editSnapshot && !message.editAck &&
+                !message.playlist.items.length && !playlist.length) {
+                // Legacy quota refusal returns the still-empty room snapshot.
+                editFailed("refused");
+            }
+        }
+        const previous = playlist[selected];
         playlist = message.playlist.items;
         selected = message.playlist.index;
+        if (message.playlist.reset || previous?.key !== playlist[selected]?.key) pendingStart = null;
+        if (message.playlist.initiated) pendingStart = playlist[selected]?.key;
         if (playlist.length) receivedPlaylist = true;
         showPlaylist();
         if (joined) followSelection(message.playlist.reset);
@@ -840,6 +908,7 @@ function handle(message) {
         setControls();
     }
     if (message.rooms) {
+        if (pendingEdit?.resync) pendingEdit.resynced = true;
         rooms = message.rooms;
         canControl = message.canControl !== false;
         if (!canControl) pendingEdit = null;
@@ -853,11 +922,12 @@ function handle(message) {
     }
     if (message.reply) send(message.reply);
     if (message.playback) {
-        if (pendingEdit === "clock") pendingEdit = null;
+        if (pendingEdit?.confirmed) pendingEdit = null;
+        else if (pendingEdit?.resynced) editFailed();
         // A terminal player cannot acknowledge a new seek. Start a fresh
         // attachment only once the room has actually accepted the replay.
         if (player.media && player.video.ended && message.playback.doSeek &&
-            message.playback.position < player.video.duration - 0.05) {
+            player.position() < player.video.duration - 0.05) {
             const media = player.media;
             player.suspend();
             openMedia({ ...media, url: media.file ? URL.createObjectURL(media.file) : media.url });
@@ -961,12 +1031,17 @@ function leave(error = "") {
     if (!error) history.replaceState(null, "", location.pathname);
 }
 
+el("remoteOnly").onchange = () => { el("remoteHint").hidden = !el("remoteOnly").checked; };
 el("join").onsubmit = event => {
     event.preventDefault();
     const name = el("name").value.trim();
     const room = el("room").value.trim();
     if (/^\+.*:.*:/.test(room)) {
         el("joinError").textContent = "Enter only the room name. Use Rooms after joining to enter a controller password.";
+        return;
+    }
+    if ([...room].length > 35) {
+        el("joinError").textContent = "Use a room name of at most 35 characters.";
         return;
     }
     if (!name || !room) {
@@ -1003,7 +1078,8 @@ function decideSeek(choice) {
 for (const choice of ["wait", "join", "cancel"]) el("seek" + choice).onclick = () => decideSeek(choice);
 
 function command(text) {
-    const action = call("command", {text, now: performance.now() / 1000});
+    const action = call("command", {text, editing: Boolean(pendingEdit), now: performance.now() / 1000});
+    if (action.waiting) return note(waitingForEdit);
     if (action.error) return note(action.error);
     if (action.help) {
         chat({ username: "Commands · only you", message: "/play, /pause, /seek 1:30, /seek +10, /undo, /offset 2, /toggle, /list, /room NAME, /playlist, /select 2, /next, /delete 2, /undoplaylist, /shuffleremainingplaylist, /shuffleentireplaylist, /queue YOUTUBE_LINK. Start with // to send a slash." });
@@ -1040,7 +1116,10 @@ el("chat").onsubmit = event => {
 el("ready").onclick = () => send(call("ready"));
 el("choose").onclick = el("replace").onclick = () => el("file").click();
 el("addFiles").onclick = () => el("moreFiles").click();
-el("addPlex").onclick = () => library.open(null, media => addToRoom([media]));
+el("addPlex").onclick = () => {
+    const owner = identity;
+    library.open(null, media => { if (owner === identity) addToRoom([media]); });
+};
 for (const button of document.querySelectorAll(".youtube")) button.onclick = () => {
     el("youtubeError").textContent = "";
     el("youtubeUrl").value = "";
@@ -1054,21 +1133,28 @@ el("youtubeForm").onsubmit = event => {
         el("youtubeError").textContent = "Wait for the room to reconnect.";
         return;
     }
-    const { message, error, added } = call("addYoutube", { url: el("youtubeUrl").value.trim() });
+    if (pendingEdit) {
+        el("youtubeError").textContent = waitingForEdit;
+        return;
+    }
+    const { message, error } = call("addYoutube", { url: el("youtubeUrl").value.trim() });
     if (!message) {
         el("youtubeError").textContent = error || "You cannot change this room’s playlist.";
         return;
     }
     el("youtubeDialog").close();
-    if (!playlist.length) pendingStart = added[0][0];
     note("");
     send(message);
 };
 for (const [id, action] of [["file", useCopies], ["moreFiles", addToRoom]]) {
+    let owner;
+    el(id).onclick = () => { owner = identity; };
     el(id).onchange = event => {
         const files = Array.from(event.target.files, file => ({ file, name: file.name, size: file.size }));
         event.target.value = "";
-        action(files);
+        const stale = owner && owner !== identity;
+        owner = null;
+        if (!stale) action(files);
     };
 }
 for (const button of document.querySelectorAll(".plex")) button.onclick = openPlex;
@@ -1163,6 +1249,7 @@ if (player) {
             saved.server === el("roomServer").value && performance.getEntriesByType("navigation")[0]?.type === "reload") {
             el("name").value = saved.name;
             el("remoteOnly").checked = saved.remote === true;
+            el("remoteHint").hidden = !el("remoteOnly").checked;
             el("join").requestSubmit();
         }
     } catch {

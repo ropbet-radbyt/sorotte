@@ -215,7 +215,9 @@ impl ServerRuntime {
             self.clear_pending_user_transport(client_id);
             return Ok(Vec::new());
         }
-        let participation_role = if session.capabilities.playback_barrier_v1 {
+        let participation_role = if session.capabilities.is_remote_only() {
+            StartParticipationRole::Spectator
+        } else if session.capabilities.playback_barrier_v1 {
             StartParticipationRole::Required
         } else {
             StartParticipationRole::ExcludedUnsupported
@@ -866,6 +868,7 @@ impl ServerRuntime {
         self.sessions.iter().any(|(client_id, session)| {
             session.room == room_name
                 && !self.playback_barrier_fenced_clients.contains(client_id)
+                && !session.capabilities.is_remote_only()
                 && !(session.capabilities.readiness_v2 && session.capabilities.playback_barrier_v1)
         })
     }
@@ -927,7 +930,13 @@ impl ServerRuntime {
                     });
                 (
                     username.clone(),
-                    if required {
+                    if self
+                        .sessions
+                        .get(&participant.client_id)
+                        .is_some_and(|s| s.capabilities.is_remote_only())
+                    {
+                        StartParticipationRole::Spectator
+                    } else if required {
                         StartParticipationRole::Required
                     } else {
                         StartParticipationRole::ExcludedUnsupported
@@ -969,6 +978,7 @@ impl ServerRuntime {
             .iter()
             .filter(|(client_id, session)| {
                 session.room == room_name
+                    && !session.capabilities.is_remote_only()
                     && !required_clients.contains_key(*client_id)
                     && !self.playback_barrier_fenced_clients.contains(*client_id)
             })

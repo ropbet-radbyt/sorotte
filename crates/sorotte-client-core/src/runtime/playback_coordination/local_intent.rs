@@ -13,7 +13,7 @@ impl RuntimePlaybackCoordination {
     ) {
         let room = session.room().unwrap_or_default().to_owned();
         self.local_control_authority = Some(ConnectionLocalControlAuthority {
-            freshness: if controlled_room_name(&room) {
+            freshness: if ClientSession::is_controlled_room_name(&room) {
                 controlled_freshness
             } else {
                 LocalControlAuthorityFreshness::Authorized
@@ -256,7 +256,7 @@ impl RuntimePlaybackCoordination {
             self.last_local_pause_intent_stage_accepted = None;
             return;
         };
-        let controlled_room = controlled_room_name(room);
+        let controlled_room = ClientSession::is_controlled_room_name(room);
         let authorization =
             if !controlled_room || self.current_connection_local_control_is_authorized(session) {
                 LocalIntentAuthorization::Authorized
@@ -493,7 +493,8 @@ impl RuntimePlaybackCoordination {
         let Some(target_room) = target_room else {
             return;
         };
-        let authority_allows_control = !controlled_room_name(target_room) || authorized;
+        let authority_allows_control =
+            !ClientSession::is_controlled_room_name(target_room) || authorized;
         self.local_control_authority = Some(ConnectionLocalControlAuthority {
             room: target_room.to_owned(),
             username: target_username.map(str::to_owned),

@@ -118,9 +118,15 @@ fn direct_session_applies_the_room_clock_and_keeps_personal_offset_private() {
             .iter()
             .any(|m| m["State"]["playstate"]["paused"] == false)
     );
-    let undo = call(json!({"op":"undoSeek"}));
+    assert_eq!(call(json!({"op":"undoSeek"})), json!([]));
+    let played = receive(
+        json!({"State":{"playstate":{"position":23.01,"paused":false,
+        "doSeek":false,"setBy":"Viewer","sorotteTransportRevision":5},
+        "ignoringOnTheFly":{"client":1,"server":6}}}),
+    );
     assert!(
-        undo.as_array()
+        played["reply"]
+            .as_array()
             .unwrap()
             .iter()
             .any(|m| m["State"]["playstate"]["position"] == 10.)
@@ -332,4 +338,192 @@ fn embed_recovery_requires_progress_before_another_retry() {
     assert_eq!(watch_embed(19., 0., false), 2);
     reset_watch(true);
     assert_eq!(watch_embed(f64::NAN, 0., false), 0);
+}
+
+#[test]
+fn controlled_rooms_count_unicode_scalars_and_validate_the_destination() {
+    let base = "映".repeat(21);
+    let room = format!("+{base}:ABCDEF123456");
+    for name in [base.as_str(), &format!("{base}a"), &room] {
+        call(json!({"op":"join","name":"Viewer","room":name}));
+        receive(
+            json!({"Hello":{"username":"Viewer","room":{"name":name},"version":"1.7.5",
+            "features":{"managedRooms":true,"maxRoomNameLength":35}}}),
+        );
+        let auth = call(json!({"op":"control","password":"AB-123-456"}));
+        if name.chars().count() == 22 {
+            assert!(auth["error"].as_str().unwrap().contains("21"));
+        } else {
+            assert_eq!(auth[0]["Set"]["controllerAuth"]["room"], name);
+        }
+        if name == base {
+            let created = |room: &str| json!({"Set":{"newControlledRoom":{"roomName":room,"password":"AB-123-456"}}});
+            assert!(receive(created("+wrong:ABCDEF123456"))["Error"].is_object());
+            assert!(!receive(created(&room))["Error"].is_object());
+            let mismatch = receive(json!({"Set":{"room":{"name":"unprotected"}}}));
+            assert_eq!(mismatch["unsafeRoom"], true);
+        }
+    }
+}
+
+#[test]
+fn a_personal_offset_cannot_pause_at_the_local_boundary_or_advance_before_room_end() {
+    join();
+    configure(-10.);
+    playlist();
+    attach();
+    receive(
+        json!({"State":{"playstate":{"position":0.,"paused":false,"sorotteTransportRevision":1}}}),
+    );
+    let pause = call(json!({"op":"transport","now":4.,"position":0.,"seek":false,"paused":true}));
+    assert_eq!(
+        pause.as_array().unwrap().last().unwrap()["State"]["playstate"]["position"],
+        3.
+    );
+    join();
+    configure(10.);
+    playlist();
+    attach();
+    receive(
+        json!({"State":{"playstate":{"position":90.,"paused":false,"sorotteTransportRevision":1}}}),
+    );
+    assert_eq!(room_position(1.), 100.);
+    assert_eq!(canonical_position(1.), 90.);
+    assert_eq!(
+        call(json!({"op":"ended","position":100.,"now":1.})),
+        json!([])
+    );
+    assert_eq!(
+        call(json!({"op":"ended","position":100.,"now":11.}))[0]["Set"]["playlistIndex"]["index"],
+        1
+    );
+}
+
+#[test]
+fn only_a_preserved_occurrence_may_retry_an_unconfirmed_completion() {
+    for replaced in [false, true] {
+        join();
+        playlist();
+        attach();
+        receive(json!({"State":{"playstate":{"position":99.,"paused":false}}}));
+        let ended = json!({"op":"ended","position":100.,"now":2.});
+        let first = call(ended.clone());
+        assert_eq!(
+            first[0]["Set"]["playlistIndex"]["sorotteExpectedPlaylistEpoch"],
+            5
+        );
+        let file = if replaced { "new.mkv" } else { "a.mkv" };
+        let change = receive(
+            json!({"Set":{"playlistChange":{"user":"Peer","sorottePlaylistEpoch":6,
+            "files":[file,"b.mkv","c.mkv","https://youtu.be/abcDEF12_3-","last.mkv"]}}}),
+        );
+        assert_eq!(change["playlist"]["index"], 0);
+        let index = receive(
+            json!({"Set":{"playlistIndex":{"user":"Peer","index":0,"sorottePlaylistEpoch":6}}}),
+        );
+        assert_eq!(index["playlist"]["initiated"], false);
+        let retry = call(json!({"op":"ended","position":100.,"now":3.}));
+        if replaced {
+            assert_eq!(retry, json!([]));
+        } else {
+            assert_eq!(
+                retry[0]["Set"]["playlistIndex"]["sorotteExpectedPlaylistEpoch"],
+                6
+            );
+            assert_eq!(call(ended), json!([]));
+        }
+    }
+}
+
+#[test]
+fn projected_seek_requires_a_matching_local_receipt_before_sending_pause() {
+    for (original, base, actor, delay, allowed) in [
+        (Some(20.), 3, "Viewer", 0.012, true),
+        (None, 3, "Viewer", 0., false),
+        (Some(19.), 3, "Viewer", 0.012, false),
+        (Some(20.), 4, "Viewer", 0.012, false),
+        (Some(20.), 3, "Guest", 0.012, false),
+        (Some(20.), 3, "Viewer", -0.012, false),
+        (Some(20.), 3, "Viewer", 100., false),
+        (None, 0, "Viewer", 0.012, true),
+        (None, 0, "Viewer", 1.5, false),
+    ] {
+        join();
+        receive(
+            json!({"State":{"playstate":{"position":0.,"paused":false,"sorotteTransportRevision":3}}}),
+        );
+        call(json!({"op":"transport","paused":false,"position":20.,"seek":true}));
+        assert_eq!(
+            call(json!({"op":"transport","paused":true,"position":0.,"seek":false})),
+            json!([])
+        );
+        let mut state = json!({"position":20.+delay,"paused":false,"doSeek":true,"setBy":actor,"sorotteTransportRevision":4});
+        if base > 0 {
+            state["sorotteAcceptedTransportBase"] = json!(base);
+            state["sorotteAcceptedSeek"] = json!(original);
+        }
+        let reply = receive(
+            json!({"State":{"playstate":state,"ping":{"serverRtt":0.024},
+            "ignoringOnTheFly":{"server":3,"client":1}}}),
+        );
+        assert_eq!(reply["reply"][0]["State"]["ignoringOnTheFly"]["server"], 3);
+        let pause = &reply["reply"][1]["State"]["playstate"];
+        assert_eq!(pause.is_object(), allowed);
+        if allowed {
+            assert_eq!(pause["paused"], true);
+            assert_eq!(pause["position"], 20. + delay);
+        }
+    }
+}
+
+#[test]
+fn pause_then_seek_uses_the_accepted_clock_after_pause_ownership_changes() {
+    for upgraded in [true, false] {
+        join();
+        receive(
+            json!({"State":{"playstate":{"position":0.,"paused":false,"sorotteTransportRevision":3}}}),
+        );
+        call(json!({"op":"transport","paused":true,"position":0.,"seek":false}));
+        for position in [40., 98.] {
+            assert_eq!(
+                call(json!({"op":"transport","paused":false,"position":position,"seek":true})),
+                json!([])
+            );
+        }
+        let mut state = json!({"position":0.,"paused":true,"doSeek":false,"setBy":"Viewer","sorotteTransportRevision":5});
+        if upgraded {
+            state["sorotteAcceptedTransportBase"] = json!(3);
+        }
+        let reply = receive(
+            json!({"State":{"playstate":state,"ping":{"serverRtt":0.024},
+            "ignoringOnTheFly":{"server":4,"client":1}}}),
+        );
+        let seek = &reply["reply"][1]["State"]["playstate"];
+        assert_eq!(seek["position"], 98.);
+        assert_eq!(seek["paused"], true);
+        assert_eq!(seek["sorotteTransportRevision"], 5);
+    }
+}
+
+#[test]
+fn remote_next_uses_the_room_index_and_blocked_commands_emit_no_partial_edit() {
+    for remote in [true, false] {
+        call(json!({"op":"join","name":"Viewer","room":"Movies","remote":remote}));
+        receive(
+            json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+            "features":{"sharedPlaylists":true,"chat":true}}}),
+        );
+        playlist();
+        for text in ["delete 1", "next", "select 2"] {
+            assert_eq!(
+                call(json!({"op":"command","text":text,"editing":true,"now":1.})),
+                json!({"waiting":true})
+            );
+        }
+        let next = call(json!({"op":"command","text":"next","now":1.}));
+        assert_eq!(
+            next["reply"][0]["Set"]["playlistIndex"]["index"] == 1,
+            remote
+        );
+    }
 }

@@ -362,6 +362,16 @@ where
     /// pending while authority is absent, but it cannot acquire a selection
     /// identity retroactively and is consumed once that mismatch is knowable.
     pub fn run_advance_playlist_after_natural_completion(&mut self) -> Result<bool, PlayerError> {
+        self.advance_after_completion(false)
+    }
+
+    /// Direct players render the confirmed selection. They must not consume
+    /// an optimistic row change when another edit wins the epoch guard.
+    pub fn request_direct_advance_after_completion(&mut self) -> Result<bool, PlayerError> {
+        self.advance_after_completion(true)
+    }
+
+    fn advance_after_completion(&mut self, await_confirmation: bool) -> Result<bool, PlayerError> {
         let Some(completion) = self.pending_natural_playback_completion.as_ref() else {
             return Ok(false);
         };
@@ -463,6 +473,13 @@ where
                 }
                 None => Ok(false),
             }
+        } else if await_confirmation {
+            self.dispatch_runtime_actions_with_pause_cause_and_playlist_guard(
+                &actions,
+                PlayerCommandCause::PlaylistTransition,
+                expected_epoch.map(|epoch| (expected_index, epoch)),
+            )?;
+            Ok(true)
         } else {
             self.run_local_playlist_action_batch_with_guard(
                 actions,

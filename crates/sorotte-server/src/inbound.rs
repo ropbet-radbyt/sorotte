@@ -84,6 +84,7 @@ pub struct ServerClientCapabilities {
     pub remote_readiness: bool,
     pub playback_barrier_v1: bool,
     pub readiness_v2: bool,
+    remote_only: bool,
     pub participant_status_v1: bool,
     pub ui_mode: Option<String>,
     pub ui_mode_advertised: bool,
@@ -106,6 +107,7 @@ impl ServerClientCapabilities {
             ("setOthersReadiness", self.remote_readiness),
             (SOROTTE_PLAYBACK_BARRIER_V1, self.playback_barrier_v1),
             (SOROTTE_READINESS_V2, self.readiness_v2),
+            (sorotte_protocol::SOROTTE_REMOTE_ONLY, self.remote_only),
             (SOROTTE_PARTICIPANT_STATUS_V1, self.participant_status_v1),
             (
                 SOROTTE_LARGE_PROTOCOL_FRAMES_V1,
@@ -122,6 +124,10 @@ impl ServerClientCapabilities {
             features.insert("uiMode".to_owned(), Value::String(ui_mode.clone()));
         }
         Value::Object(features)
+    }
+
+    pub(crate) fn is_remote_only(&self) -> bool {
+        self.remote_only && self.readiness_v2 && !self.playback_barrier_v1
     }
 
     pub(crate) fn is_gui_user(&self) -> bool {
@@ -169,7 +175,7 @@ pub(crate) enum ServerSetCommand {
         username: Option<String>,
         set_by: Option<String>,
     },
-    PlaylistChange(Vec<String>),
+    PlaylistChange(Vec<String>, Option<u64>),
     PlaylistIndex(ServerPlaylistIndexCommand),
     Features(ServerClientCapabilities),
     PlaybackBarrier(Box<PlaybackBarrierSetExtension>),
@@ -198,7 +204,7 @@ impl std::fmt::Debug for ServerSetCommand {
                 .field("has_username", &username.is_some())
                 .field("has_set_by", &set_by.is_some())
                 .finish(),
-            Self::PlaylistChange(files) => formatter
+            Self::PlaylistChange(files, _) => formatter
                 .debug_struct("PlaylistChange")
                 .field("files_count", &files.len())
                 .finish(),
@@ -296,6 +302,7 @@ fn syncplay_capabilities_for_version(version: &str) -> ServerClientCapabilities 
         remote_readiness: false,
         playback_barrier_v1: false,
         readiness_v2: false,
+        remote_only: false,
         participant_status_v1: false,
         large_protocol_frames_v1: false,
         ui_mode: Some(SYNCPLAY_UI_MODE_UNKNOWN.to_owned()),
@@ -335,6 +342,7 @@ fn capabilities_from_object(features: serde_json::Map<String, Value>) -> ServerC
         "setOthersReadiness",
         SOROTTE_PLAYBACK_BARRIER_V1,
         SOROTTE_READINESS_V2,
+        sorotte_protocol::SOROTTE_REMOTE_ONLY,
         SOROTTE_PARTICIPANT_STATUS_V1,
         SOROTTE_LARGE_PROTOCOL_FRAMES_V1,
     ]
@@ -353,6 +361,7 @@ fn capabilities_from_object(features: serde_json::Map<String, Value>) -> ServerC
         remote_readiness: bool_feature(&features, "setOthersReadiness"),
         playback_barrier_v1: bool_feature(&features, SOROTTE_PLAYBACK_BARRIER_V1),
         readiness_v2: bool_feature(&features, SOROTTE_READINESS_V2),
+        remote_only: bool_feature(&features, sorotte_protocol::SOROTTE_REMOTE_ONLY),
         participant_status_v1: bool_feature(&features, SOROTTE_PARTICIPANT_STATUS_V1),
         large_protocol_frames_v1: bool_feature(&features, SOROTTE_LARGE_PROTOCOL_FRAMES_V1),
         ui_mode: features
@@ -459,9 +468,13 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                             })
                         }),
                         "playlistChange" => set.playlist_change.take().map(|playlist| {
-                            ServerSetCommand::PlaylistChange(canonical_playlist_files_from_change(
-                                &playlist,
-                            ))
+                            ServerSetCommand::PlaylistChange(
+                                canonical_playlist_files_from_change(&playlist),
+                                playlist
+                                    .extra
+                                    .get(sorotte_protocol::SOROTTE_PLAYLIST_EDIT_ID)
+                                    .and_then(Value::as_u64),
+                            )
                         }),
                         "playlistIndex" => set.playlist_index.take().map(|playlist| {
                             let precondition = if !playlist.has_expected_playlist_state() {

@@ -122,6 +122,16 @@ impl ClientSession {
         }]
     }
 
+    pub fn room_name_limit(&self) -> usize {
+        self.server_max_room_name_length()
+            .unwrap_or(crate::SYNCPLAY_FALLBACK_MAX_ROOM_NAME_LENGTH)
+    }
+
+    pub fn controlled_room_base_limit(&self) -> usize {
+        self.room_name_limit()
+            .saturating_sub(sorotte_protocol::CONTROLLED_ROOM_OVERHEAD)
+    }
+
     pub fn runtime_actions_for_local_controller_auth_request(
         &mut self,
         room: String,
@@ -133,7 +143,12 @@ impl ClientSession {
         if !self.server_managed_rooms_supported() {
             return Vec::new();
         }
-        if room.is_empty() {
+        let limit = if Self::is_controlled_room_name(&room) {
+            self.room_name_limit()
+        } else {
+            self.controlled_room_base_limit()
+        };
+        if room.is_empty() || room.chars().count() > limit {
             return Vec::new();
         }
         let password = SecretValue::new(Self::normalize_control_password(password.expose_secret()));

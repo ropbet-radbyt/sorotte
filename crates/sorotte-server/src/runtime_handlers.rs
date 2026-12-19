@@ -855,7 +855,7 @@ impl ServerRuntime {
                         }
                     }
                 }
-                ServerSetCommand::PlaylistChange(files) => {
+                ServerSetCommand::PlaylistChange(files, _) => {
                     projected_playlists.insert(projected.room.clone(), files.clone());
                     self.check_projected_playlist_frames(
                         client_id,
@@ -908,8 +908,8 @@ impl ServerRuntime {
                     ready = Some((is_ready, manually_initiated, username, set_by));
                     "ready"
                 }
-                ServerSetCommand::PlaylistChange(files) => {
-                    playlist_change = Some(files);
+                ServerSetCommand::PlaylistChange(files, id) => {
+                    playlist_change = Some((files, id));
                     "playlistChange"
                 }
                 ServerSetCommand::PlaylistIndex(index) => {
@@ -1197,8 +1197,14 @@ impl ServerRuntime {
                             let new_room_name = self
                                 .room_password_provider
                                 .controlled_room_name_for(&auth_room, auth_password);
-                            let new_room_message =
-                                new_controlled_room_message(&new_room_name, auth_password);
+                            // A truncated suffix is an ordinary, unrestricted room.
+                            let new_room_message = if new_room_name.chars().count()
+                                > DEFAULT_MAX_ROOM_NAME_LENGTH
+                            {
+                                controller_auth_status_message(&session.username, &auth_room, false)
+                            } else {
+                                new_controlled_room_message(&new_room_name, auth_password)
+                            };
                             outbound_messages
                                 .push(DirectedProtocolMessage::new(client_id, new_room_message));
                         }
@@ -1298,7 +1304,7 @@ impl ServerRuntime {
                     }
                 }
                 "playlistChange" => {
-                    let Some(new_files) = playlist_change.take() else {
+                    let Some((new_files, edit_id)) = playlist_change.take() else {
                         continue;
                     };
                     self.ensure_room_state(&session.room);
@@ -1306,8 +1312,11 @@ impl ServerRuntime {
                     let creation_identity = self.persistent_room_creation_identity(client_id);
                     let creation_required =
                         self.persistent_room_creation_required(&session.room, &new_files);
-                    if self.user_can_control_playlist(&session.username, &session.room)
-                        && playlist_is_valid(&new_files)
+                    let authorized =
+                        self.user_can_control_playlist(&session.username, &session.room);
+                    let valid = playlist_is_valid(&new_files);
+                    if authorized
+                        && valid
                         && self.persistent_room_creation_allowed(
                             &session.room,
                             &new_files,
@@ -1427,12 +1436,15 @@ impl ServerRuntime {
                         }
                         self.persist_room_if_needed(&session.room)?;
                         for peer_client in self.clients_in_room(&session.room) {
-                            let playlist_message = self.playlist_change_message_for_client(
+                            let mut playlist_message = self.playlist_change_message_for_client(
                                 &peer_client,
                                 new_files.clone(),
                                 Some(&session.username),
                                 playlist_epoch,
                             );
+                            if peer_client == client_id {
+                                annotate_playlist_reply(&mut playlist_message, edit_id, None);
+                            }
                             outbound_messages
                                 .push(DirectedProtocolMessage::new(&peer_client, playlist_message));
                             if selection_changed || compound_index.is_some() {
@@ -1492,15 +1504,26 @@ impl ServerRuntime {
                                 ("membership-epoch", self.client_room_join_order(client_id)),
                             ],
                         );
-                        outbound_messages.push(DirectedProtocolMessage::new(
+                        // A refused compound edit must not fall through to
+                        // an unconditional replay of its index.
+                        if matches!(commands.peek(), Some(ServerSetCommand::PlaylistIndex(_))) {
+                            commands.next();
+                        }
+                        let reason = if !authorized {
+                            "controller"
+                        } else if !valid {
+                            "invalid"
+                        } else {
+                            "quota"
+                        };
+                        let mut snapshot = self.playlist_change_message_for_client(
                             client_id,
-                            self.playlist_change_message_for_client(
-                                client_id,
-                                room_state.files.clone(),
-                                Some(&session.room),
-                                room_state.epoch,
-                            ),
-                        ));
+                            room_state.files.clone(),
+                            Some(&session.room),
+                            room_state.epoch,
+                        );
+                        annotate_playlist_reply(&mut snapshot, edit_id, Some(reason));
+                        outbound_messages.push(DirectedProtocolMessage::new(client_id, snapshot));
                         outbound_messages.push(DirectedProtocolMessage::new(
                             client_id,
                             playlist_snapshot_index_message(
@@ -1906,16 +1929,23 @@ impl ServerRuntime {
             // transport authority. It may still carry useful ping/status
             // telemetry, which was consumed above, but it must not refresh the
             // slowest-client clock or mutate canonical pause/seek state.
-            barrier_outbound.push(DirectedProtocolMessage::new(
+            let mut correction = self.forced_state_sync_message_for_client(
                 client_id,
-                self.forced_state_sync_message_for_client(
-                    client_id,
-                    room_state_before.position,
-                    room_state_before.paused,
-                    true,
-                    room_state_before.set_by.as_deref(),
-                ),
-            ));
+                room_state_before.position,
+                room_state_before.paused,
+                true,
+                room_state_before.set_by.as_deref(),
+            );
+            if playstate.do_seek == Some(true)
+                && let ProtocolMessage::State(msg) = &mut correction
+                && let Some(sample) = &mut msg.state.playstate
+            {
+                sample.extra.insert(
+                    sorotte_protocol::SOROTTE_ACCEPTED_SEEK.into(),
+                    serde_json::Value::Null,
+                );
+            }
+            barrier_outbound.push(DirectedProtocolMessage::new(client_id, correction));
             return Ok(barrier_outbound);
         }
         let can_control_room = self.user_can_control_playlist(&session.username, &session.room);
@@ -2073,13 +2103,31 @@ impl ServerRuntime {
             let room_state = self.room_playback_state_at(&session.room, now_seconds);
             let mut outbound_messages = barrier_outbound;
             for peer_client in self.clients_in_room(&session.room) {
-                let state_message = self.forced_state_sync_message_for_client(
+                let mut state_message = self.forced_state_sync_message_for_client(
                     &peer_client,
                     room_state.position,
                     room_state.paused,
                     do_seek,
                     Some(&session.username),
                 );
+                // The clock includes network compensation. Echo the accepted
+                // input separately, only on the originating connection.
+                if peer_client == client_id
+                    && playstate.transport_revision.is_some()
+                    && let ProtocolMessage::State(msg) = &mut state_message
+                    && let Some(sample) = &mut msg.state.playstate
+                {
+                    sample.extra.insert(
+                        sorotte_protocol::SOROTTE_ACCEPTED_TRANSPORT_BASE.into(),
+                        serde_json::Value::from(playstate.transport_revision),
+                    );
+                    if do_seek == Some(true) {
+                        sample.extra.insert(
+                            sorotte_protocol::SOROTTE_ACCEPTED_SEEK.into(),
+                            serde_json::Value::from(playstate.position),
+                        );
+                    }
+                }
                 outbound_messages.push(DirectedProtocolMessage::new(peer_client, state_message));
             }
             emit_server_lifecycle_transition(
@@ -2183,5 +2231,24 @@ impl ServerRuntime {
             Disposition::Committed,
             &identities,
         );
+    }
+}
+
+// Echo only a bounded integer to the requesting connection. It never
+// becomes part of the persisted playlist or another participant's view.
+fn annotate_playlist_reply(message: &mut ProtocolMessage, id: Option<u64>, rejected: Option<&str>) {
+    if let Some(id) = id
+        && let ProtocolMessage::Set(msg) = message
+        && let Some(change) = &mut msg.set.playlist_change
+    {
+        change
+            .extra
+            .insert(sorotte_protocol::SOROTTE_PLAYLIST_EDIT_ID.into(), id.into());
+        if let Some(reason) = rejected {
+            change.extra.insert(
+                sorotte_protocol::SOROTTE_PLAYLIST_REJECTED.into(),
+                reason.into(),
+            );
+        }
     }
 }

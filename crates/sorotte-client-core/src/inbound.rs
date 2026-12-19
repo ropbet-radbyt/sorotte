@@ -308,6 +308,9 @@ impl std::fmt::Debug for ClientSetCommand {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ClientPlaystate {
+    // Absent on older servers. A present null denotes a rejected seek.
+    accepted_seek: Option<Option<f64>>,
+    accepted_transport_base: Option<u64>,
     pub(crate) position: Option<f64>,
     pub(crate) paused: Option<bool>,
     pub(crate) do_seek: Option<bool>,
@@ -796,6 +799,14 @@ fn normalize_client_state_payload_with_participant_status(
         playstate: state.playstate.map(|playstate| {
             let transport_revision = playstate.transport_revision().unwrap_or(Some(0));
             ClientPlaystate {
+                accepted_transport_base: playstate
+                    .extra
+                    .get(sorotte_protocol::SOROTTE_ACCEPTED_TRANSPORT_BASE)
+                    .map(|v| v.as_u64().unwrap_or(0)),
+                accepted_seek: playstate
+                    .extra
+                    .get(sorotte_protocol::SOROTTE_ACCEPTED_SEEK)
+                    .map(|value| value.as_f64()),
                 position: playstate.position,
                 paused: playstate.paused,
                 do_seek: playstate.do_seek,
@@ -818,6 +829,61 @@ fn normalize_client_state_payload_with_participant_status(
         participant_status_snapshot: participant_status.snapshot,
         participant_status_scope: participant_status.scope,
         participant_status_scope_invalid: participant_status.scope_invalid,
+    }
+}
+
+impl ClientStateUpdate {
+    /// Match the input and validate the projected position separately. Callers
+    /// still check wire identity, authority, scope and the admitted revision.
+    pub(crate) fn transport_receipt(
+        &self,
+        session: &ClientSession,
+        mut receipt: crate::session::TransportReceipt,
+    ) -> Option<crate::session::TransportReceipt> {
+        let sample = self.playstate.as_ref()?;
+        if sample
+            .accepted_transport_base
+            .is_some_and(|base| base != receipt.base_revision)
+        {
+            return None;
+        }
+        // Changing pause ownership and the clock is one atomic server
+        // operation with two revisions. Old servers omit the accepted base.
+        // Permit that second step only on a forced reply to a real transition.
+        if receipt.base_revision.checked_add(2) == Some(sample.transport_revision?)
+            && session.current_room_playstate()?.paused == Some(!receipt.paused)
+            && self.ignoring_on_the_fly.as_ref()?.server? > 0
+            && (sample.accepted_transport_base.is_some()
+                || self.ping.as_ref()?.server_rtt.is_some())
+        {
+            receipt.base_revision += 1;
+        }
+        if !receipt.is_seek {
+            return Some(receipt);
+        }
+        let position = sample.position?;
+        let advance = position - receipt.target_position;
+        match sample.accepted_seek {
+            Some(target) if target != Some(receipt.target_position) => return None,
+            _ if advance == 0. => return Some(receipt),
+            _ if receipt.paused || !(0.0..=90.).contains(&advance) => return None,
+            Some(_) => {}
+            // Legacy servers do not identify the unprojected target. Only
+            // their forced, timed acknowledgement of a playing seek can
+            // include a forward delay. Reject ordinary clocks and corrections.
+            None => {
+                let rtt = self.ping.as_ref()?.server_rtt?;
+                if self.ignoring_on_the_fly.as_ref()?.server? == 0
+                    || !rtt.is_finite()
+                    || rtt < 0.
+                    || advance > (rtt * 2.).clamp(0.25, 1.)
+                {
+                    return None;
+                }
+            }
+        }
+        receipt.target_position = position;
+        Some(receipt)
     }
 }
 

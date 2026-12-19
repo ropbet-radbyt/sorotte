@@ -43,6 +43,19 @@ fn current_revision_seek_reaches_every_member_while_previous_ack_is_queued() {
                     state.position == Some(11.0) && state.do_seek == Some(true)
                         && state.transport_revision().unwrap() == Some(2)))));
         }
+        for (client, state) in &messages {
+            let ProtocolMessage::State(state) = state else {
+                panic!("expected state")
+            };
+            let extra = &state.state.playstate.as_ref().unwrap().extra;
+            if client == "client-1" {
+                assert_eq!(extra["sorotteAcceptedSeek"], 11.0);
+                assert_eq!(extra["sorotteAcceptedTransportBase"], 1);
+            } else {
+                assert!(!extra.contains_key("sorotteAcceptedSeek"));
+                assert!(!extra.contains_key("sorotteAcceptedTransportBase"));
+            }
+        }
         assert_eq!(runtime.room_playback_state("room1").position, 11.0);
         // An earlier State can cross the next seek on the wire. Reject that
         // stale seek explicitly even before the earlier State is acknowledged.
@@ -68,6 +81,7 @@ fn current_revision_seek_reaches_every_member_while_previous_ack_is_queued() {
                 matches!(&rejected[0], (recipient, ProtocolMessage::State(message))
                 if recipient == "client-1"
                     && message.state.playstate.as_ref().unwrap().position == Some(11.0)
+                    && message.state.playstate.as_ref().unwrap().extra["sorotteAcceptedSeek"].is_null()
                     && message.state.ignoring_on_the_fly.as_ref().unwrap().client == Some(counter))
             );
             assert_eq!(runtime.room_playback_state("room1").position, 11.0);

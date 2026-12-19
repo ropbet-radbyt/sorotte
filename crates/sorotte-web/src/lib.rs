@@ -37,6 +37,9 @@ struct Viewer {
     youtube: bool,
     attached: bool,
     binding: Option<(u64, LocalFileUpdate)>,
+    initiated: bool,
+    completion_sent: bool,
+    ended_at: Option<f64>,
     now: f64,
     outbox: VecDeque<Action>,
 }
@@ -84,6 +87,7 @@ impl browser::Browser {
         self.viewer = Viewer {
             youtube,
             attached: true,
+            initiated: initiate,
             binding: Some((
                 self.runtime.session().playlist_playback_reset_generation(),
                 physical,
