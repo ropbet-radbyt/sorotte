@@ -1242,6 +1242,9 @@ async function run() {
     const cases = {
         mobile: () => mobileFixture(url),
         completion: () => completionFixture(url),
+        ordering: () => require("./web-room-order.cjs").check({
+            url, newPage, video, installEditDelay, until, start, bin, port, errors,
+        }),
         auth: authFixture,
         controls: async () => {
             async function join(name, room, width) {
@@ -1256,7 +1259,15 @@ async function run() {
                 await page.waitForSelector("#session");
                 return page;
             }
-            const host = await join("Host", "Cinema", 1200);
+            const base = "Room" + "\u{1f39e}".repeat(17);
+            const long = await join("Host", base + "b", 1200);
+            await long.click("#roomsButton");
+            await long.fill("#controllerPassword", "AB-123-456");
+            await long.click("#controlSubmit");
+            await long.locator("#controlResult").getByText(/21 characters/).waitFor();
+            assert.equal(await long.innerText("#roomTitle"), base + "b");
+            await long.close();
+            const host = await join("Host", base, 1200);
             await host.click("#settingsButton");
             assert.equal(await host.isChecked("#history"), false);
             await host.fill("#seekStep", "23");
@@ -1266,7 +1277,7 @@ async function run() {
             await host.click("#roomsButton");
             await host.fill("#controllerPassword", "AB-123-456");
             await host.click("#controlSubmit");
-            await host.waitForFunction(() => document.querySelector("#roomTitle").textContent.startsWith("+Cinema:"));
+            await host.waitForFunction(base => document.querySelector("#roomTitle").textContent.startsWith("+" + base + ":"), base);
             await host.locator("#people").getByText(/Host .*Controller/).waitFor();
             const name = await host.innerText("#roomTitle");
             assert(!host.url().includes("AB-123-456"));
