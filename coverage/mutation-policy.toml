@@ -284,7 +284,10 @@ require_baseline = true
 id = "client-local-seek-echo"
 owner = "client-lifecycle"
 package = "sorotte-client-core"
-files = ["crates/sorotte-client-core/src/runtime/playback_coordination/local_seek.rs"]
+files = [
+    "crates/sorotte-client-core/src/runtime/playback_coordination/local_seek.rs",
+    "crates/sorotte-client-core/src/session/transport.rs",
+]
 mutant_filter = ""
 test_target = "lib"
 test_filter = "runtime::playback_coordination::tests::seek_echo_tests::"
@@ -338,6 +341,17 @@ return_type = ""
 genre = "BinaryOperator"
 replacement = "||"
 reason = "cargo-mutants replaces && with || in six let-chain conditions; Rust rejects || in a let chain, confirmed by compiling all six generated replacements"
+review_by = "2027-02-17"
+
+[[accepted_unviable]]
+id = "client-transport-receipt-default"
+shard = "client-local-seek-echo"
+file = "crates/sorotte-client-core/src/session/transport.rs"
+function = "TransportReceipt::capture"
+return_type = "-> Option<Self>"
+genre = "FnValue"
+replacement = "Some(Default::default())"
+reason = "Rust rejects the generated replacement with E0277 because a transport receipt needs a revision, counter and playback state and has no Default implementation."
 review_by = "2027-02-17"
 
 [[accepted_unviable]]
@@ -567,7 +581,7 @@ review_by = "2027-02-17"
 
 [[accepted_unviable]]
 id = "client-reconnect-ping-let-chain-or"
-expected_count = 4
+expected_count = 3
 shard = "client-reconnect-state"
 file = "crates/sorotte-client-core/src/session/reconnect.rs"
 function = "ClientSession::reconcile_ping_only_state_response"
@@ -578,11 +592,11 @@ reason = "cargo-mutants replaces the Rust let-chain && with ||, but let expressi
 review_by = "2027-02-17"
 
 [[accepted_unviable]]
-id = "client-reconnect-state-let-chain-or"
+id = "client-response-ping-let-chain-or"
 shard = "client-reconnect-state"
 file = "crates/sorotte-client-core/src/session/reconnect.rs"
-function = "ClientSession::reconcile_normalized_state_and_build_response_with_local_state_change_override"
-return_type = "-> StatePayload"
+function = "ClientSession::response_ping"
+return_type = "-> PingPayload"
 genre = "BinaryOperator"
 replacement = "||"
 reason = "cargo-mutants replaces the Rust let-chain && with ||, but let expressions are only valid in && chains so the generated mutant cannot parse"
@@ -1219,7 +1233,7 @@ package = "sorotte-plex"
 files = ["crates/sorotte-plex/src/http.rs"]
 mutant_filter = "same_origin"
 test_target = "lib"
-test_filter = "http_boundary_tests::canonical_origin_"
+test_filter = "native::http_boundary_tests::canonical_origin_"
 jobs = 2
 timeout_seconds = 60
 build_timeout_seconds = 180

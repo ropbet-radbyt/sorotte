@@ -1015,15 +1015,16 @@ fn verify_mid_play_unbuffered_seek_is_bounded_with_real_mpv() {
     );
 
     drop(client);
+    // mpv can probe both the WAV header and byte 44 before seeking.
+    // Wait for the range itself within the original three-second budget.
     assert!(
-        server.wait_for_requests(2, Duration::from_secs(3)),
-        "mpv should issue a second HTTP request for the uncached target"
-    );
-    assert!(
-        server.requests().iter().any(|request| {
-            request.path == "/unbuffered-seek.wav"
-                && request.status_code == 206
-                && request.range_start.is_some_and(|start| start > 1_000_000)
+        server.wait_for_requests_matching(Duration::from_secs(3), |requests| {
+            requests.len() >= 2
+                && requests.iter().any(|request| {
+                    request.path == "/unbuffered-seek.wav"
+                        && request.status_code == 206
+                        && request.range_start.is_some_and(|start| start > 1_000_000)
+                })
         }),
         "the explicit seek should fetch a nonzero range near the distant target: {:?}",
         server.requests()

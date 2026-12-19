@@ -209,3 +209,157 @@ fn stream_resolution_rechecks_replaced_local_file_even_when_old_metadata_still_e
     );
     assert_eq!(transport.file_searches.borrow().len(), 2);
 }
+
+#[test]
+fn failed_stop_keeps_its_own_retry_deadline_during_a_new_episode() {
+    let transport = FakeTransport::default();
+    let mut engine = configured_engine(transport.clone());
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    let first = movie_file();
+    let second = LocalFileUpdate::new("Second.mkv").with_duration_seconds(7200.);
+    select_fixture_movie(&transport, &first, "one");
+    engine.tick(Some(watch(first, 142.)), start);
+    select_fixture_movie(&transport, &second, "two");
+    *transport.failed_reports_remaining.borrow_mut() = 1;
+    let next = start + Duration::from_secs(1);
+    let second = Some(watch(second, 1.));
+    let active = engine.tick(second.clone(), next);
+    assert_eq!(active.current_item.unwrap().rating_key, "two");
+    let interval = DEFAULT_TIMELINE_INTERVAL;
+    assert_eq!(engine.pending_stops.len(), 1);
+    let due = next + interval;
+    engine.tick(second.clone(), due - Duration::from_millis(1));
+    // Only the stop is due at this point. Test a second failed stop as
+    // well, so repeated samples cannot turn a scheduled retry into a burst.
+    *transport.failed_reports_remaining.borrow_mut() = 1;
+    engine.retry_pending_stops(due);
+    engine.retry_pending_stops(due + Duration::from_millis(1));
+    assert_eq!(engine.pending_stops.len(), 1);
+    engine.tick(second.clone(), due + interval);
+    engine.tick(second, due + 2 * interval);
+    assert!(engine.pending_stops.is_empty());
+    let reports = transport.reports.borrow();
+    let stops = reports
+        .iter()
+        .filter(|r| r.state == PlexTimelineState::Stopped)
+        .collect::<Vec<_>>();
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0].rating_key, "one");
+    assert_eq!(stops[0].time_millis, 142_000);
+    assert_eq!(engine.status().current_item.unwrap().rating_key, "two");
+}
+
+#[test]
+fn resume_or_account_change_cancels_queued_stops() {
+    for resume in [true, false] {
+        let transport = FakeTransport::default();
+        let mut engine = configured_engine(transport.clone());
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let first = movie_file();
+        let second = LocalFileUpdate::new("Two.mkv").with_duration_seconds(100.);
+        select_fixture_movie(&transport, &first, "one");
+        engine.tick(Some(watch(first.clone(), 11.)), now);
+        select_fixture_movie(&transport, &second, "two");
+        *transport.failed_reports_remaining.borrow_mut() = 1;
+        engine.tick(Some(watch(second, 1.)), now + Duration::from_secs(1));
+        assert_eq!(engine.pending_stops.len(), 1);
+        if resume {
+            engine.tick(Some(watch(first, 12.)), now + Duration::from_secs(2));
+            assert_eq!(engine.status().current_item.unwrap().rating_key, "one");
+        } else {
+            let mut changed = engine.config().clone();
+            changed.selected_server_token = Some("replacement".into());
+            engine.set_config(changed);
+            assert_eq!(engine.status().state, PlexSyncState::Ready);
+        }
+        assert!(engine.pending_stops.is_empty());
+        engine.retry_pending_stops(now + Duration::from_secs(300));
+        assert!(
+            !transport
+                .reports
+                .borrow()
+                .iter()
+                .any(|r| r.rating_key == "one" && r.state == PlexTimelineState::Stopped)
+        );
+    }
+}
+
+#[test]
+fn direct_watch_history_validates_metadata_and_reuses_only_the_correct_identity() {
+    let transport = FakeTransport::default();
+    let mut engine = configured_engine(transport.clone());
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    let event = Some(watch(
+        LocalFileUpdate::new("Example.mkv").with_path(
+            "plex://abc123machine/metadata/456?file=Example.mkv&duration=7200000&type=movie",
+        ),
+        15.,
+    ));
+    let mut metadata = example_metadata();
+    metadata.rating_key = "different".to_string();
+    transport
+        .metadata_results
+        .borrow_mut()
+        .insert("456".into(), metadata);
+    assert_eq!(engine.tick(event.clone(), now).state, PlexSyncState::Error);
+    assert!(transport.reports.borrow().is_empty());
+    transport
+        .metadata_results
+        .borrow_mut()
+        .insert("456".into(), example_metadata());
+    for seconds in [1, 10] {
+        let then = now + Duration::from_secs(seconds);
+        let active = engine.tick(event.clone(), then);
+        assert_eq!(active.current_item.unwrap().rating_key, "456");
+        engine.tick(None, then + Duration::from_secs(1));
+    }
+    assert_eq!(transport.metadata_lookups.borrow().len(), 2);
+    assert!(transport.file_searches.borrow().is_empty());
+    assert!(transport.searches.borrow().is_empty());
+    assert!(
+        transport
+            .reports
+            .borrow()
+            .iter()
+            .all(|report| report.rating_key == "456")
+    );
+}
+
+#[test]
+fn playback_part_requests_require_a_complete_connection_and_keep_credentials_out_of_debug() {
+    let mut config = stream_resolver_config();
+    assert!(config.has_selected_server());
+    let client = PlexHttpClient::new("playback-part-test").unwrap();
+    let mut part = example_metadata().parts.remove(0);
+    let base = "https://plex.example.test:32400/";
+    for path in ["movie.mkv", "/movie.mkv"] {
+        part.key = path.into();
+        let url = client
+            .build_part_stream_url(base, "secret-value", &part)
+            .unwrap();
+        assert!(
+            url.as_str()
+                .starts_with("https://plex.example.test:32400/movie.mkv?")
+        );
+        assert!(!format!("{url:?}").contains("secret-value"));
+    }
+    assert!(client.build_part_stream_url(base, "  ", &part).is_err());
+    assert!(
+        client
+            .build_part_stream_url("invalid", "fixture", &part)
+            .is_err()
+    );
+    part.key = " ".into();
+    assert!(
+        client
+            .build_part_stream_url(base, "fixture", &part)
+            .is_err()
+    );
+    config.selected_server_token = None;
+    config.user_token = None;
+    assert!(!config.has_selected_server());
+    config.user_token = Some("fixture".into());
+    assert!(config.has_selected_server());
+    config.selected_server_url = Some(" ".into());
+    assert!(!config.has_selected_server());
+}

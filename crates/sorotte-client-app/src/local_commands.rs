@@ -1,9 +1,9 @@
 mod controlled_rooms;
 mod display;
-mod parser;
+use sorotte_client_core::local_commands as parser;
 mod planner;
 mod playlist;
-mod types;
+use sorotte_client_core::local_commands as types;
 
 pub use controlled_rooms::{controlled_room_base_name, generate_room_password};
 pub use display::{

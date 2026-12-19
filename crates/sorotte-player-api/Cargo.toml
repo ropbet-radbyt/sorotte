@@ -13,4 +13,5 @@ default = []
 test-support = []
 
 [dependencies]
+url.workspace = true
 sorotte-secret = { path = "../sorotte-secret" }

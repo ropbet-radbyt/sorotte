@@ -227,61 +227,23 @@ pub fn logical_media_id_for_local_file_update(update: &LocalFileUpdate) -> Logic
         .expect("SHA-256 logical media identity is non-empty")
 }
 
-fn youtube_video_id(value: &str) -> Option<&str> {
-    let value = value.trim();
-    let lower = value.to_ascii_lowercase();
-    let host_start = lower.find("://").map_or(0, |index| index + 3);
-    let host_and_path = &value[host_start..];
-    let lower_host_and_path = &lower[host_start..];
-    let host_end = lower_host_and_path
-        .find(['/', '?', '#'])
-        .unwrap_or(lower_host_and_path.len());
-    let host = lower_host_and_path[..host_end]
-        .trim_start_matches("www.")
-        .trim_start_matches("m.");
-    let path_and_query = &host_and_path[host_end..];
-
-    let candidate = if host == "youtu.be" {
-        path_and_query
-            .trim_start_matches('/')
-            .split(['?', '#'])
-            .next()
-    } else if matches!(host, "youtube.com" | "music.youtube.com") {
-        let path = path_and_query.split(['?', '#']).next().unwrap_or_default();
-        let path_candidate = ["/shorts/", "/embed/", "/live/"]
-            .into_iter()
-            .find_map(|prefix| {
-                path.strip_prefix(prefix)
-                    .and_then(|rest| rest.split('/').next())
-            });
-        path_candidate.or_else(|| {
-            path_and_query
-                .split_once('?')
-                .map(|(_, query)| query)
-                .into_iter()
-                .flat_map(|query| query.split('&'))
-                .find_map(|part| part.strip_prefix("v="))
-        })
-    } else {
-        None
-    }?;
-    let candidate = candidate.trim();
-    (!candidate.is_empty()
-        && candidate.len() <= 64
-        && candidate
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
-    .then_some(candidate)
-}
+pub use sorotte_player_api::YoutubeVideo;
+use sorotte_player_api::youtube_video_id;
 
 mod config;
 mod control;
 mod inbound;
 mod inbound_order;
+pub mod local_commands;
+pub mod media_resolution;
+mod playlist_additions;
+pub use playlist_additions::{playlist_import_lines, unique_playlist_additions};
 mod model;
+pub mod native_seek;
 mod notifications;
 mod outbox;
 mod ping;
+mod platform;
 mod playback_coordinator;
 mod player_transition;
 mod runtime;
@@ -339,7 +301,9 @@ pub use self::runtime::{
     PlaybackCoordinationSnapshot,
 };
 pub(crate) use self::session::ClientSessionLocalActionSnapshot;
-pub use self::session::{ClientSession, DesyncCorrectionDispatchSnapshot, playback_uri_is_trusted};
+pub use self::session::{
+    ClientSession, DesyncCorrectionDispatchSnapshot, DirectPlayback, playback_uri_is_trusted,
+};
 pub use self::views::{
     ClientMediaMatchPeerFileState, ClientParticipantStatusFreshness, ClientParticipantStatusView,
     ClientUserView, RoomPlaylistView, RoomPlaystateAuthority, RoomPlaystateView,

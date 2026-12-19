@@ -227,13 +227,20 @@ class PlaybackLifecycleReleaseGateTests(unittest.TestCase):
         self.assertIn("sorotte-ephemeral-interactive-windows-v1", preflight)
         self.assertIn("SessionId", preflight)
         self.assertIn("Explorer shell", preflight)
+        # Daily Windows builds expire. Exercise the supported minimum using
+        # the upstream full release and pin the archive and executable.
+        self.assertEqual(
+            self.media_tools["MPV_ARCHIVE_URL"],
+            "https://github.com/mpv-player/mpv/releases/download/v0.42.0/"
+            "mpv-v0.42.0-x86_64-w64-mingw32-full.zip",
+        )
         self.assertEqual(
             self.media_tools["MPV_ARCHIVE_SHA256"],
-            "4a9e2787d1913ffd923f2c96b474b80c8e804e9d1980c32f5ba8096d75251fb2",
+            "c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd",
         )
         self.assertEqual(
             self.media_tools["MPV_BINARY_SHA256"],
-            "aa20ccb68c01b3464b3d1fc635167a176c111b71ad91144607e9136b25dfd5ad",
+            "dd3e3adb8987bf88fc26d5f7d9cf9b5b096980f86b63698c3b1e2f34c654fe3b",
         )
         tools = normalized(
             named_step(self.windows_suite, "Download and verify pinned supported Windows media tools")["run"]

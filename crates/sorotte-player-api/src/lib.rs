@@ -1,6 +1,10 @@
 #[cfg(feature = "test-support")]
 pub mod scripted_events;
 
+pub mod recovery;
+mod youtube;
+pub use youtube::{YoutubeVideo, youtube_video_id};
+
 #[derive(PartialEq, Eq)]
 pub enum PlayerError {
     Unsupported(&'static str),

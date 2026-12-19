@@ -70,7 +70,7 @@ impl ClientSession {
         *receipt_sequence = receipt_sequence.wrapping_add(1).max(1);
     }
 
-    pub(crate) fn with_current_transport_revision(
+    pub fn with_current_transport_revision(
         &self,
         mut playstate: PlaystatePayload,
     ) -> PlaystatePayload {
@@ -423,7 +423,7 @@ impl ClientSession {
         self.model.room.name = Some(room_name);
     }
 
-    pub(super) fn is_controlled_room_name(room_name: &str) -> bool {
+    pub fn is_controlled_room_name(room_name: &str) -> bool {
         if !room_name.starts_with('+') {
             return false;
         }

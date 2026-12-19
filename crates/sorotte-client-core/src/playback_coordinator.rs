@@ -10,6 +10,7 @@ const NORMAL_PLAYBACK_RATE: f64 = 1.0;
 const CONSERVATIVE_CATCHUP_RATE_WITHOUT_HEADROOM: f64 = 1.03;
 const HEALTHY_CATCHUP_BUFFER_SECONDS: f64 = 2.0;
 const MAXIMUM_CATCHUP_EPISODE_SECONDS: f64 = 300.0;
+const POST_SEEK_GENTLE_CATCHUP_SECONDS: f64 = 30.0;
 const SEEK_PREPARATION_TIMEOUT_SECONDS: f64 = 60.0;
 const SEEK_PREPARATION_MAX_STABILIZATION_SECONDS: f64 = 1.0;
 const NEAREST_BUFFERED_TARGET_LIMIT_SECONDS: f64 = 15.0;
@@ -588,7 +589,7 @@ struct RecoveryEpisode {
     stable_since_seconds: Option<f64>,
     catchup_deadline_seconds: Option<f64>,
     decision_made: bool,
-    cache_metrics_frozen_until_decision: bool,
+    from_seek_preparation: bool,
     catchup_active: bool,
     seek_active: bool,
     gentle_catchup_only: bool,
@@ -1274,10 +1275,23 @@ impl PlaybackCoordinator {
         self.observe_with_seek_preparation_evidence(observation, true, false)
     }
 
+    pub(crate) fn load_restart_baseline(&self) -> Option<u64> {
+        self.media.as_ref().map(|media| media.load_restart_baseline)
+    }
+
     pub(crate) fn rebase_observation(
         &mut self,
         observation: PlayerTransportObservation,
+        load_restart_baseline: u64,
     ) -> Vec<PlaybackCoordinatorAction> {
+        // Publishing the identity of an already loaded file does not issue
+        // another load. Keep the pre-load counter so its first Play can
+        // complete using the restart mpv already reported for this file.
+        if let Some(media) = self.media.as_mut()
+            && media.generation == observation.media_generation
+        {
+            media.load_restart_baseline = load_restart_baseline;
+        }
         self.observe_with_seek_preparation_evidence(observation, true, true)
     }
 
@@ -1437,9 +1451,10 @@ impl PlaybackCoordinator {
             &observation,
             seek_preparation_evidence_is_fresh,
         );
-        let recovery_cache_metrics_frozen = self.recovery.as_ref().is_some_and(|episode| {
-            episode.cache_metrics_frozen_until_decision && !episode.decision_made
-        });
+        let recovery_cache_metrics_frozen = self
+            .recovery
+            .as_ref()
+            .is_some_and(|episode| episode.from_seek_preparation && !episode.decision_made);
         let cache_metrics_update_allowed = seek_preparation_evidence_is_fresh
             && !recovery_cache_metrics_frozen
             && self
@@ -2443,9 +2458,9 @@ impl PlaybackCoordinator {
                             > self.config.position_tolerance_seconds
                     })
             });
-            if observed.logical_pause == Some(true) {
-                self.completed_seek_restart_baseline = Some(observed.playback_restart_sequence);
-            }
+            // complete_observed_commands records the restart counter from
+            // dispatch. Refill can finish after mpv's only playback-restart.
+            // An already-aligned target without a seek needs no new restart.
             self.desired_seek_satisfied_revision = (!paused_alignment_needed).then_some(revision);
             self.finish_seek_preparation(SeekPreparationTerminalOutcome::Ready);
             if self.desired.is_some_and(|desired| !desired.paused) {
@@ -2529,7 +2544,7 @@ impl PlaybackCoordinator {
             stable_since_seconds: None,
             catchup_deadline_seconds: None,
             decision_made: false,
-            cache_metrics_frozen_until_decision: true,
+            from_seek_preparation: true,
             catchup_active: false,
             seek_active: false,
             gentle_catchup_only: false,
@@ -2607,7 +2622,7 @@ impl PlaybackCoordinator {
                     stable_since_seconds: None,
                     catchup_deadline_seconds: None,
                     decision_made: false,
-                    cache_metrics_frozen_until_decision: false,
+                    from_seek_preparation: false,
                     catchup_active: false,
                     seek_active: false,
                     gentle_catchup_only: false,
@@ -3122,6 +3137,38 @@ impl PlaybackCoordinator {
 
         if !episode_snapshot.decision_made {
             let mut decision_made = true;
+            // After fetching a room seek, a few seconds of lag can take minutes
+            // to close at 1.05x. Spend the existing alignment seek only when
+            // both positions are in the same cached span, with room to play.
+            let prefer_cached_seek = episode_snapshot.from_seek_preparation
+                && self.config.recovery_policy == RecoveryPolicy::Balanced
+                && lag > self.config.negligible_lag_seconds
+                && lag < self.config.hard_seek_threshold_seconds
+                && !episode_snapshot.gentle_catchup_only
+                && episode_snapshot.hard_seek_attempts < self.config.maximum_hard_seeks_per_episode
+                && lag
+                    > POST_SEEK_GENTLE_CATCHUP_SECONDS
+                        * (self.config.maximum_catchup_rate - NORMAL_PLAYBACK_RATE)
+                && self
+                    .media
+                    .as_ref()
+                    .is_some_and(|m| m.kind == MediaTransportKind::NetworkVod)
+                && self.observed_seekable(observed);
+            let align_in_cache = prefer_cached_seek
+                && self.cached_seekable_ranges.as_ref().is_some_and(|ranges| {
+                    ranges.iter().any(|range| {
+                        range.start_seconds <= local_position
+                            && range.end_seconds >= room_position + HEALTHY_CATCHUP_BUFFER_SECONDS
+                    })
+                });
+            // mpv reports the first playing frame before its demuxer publishes
+            // the new cache range. Let playback advance during this short wait.
+            if prefer_cached_seek
+                && !align_in_cache
+                && observed.observed_at_seconds - episode_snapshot.entered_at_seconds < 0.5
+            {
+                return;
+            }
             match self.config.recovery_policy {
                 RecoveryPolicy::PreserveContent => {}
                 RecoveryPolicy::PauseRoom => {
@@ -3133,7 +3180,8 @@ impl PlaybackCoordinator {
                 policy
                     if lag > self.config.negligible_lag_seconds
                         && ((policy == RecoveryPolicy::Balanced
-                            && lag < self.config.hard_seek_threshold_seconds)
+                            && lag < self.config.hard_seek_threshold_seconds
+                            && !align_in_cache)
                             || (episode_snapshot.gentle_catchup_only
                                 && matches!(
                                     policy,

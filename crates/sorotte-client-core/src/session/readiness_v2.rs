@@ -1,6 +1,31 @@
 use super::*;
 
 impl ClientSession {
+    /// Shared room capabilities. A remote-only surface cannot take part in
+    /// media preparation. Each surface opts into its own extra extensions.
+    pub fn room_features(ui: &str, playlists: bool, player: bool) -> Map<String, Value> {
+        let mut features = Map::new();
+        for name in [
+            "chat",
+            "featureList",
+            "readiness",
+            "managedRooms",
+            "persistentRooms",
+            "setOthersReadiness",
+            sorotte_protocol::SOROTTE_LARGE_PROTOCOL_FRAMES_V1,
+        ] {
+            features.insert(name.into(), Value::Bool(true));
+        }
+        features.insert("sharedPlaylists".into(), Value::Bool(playlists));
+        features.insert("uiMode".into(), Value::String(ui.into()));
+        Self::advertise_readiness_v2(&mut features);
+        if player {
+            Self::advertise_playback_barrier_v1(&mut features);
+        }
+        Self::advertise_participant_status_v1(&mut features);
+        features
+    }
+
     pub fn advertise_readiness_v2(features: &mut Map<String, Value>) {
         features.insert(SOROTTE_READINESS_V2.to_owned(), Value::Bool(true));
     }
@@ -536,7 +561,7 @@ fn new_readiness_operation_id(request_nonce: u64) -> String {
     use std::fmt::Write as _;
 
     let mut random = [0_u8; 16];
-    if getrandom::fill(&mut random).is_err() {
+    if !crate::platform::fill_random(&mut random) {
         random[..8].copy_from_slice(&request_nonce.to_le_bytes());
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

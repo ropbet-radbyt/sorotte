@@ -1,0 +1,9 @@
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates
+!resources
+**/node_modules
+**/target
+**/*.log

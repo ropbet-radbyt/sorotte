@@ -87,7 +87,10 @@ impl PlexHttpClient {
                         ("type", kind),
                         ("mediaSize", &size_bytes.to_string()),
                         ("X-Plex-Container-Start", "0"),
-                        ("X-Plex-Container-Size", "16"),
+                        (
+                            "X-Plex-Container-Size",
+                            &crate::PART_SEARCH_PAGE_SIZE.to_string(),
+                        ),
                     ]);
                 let json = search.send_json(request, "Plex file size search")?;
                 let container = &json["MediaContainer"];
@@ -95,10 +98,11 @@ impl PlexHttpClient {
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                let total = container["totalSize"]
-                    .as_u64()
-                    .or_else(|| value_as_u64(&container["size"]));
-                if total != Some(items.len() as u64) {
+                if !crate::complete_part_search_page(
+                    items.len(),
+                    value_as_u64(&container["totalSize"]),
+                    value_as_u64(&container["size"]),
+                ) {
                     return Err(PlexError::InvalidResponse(
                         "Incomplete Plex file size search".to_owned(),
                     ));

@@ -91,10 +91,11 @@ pub(in crate::app) fn browser_stream_target_kind(
         })
         .unwrap_or_default();
     let path = parsed.path().to_ascii_lowercase();
-    if (host == "youtube.com"
-        && (matches!(path.as_str(), "/watch" | "/shorts" | "/live")
-            || path.starts_with("/watch/")
-            || path.starts_with("/shorts/")))
+    if sorotte_client_core::YoutubeVideo::from_playlist_url(value).is_some()
+        || (host == "youtube.com"
+            && (matches!(path.as_str(), "/watch" | "/shorts" | "/live")
+                || path.starts_with("/watch/")
+                || path.starts_with("/shorts/")))
         || host == "youtu.be"
     {
         return GuiStreamTargetKind::ExtractorPageUrl;

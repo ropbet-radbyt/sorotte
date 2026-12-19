@@ -527,26 +527,15 @@ where
             .then(|| self.v2_replay_media_for_playlist_actions(&actions))
             .flatten();
 
-        if let [
-            ClientRuntimeAction::SetPlaylist { files },
-            ClientRuntimeAction::SetPlaylistIndex { index },
-        ] = actions.as_slice()
-            && (self.session.playback_barrier_v1_negotiated()
-                || self.session.server_readiness_v2_supported())
-            && expected_playlist_state.is_none()
+        if expected_playlist_state.is_none()
+            && let Some(index) = self.session.send_compound_playlist_edit(
+                &actions,
+                &mut self.control,
+                force_selection_reset,
+            )?
         {
-            let index = *index;
-            self.control
-                .emit_playlist_edit(files.clone(), index)
-                .map_err(client_effect_player_error)?;
             if force_selection_reset {
-                // First install the final position atomically so removing the
-                // last active row cannot briefly retire its index. The separate
-                // selection then resets even a same-label successor. Track both
-                // echoes so the intermediate snapshot cannot retire preparation.
-                self.control
-                    .emit(ClientEffect::SetPlaylistIndex(index))
-                    .map_err(client_effect_player_error)?;
+                // Track both echoes so the intermediate snapshot cannot retire preparation.
                 actions.push(ClientRuntimeAction::SetPlaylistIndex { index });
             }
         } else {
@@ -827,7 +816,7 @@ where
         self.drain_ordered_player_events(unix_wall_clock_time_seconds())
     }
 
-    fn causal_state_for_local_seek_actions(
+    pub(super) fn causal_state_for_local_seek_actions(
         &mut self,
         actions: &[ClientRuntimeAction],
     ) -> Option<StatePayload> {

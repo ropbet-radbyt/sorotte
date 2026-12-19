@@ -32,8 +32,8 @@ FUZZ_MANIFEST_PATH = REPO_ROOT / "fuzz" / "Cargo.toml"
 FUZZ_LOCK_PATH = REPO_ROOT / "fuzz" / "Cargo.lock"
 CLI_MANIFEST_PATH = REPO_ROOT / "crates" / "sorotte-cli" / "Cargo.toml"
 CLI_LIB_PATH = REPO_ROOT / "crates" / "sorotte-cli" / "src" / "lib.rs"
-CLI_PROTOCOL_IO_PATH = (
-    REPO_ROOT / "crates" / "sorotte-cli" / "src" / "protocol_io.rs"
+CLIENT_PROTOCOL_IO_PATH = (
+    REPO_ROOT / "crates" / "sorotte-client-app" / "src" / "app_boundary" / "transport" / "framing.rs"
 )
 PLAYER_MPV_MANIFEST_PATH = (
     REPO_ROOT / "crates" / "sorotte-player-mpv" / "Cargo.toml"
@@ -490,7 +490,9 @@ class ProtocolFuzzPolicyTests(unittest.TestCase):
         self.assertIn("pub mod fuzz_support", library)
         self.assertIn("InboundProtocolLineReader", library)
         self.assertIn("MAX_INBOUND_PROTOCOL_LINE_BYTES", library)
-        protocol_io = CLI_PROTOCOL_IO_PATH.read_text(encoding="utf-8")
+        cli_io = (CLI_LIB_PATH.parent / "protocol_io.rs").read_text(encoding="utf-8")
+        self.assertIn("transport::framing::InboundProtocolLineReader", cli_io)
+        protocol_io = CLIENT_PROTOCOL_IO_PATH.read_text(encoding="utf-8")
         self.assertIn(
             "MAX_INBOUND_PROTOCOL_LINE_BYTES: usize = "
             "SOROTTE_MAX_PROTOCOL_LINE_BYTES",

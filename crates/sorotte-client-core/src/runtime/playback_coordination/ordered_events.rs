@@ -32,6 +32,16 @@ impl std::fmt::Debug for OrderedCompletionSelection {
     }
 }
 
+impl PendingNativePlayerAuthorityFence {
+    fn for_seek(now_seconds: f64, connection_generation: u64, session: &ClientSession) -> Self {
+        Self {
+            first_observed_at_seconds: now_seconds,
+            connection_generation,
+            authority: RuntimePlaybackCoordination::current_native_player_authority_state(session),
+        }
+    }
+}
+
 impl OrderedCompletionSelection {
     fn capture(session: &ClientSession) -> Self {
         let playlist = session.current_room_playlist();
@@ -104,12 +114,18 @@ pub(super) struct OrderedLoadInstall {
     pub(super) logical_ownership_revoked: bool,
 }
 
+// mpv can deliver time-pos before the seeking flag in the next IPC batch.
+const SEEK_EDGE_GRACE_SECONDS: f64 = 0.25;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct OrderedPlayerEventConsumer {
     pub(super) attachment_epoch: Option<PlayerAttachmentEpoch>,
     pub(super) last_sequence: u64,
     pub(super) last_snapshot_boundary: Option<PlayerSequenceBoundary>,
     pub(super) transport: PlayerTransportSnapshot,
+    seek_tracker: crate::native_seek::NativeSeekTracker,
+    native_seek: Option<PendingNativePlayerAuthorityFence>,
+    before_early_jump: Option<crate::native_seek::PositionObservation>,
     pub(super) attempts: BTreeMap<LoadAttemptId, OrderedLoadBinding>,
     pub(super) transport_owner_attempt: Option<LoadAttemptId>,
     pub(super) acknowledged_semantic_sequence: u64,
@@ -184,6 +200,9 @@ impl OrderedPlayerEventConsumer {
         self.attachment_epoch = Some(attachment_epoch);
         self.last_sequence = 0;
         self.last_snapshot_boundary = None;
+        self.native_seek = None;
+        self.seek_tracker = Default::default();
+        self.before_early_jump = None;
         self.transport = PlayerTransportSnapshot::default();
         self.attempts.clear();
         self.transport_owner_attempt = None;
@@ -433,6 +452,9 @@ impl OrderedPlayerEventConsumer {
         &mut self,
         snapshot: &sorotte_player_api::PlayerAuthoritativeSnapshot,
     ) {
+        self.native_seek = None;
+        self.seek_tracker = Default::default();
+        self.before_early_jump = None;
         self.transport.rebase(snapshot.transport.clone());
         self.attempts.clear();
         self.transport_owner_attempt = None;
@@ -993,6 +1015,130 @@ where
         true
     }
 
+    fn native_seek_is_current(
+        &self,
+        fence: &PendingNativePlayerAuthorityFence,
+        now_seconds: f64,
+    ) -> bool {
+        fence.connection_generation == self.playback_coordination.connection_generation
+            && fence.authority
+                == RuntimePlaybackCoordination::current_native_player_authority_state(&self.session)
+            && (0.0..=MAX_DESYNC_POSITION_SAMPLE_AGE_SECONDS)
+                .contains(&(now_seconds - fence.first_observed_at_seconds))
+            && self.session.is_active()
+            && !self.session.has_pending_playlist_index_reset_intent()
+            && !self
+                .session
+                .model
+                .reconnect
+                .state_restore_validation_pending
+            && self
+                .playback_coordination
+                .current_connection_local_control_is_authorized(&self.session)
+            && !self.readiness_gate_holds_current_playback()
+    }
+
+    // A settled phase and the first post-seek position can arrive in
+    // separate batches. Wait for fresh evidence before correcting drift.
+    pub(in crate::runtime) fn awaiting_native_seek_sample(&self, now_seconds: f64) -> bool {
+        self.ordered_player_events
+            .native_seek
+            .as_ref()
+            .is_some_and(|fence| {
+                (self.ordered_player_events.before_early_jump.is_none()
+                    || now_seconds - fence.first_observed_at_seconds <= SEEK_EDGE_GRACE_SECONDS)
+                    && self.native_seek_is_current(fence, now_seconds)
+            })
+    }
+
+    // Classify the original ordered delta before replacing the session's
+    // position baseline. A physical seek has already moved the player. Send
+    // the same causal State as a UI seek without seeking mpv a second time.
+    fn observe_native_seek(
+        &mut self,
+        delta: &PlayerTransportDelta,
+        now_seconds: f64,
+    ) -> Result<(), PlayerError> {
+        use crate::native_seek::transport_update_from_delta;
+
+        let events = &mut self.ordered_player_events;
+        // Deltas are already projected into room coordinates at batch entry.
+        let update = transport_update_from_delta(delta.clone(), 0.0);
+        let from_seek = events.seek_tracker.seeking_since_anchor;
+        let previous = events.seek_tracker.position_anchor;
+        let seek_position = events.seek_tracker.observe(update).seek_position();
+        // An observed seek edge can be produced by a room command too.
+        // Retain ownership across completion, which can precede the first
+        // stable position, and retire evidence on a new room decision.
+        if !events.submitted_completion_seeks.is_empty() {
+            events.native_seek = None;
+            events.before_early_jump = None;
+        } else if !from_seek {
+            if events.before_early_jump.is_some_and(|anchor| {
+                events.seek_tracker.media_generation != Some(anchor.media_generation)
+                    || events.seek_tracker.position_anchor.is_none()
+                    || events.native_seek.as_ref().is_none_or(|fence| {
+                        !(0.0..=SEEK_EDGE_GRACE_SECONDS)
+                            .contains(&(now_seconds - fence.first_observed_at_seconds))
+                    })
+            }) {
+                events.before_early_jump = None;
+                events.native_seek = None;
+            }
+            if events.seek_tracker.seeking_since_anchor {
+                if let Some(anchor) = events.before_early_jump.take() {
+                    // Reclassify the settled position against the last sample
+                    // before the jump, retaining the original authority fence.
+                    events.seek_tracker.position_anchor = Some(anchor);
+                } else {
+                    events.native_seek = Some(PendingNativePlayerAuthorityFence::for_seek(
+                        now_seconds,
+                        self.playback_coordination.connection_generation,
+                        &self.session,
+                    ));
+                }
+            } else {
+                if seek_position.is_some() {
+                    events.before_early_jump = previous;
+                    events.native_seek = Some(PendingNativePlayerAuthorityFence::for_seek(
+                        now_seconds,
+                        self.playback_coordination.connection_generation,
+                        &self.session,
+                    ));
+                }
+                // A jump alone, even when repeated, cannot publish a seek.
+                return Ok(());
+            }
+        }
+        if events.seek_tracker.seeking_since_anchor {
+            return Ok(());
+        }
+        let Some(fence) = events.native_seek.take() else {
+            return Ok(());
+        };
+        let Some(position) = seek_position else {
+            return Ok(());
+        };
+        if !self.native_seek_is_current(&fence, now_seconds)
+            || self
+                .playback_coordination
+                .coordinator
+                .ordinary_correction_blocked()
+            || self
+                .session
+                .current_room_playstate_at(now_seconds)
+                .and_then(|state| state.position)
+                .is_none_or(|room| (room - position).abs() <= 1.0)
+        {
+            return Ok(());
+        }
+        self.playback_coordination.clear_local_transport_echo();
+        let snapshot = self.session.snapshot_local_action_state();
+        let actions = self.session.runtime_actions_for_local_seek(position);
+        let state = self.causal_state_for_local_seek_actions(&actions);
+        self.dispatch_local_seek_with_session_rollback(snapshot, &[], state)
+    }
+
     pub(super) fn record_ordered_playback_projection(&mut self, delta: &PlayerTransportDelta) {
         let update = PlayerPlaybackTelemetryUpdate {
             paused: delta.logical_pause,
@@ -1166,13 +1312,16 @@ where
                     self.invalidate_pending_natural_playback_completion();
                 }
                 self.observe_pending_reconnect_rate_reset(accepted.playback_rate);
-                self.record_ordered_playback_projection(&accepted);
                 let transport = self.ordered_player_events.transport.clone();
                 let actions = self.playback_coordination.observe_ordered_transport_delta(
                     &transport,
                     &accepted,
                     now_seconds,
                 );
+                if let Err(error) = self.observe_native_seek(&accepted, now_seconds) {
+                    first_error.get_or_insert(error);
+                }
+                self.record_ordered_playback_projection(&accepted);
                 self.apply_ordered_coordination_actions(actions, now_seconds, first_error);
             }
             PlayerEvent::LoadAttemptBound {

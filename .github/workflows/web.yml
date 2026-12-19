@@ -1,0 +1,47 @@
+name: Browser integration
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "scripts/web-*"
+      - "scripts/verify_web.py"
+      - ".github/workflows/web.yml"
+      - "Cargo.*"
+      - "rust-toolchain.toml"
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-integration-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: Browser room and mobile playback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout candidate
+        id: browser_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install fixture generator
+        id: browser_fixtures
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Run Wasm contracts and isolated room scenarios
+        id: browser_integration
+        run: >-
+          python3 scripts/verify_web.py --setup --only
+          controls playlist completion history mobile audio youtube-web
+      - name: Preserve browser evidence
+        id: browser_evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-evidence
+          path: |
+            target/web-verification/**/*.png
+            target/web-verification/**/run.log
+            target/web-verification/**/report.json

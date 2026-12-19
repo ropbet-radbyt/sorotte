@@ -1,0 +1,21 @@
+services:
+  sorotte-web:
+    image: sorotte-web:${SOROTTE_WEB_TAG:?Set a locally built image tag}
+    restart: unless-stopped
+    networks: [gateway]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 96
+    environment:
+      SOROTTE_WEB_ORIGIN: https://watch.example.com
+      SOROTTE_WEB_PLAYER_ORIGIN: https://player.example.com
+      SOROTTE_WEB_SERVER: sorotte-server:8999
+      SOROTTE_WEB_TLS_NAME: watch.example.com
+      TOKIO_WORKER_THREADS: "2"
+
+networks:
+  gateway:
+    external: true
+    name: public

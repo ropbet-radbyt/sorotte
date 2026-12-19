@@ -1455,6 +1455,17 @@ impl ServerRuntime {
                                 );
                                 outbound_messages
                                     .push(DirectedProtocolMessage::new(peer_client, state_message));
+                            } else if playlist_changed && lifecycle_authority {
+                                // Even an unselected edit advances the transport revision.
+                                // Publish it with the edit so an immediate seek carries the
+                                // new revision. A normal clock update preserves playback
+                                // and respects outstanding correction acknowledgements.
+                                let clock = self.room_playback_state_at(&session.room, now_seconds);
+                                outbound_messages.extend(self.room_clock_update(
+                                    &peer_client,
+                                    &clock,
+                                    now_seconds,
+                                ));
                             }
                         }
                         outbound_messages.extend(readiness_outbound);

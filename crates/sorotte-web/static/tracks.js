@@ -1,0 +1,329 @@
+import { matroska } from "./matroska.js";
+
+const el = id => document.getElementById(id);
+function remember(key, value) {
+    try { localStorage.setItem("sorotte." + key, value); } catch { /* Tab only. */ }
+}
+function preference(key) {
+    try { return localStorage.getItem("sorotte." + key); } catch { return null; }
+}
+function seconds(text) {
+    return text.trim().replace(",", ".").split(":").reduce((n, p) => n * 60 + Number(p), 0);
+}
+function* externalCues(text, ass) {
+    text = text.replace(/\r/g, "");
+    if (ass) {
+        for (const line of text.split("\n")) {
+            if (!/^Dialogue:/i.test(line)) continue;
+            const fields = line.split(",");
+            yield { start: seconds(fields[1]), end: seconds(fields[2]), text: fields.slice(9).join(",") };
+        }
+    } else {
+        for (const block of text.split(/\n\s*\n/)) {
+            const match = block.match(/^([\d:.,]+)\s*-->\s*([\d:.,]+)[^\n]*\n([\s\S]+)/m);
+            if (match) yield { start: seconds(match[1]), end: seconds(match[2]), text: match[3] };
+        }
+    }
+}
+function addCue(track, { start, end, text }) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= Math.max(0, start)) return;
+    // Native text fallback. Never evaluate subtitle markup.
+    text = text.replace(/\{[^}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ")
+        .replace(/<[^>]*>/g, "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+    if (text.trim()) track.addCue(new VTTCue(Math.max(0, start), end, text.trim()));
+}
+// Matroska stores the raw PGS segments without the 10-byte SUP timestamp.
+export function packetize(packets) {
+    const chunks = [];
+    for (const [time, packet] of packets) {
+        for (let i = 0; i + 3 <= packet.length;) {
+            const end = i + 3 + 256 * packet[i + 1] + packet[i + 2];
+            if (end > packet.length) throw Error("Truncated PGS packet");
+            const header = new Uint8Array(10);
+            header.set([0x50, 0x47]);
+            new DataView(header.buffer).setUint32(2, Math.round(time * 90000));
+            chunks.push(header, packet.subarray(i, end));
+            i = end;
+        }
+    }
+    return new Blob(chunks).arrayBuffer();
+}
+
+function bitmap(video, entry) {
+    const canvas = document.createElement("canvas");
+    canvas.className = "pgs";
+    video.after(canvas);
+    function resize() {
+        canvas.style.top = video.offsetTop + "px";
+        canvas.style.height = video.clientHeight + "px";
+    }
+    const observer = new ResizeObserver(resize);
+    observer.observe(video);
+    resize();
+    let renderer, closed = false, timer, generation = 0;
+    const packets = new Map();
+    async function render() {
+        const version = ++generation;
+        try {
+            const { PgsRenderer } = await import("/libpgs.js");
+            const bytes = entry.sup ? entry.sup.slice(0) : await packetize([...packets.values()].sort(([a], [b]) => a - b));
+            if (closed || version !== generation) return;
+            renderer ??= new PgsRenderer({ video, canvas, mode: "workerWithoutOffscreenCanvas", workerUrl: "/libpgs.worker.js" });
+            // libpgs caches index zero before the first draw. Invalidate it
+            // for the first caption and every replacement of the seek window.
+            renderer.renderAtTimestamp(-1);
+            await renderer.loadFromBuffer(bytes);
+            if (!closed) renderer.renderAtTimestamp(video.currentTime);
+        } catch {
+            if (!closed) el("notice").textContent = "Couldn’t render this bitmap subtitle.";
+        }
+    }
+    if (entry.sup) render();
+    return {
+        add({ start, packet }) {
+            for (const [key, [time]] of packets) {
+                if (Math.abs(time - video.currentTime) > 60) packets.delete(key);
+            }
+            if (packets.size >= 512) packets.delete(packets.keys().next().value);
+            // A display set may span multiple blocks with identical timestamps.
+            packets.set(packet, [start, packet]);
+            clearTimeout(timer);
+            timer = setTimeout(render, 50);
+        },
+        close() {
+            closed = true;
+            observer.disconnect();
+            clearTimeout(timer);
+            renderer?.dispose();
+            canvas.remove();
+        },
+    };
+}
+
+let libass;
+
+function timestamp(time) {
+    const cs = Math.max(0, Math.round(time * 100));
+    const two = n => String(n).padStart(2, "0");
+    return Math.floor(cs / 360000) + ":" + two(Math.floor(cs / 6000) % 60) + ":" +
+        two(Math.floor(cs / 100) % 60) + "." + two(cs % 100);
+}
+
+// libass-wasm 4.1.0 resets the canvas even on a repeated ResizeObserver
+// notification. Resetting the bitmap loses the current cue because the
+// worker only sends a new frame when the subtitle or render size changes.
+function preserveStyledCue(renderer) {
+    const { canvas, canvasParent, resize, video } = renderer;
+    renderer.resize = (...args) => {
+        if (!renderer.video) return; // delayed resize after disposal
+        if (!args.length) {
+            const { width, height, x, y } = renderer.getVideoPosition();
+            if (canvas.style.width === width + "px" && canvas.style.height === height + "px") {
+                const offset = canvasParent.getBoundingClientRect().top - video.getBoundingClientRect().top;
+                canvas.style.top = y - offset + "px";
+                canvas.style.left = x + "px";
+                return;
+            }
+        }
+        resize(...args);
+    };
+}
+
+// Use the original ASS script header, style names, layers, timing and override
+// tags. Plain cues stay available as a fallback if the worker cannot start.
+function styled(video, entry) {
+    let renderer, closed = false, timer;
+    const urls = [];
+    const content = () => entry.assHeader + "\n" + (entry.dialogue || []).join("\n");
+    function close() {
+        closed = true;
+        clearTimeout(timer);
+        renderer?.dispose();
+        renderer = null;
+        urls.splice(0).forEach(url => URL.revokeObjectURL(url));
+    }
+    function fallback() {
+        if (closed) return;
+        close();
+        entry.track.mode = "showing";
+        el("notice").textContent = "Styled subtitles are unavailable. Showing plain text.";
+    }
+    libass ??= new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = "/subtitles-octopus.js";
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.append(script);
+    });
+    Promise.all([libass, entry.fonts?.()]).then(([, fonts]) => {
+        if (closed) return;
+        for (const font of fonts || []) urls.push(URL.createObjectURL(new Blob([font])));
+        renderer = new window.SubtitlesOctopus({
+            video, subContent: content(), workerUrl: "/subtitles-octopus-worker.js",
+            fonts: urls, maxRenderHeight: 1080, libassMemoryLimit: 32,
+            onReady() {
+                if (closed) return;
+                entry.track.mode = "hidden";
+                renderer.setCurrentTime(video.currentTime);
+            },
+            // The worker disposes itself on failure.
+            onError() { renderer = null; fallback(); },
+        });
+        preserveStyledCue(renderer);
+    }).catch(fallback);
+    return {
+        close,
+        update() {
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                if (!renderer) return;
+                renderer.setTrack(content());
+                renderer.setCurrentTime(video.currentTime);
+            }, 40);
+        },
+    };
+}
+
+export function createTracks() {
+    const audio = el("audioTrack"), subtitles = el("subtitleTrack");
+    let video, controller, selected, defaultAudio, style;
+    function close() {
+        controller?.abort();
+        style?.close();
+        style = null;
+        video = selected = null;
+        el("tracks").hidden = true;
+        audio.onchange = subtitles.onchange = null;
+        audio.replaceChildren(new Option("Browser default", "0"));
+        audio.disabled = true;
+        subtitles.replaceChildren(new Option("Off", ""));
+    }
+    function open(current, copy) {
+        close();
+        video = current;
+        controller = new AbortController();
+        const { signal } = controller;
+        const options = [];
+        el("tracks").hidden = false;
+        function append(entry) {
+            options.push(entry);
+            subtitles.add(new Option(entry.label, String(options.length)));
+        }
+        function select() {
+            style?.close();
+            style = null;
+            if (selected) {
+                selected.loading = null;
+                selected.track.mode = "disabled";
+            }
+            selected = null;
+            const entry = options[Number(subtitles.value) - 1];
+            if (!entry) return;
+            entry.track.mode = "showing";
+            selected = entry;
+            if (entry.assHeader) style = styled(current, entry);
+            if (entry.pgs) style = bitmap(current, entry);
+            if (entry.load) {
+                const loading = entry.loading = Symbol();
+                entry.seen ??= new Set();
+                entry.load(current, entry, cue => {
+                    if (cue.packet) return style?.add(cue);
+                    const key = JSON.stringify(cue);
+                    if (!entry.seen.has(key)) {
+                        entry.seen.add(key);
+                        addCue(entry.track, cue);
+                        if (cue.fields && entry.assHeader) {
+                            const [, layer, ...rest] = cue.fields;
+                            (entry.dialogue ??= []).push("Dialogue: " + [layer, timestamp(cue.start),
+                                timestamp(cue.end), ...rest].join(","));
+                            style?.update();
+                        }
+                    }
+                }, () => !signal.aborted && entry.loading === loading)
+                    .catch(() => {
+                        if (!signal.aborted && entry.loading === loading) el("notice").textContent = "Couldn’t read this subtitle index. Try an external subtitle file.";
+                    });
+            }
+        }
+        subtitles.onchange = () => {
+            select();
+            if (!selected || selected.language) remember("subtitleLanguage", selected?.language || "");
+        };
+        const addNative = track => {
+            if (!["captions", "subtitles"].includes(track.kind) || options.some(entry => entry.track === track)) return;
+            track.mode = "disabled";
+            append({ label: track.label || track.language || "Subtitles", language: track.language, track });
+            if (track.language && track.language === preference("subtitleLanguage") && !selected) {
+                subtitles.value = String(options.length);
+                select();
+            }
+        };
+        for (const track of current.textTracks) addNative(track);
+        current.textTracks.addEventListener("addtrack", e => addNative(e.track), { signal });
+        // Opening the original part while Plex is converting it can retire
+        // an active HLS session. Use Plex output or an external file instead.
+        if (!copy.transcoding && (/\.mkv$/i.test(copy.name) || (copy.plex && /\.mkv$/i.test(new URL(copy.url).pathname)))) {
+            matroska(copy, signal).then(entries => {
+                if (signal.aborted) return;
+                for (const entry of entries) {
+                    entry.track = current.addTextTrack("subtitles", entry.label, entry.language);
+                    entry.track.mode = "disabled";
+                    append(entry);
+                    if (entry.language && entry.language === preference("subtitleLanguage") && !selected) {
+                        subtitles.value = String(options.length);
+                        select();
+                    }
+                }
+            }).catch(() => { /* External and native tracks remain available. */ });
+        }
+        el("addSubtitle").onclick = () => el("subtitleFile").click();
+        el("subtitleFile").onchange = async event => {
+            const file = event.target.files[0];
+            event.target.value = "";
+            if (!file) return;
+            try {
+                if (/\.sup$/i.test(file.name)) {
+                    if (file.size > 64 * 1024 * 1024) throw Error();
+                    const sup = await file.arrayBuffer();
+                    if (signal.aborted) return;
+                    if (new DataView(sup).getUint16(0) !== 0x5047) throw Error();
+                    append({ label: file.name, track: current.addTextTrack("subtitles", file.name), pgs: true, sup });
+                    subtitles.value = String(options.length);
+                    select();
+                    return;
+                }
+                if (file.size > 8 * 1024 * 1024) throw Error();
+                const text = await file.text();
+                if (signal.aborted) return;
+                const track = current.addTextTrack("subtitles", file.name);
+                track.mode = "hidden";
+                for (const cue of externalCues(text, /\.(ass|ssa)$/i.test(file.name))) addCue(track, cue);
+                if (!track.cues.length) throw Error();
+                append({ label: file.name, track, assHeader: /\.(ass|ssa)$/i.test(file.name) ? text : null });
+                subtitles.value = String(options.length);
+                select();
+            } catch {
+                if (!signal.aborted) el("notice").textContent = "Choose an SRT, VTT, ASS or SSA file up to 8 MB, or a SUP file up to 64 MB.";
+            }
+        };
+    }
+    return {
+        open, close,
+        audio(entries, initial, choose) {
+            if (!video) return;
+            defaultAudio = initial;
+            audio.replaceChildren(...entries.map((entry, index) =>
+                new Option(entry.label || "Track " + (index + 1), String(index))));
+            const language = preference("audioLanguage");
+            const preferred = entries.findIndex(entry => language && entry.language === language);
+            audio.selectedIndex = preferred >= 0 ? preferred : initial;
+            audio.disabled = entries.length < 2;
+            audio.onchange = () => {
+                remember("audioLanguage", entries[audio.selectedIndex].language || "");
+                choose(audio.selectedIndex);
+            };
+            choose(audio.selectedIndex);
+        },
+        resetAudio() { audio.selectedIndex = defaultAudio; },
+    };
+}

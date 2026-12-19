@@ -202,12 +202,10 @@ impl ClientSession {
                 )
             })
             .unwrap_or_default();
-        if current_files
-            .iter()
-            .any(|current_file| current_file == &file_name)
-        {
+        let Some((file_name, _)) = unique_playlist_additions(&current_files, vec![file_name]).pop()
+        else {
             return Vec::new();
-        }
+        };
         let mut files = current_files.clone();
         files.push(file_name);
         self.capture_playlist_undo_snapshot(&room_name, &current_files, &files);

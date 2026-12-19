@@ -87,6 +87,275 @@ fn loaded_network_vod(position_seconds: f64, duration_seconds: f64) -> MpvAdapte
 }
 
 #[test]
+fn youtube_recovery_keeps_the_resume_target_and_checks_the_new_stream() {
+    let mut adapter = loaded_network_vod(12.5, 635.0);
+    adapter.configure_network_media_options([("ytdl-format", "best"), ("cache-secs", "30")]);
+    let command = adapter.interrupted_network_stream_recovery_load_command(
+        "https://www.youtube.com/watch?v=abcDEF12_3-",
+        12.5,
+        stream_recovery::NetworkReload::Interrupted,
+    );
+    assert_eq!(
+        command[4],
+        json!({
+            "ytdl-format": "best",
+            "cache-secs": "30",
+            "ytdl-raw-options-append": "check-formats=",
+            "start": "12.5",
+        })
+    );
+}
+
+#[test]
+fn only_seek_reloads_can_reuse_the_current_youtube_entry() {
+    use stream_recovery::NetworkReload;
+    let mut adapter = loaded_youtube_vod(328.0);
+    let path = adapter.current_path.clone().unwrap();
+    for reason in [
+        NetworkReload::YoutubeStartup(1),
+        NetworkReload::Interrupted,
+        NetworkReload::YoutubeSeek,
+    ] {
+        let command =
+            adapter.interrupted_network_stream_recovery_load_command(&path, 120.0, reason);
+        assert_eq!(command[4]["ytdl-raw-options-append"], "check-formats=");
+        assert_eq!(
+            command[4]["script-opts-append"].as_str(),
+            matches!(reason, NetworkReload::YoutubeSeek)
+                .then_some("sorotte_network_options-seek=10")
+        );
+    }
+    adapter.active_playlist_entry_id = None;
+    let command = adapter.interrupted_network_stream_recovery_load_command(
+        &path,
+        120.0,
+        NetworkReload::YoutubeSeek,
+    );
+    assert!(command[4].get("script-opts-append").is_none());
+}
+
+fn loaded_youtube_vod(position: f64) -> MpvAdapter {
+    let mut adapter = loaded_network_vod(position, 635.0);
+    let path = "https://www.youtube.com/watch?v=abcDEF12_3-";
+    adapter.current_path = Some(path.to_owned());
+    let id = adapter.active_load_attempt_id.unwrap();
+    adapter
+        .player_lifecycle
+        .load_attempts
+        .get_mut(&id)
+        .unwrap()
+        .requested_target = path.to_owned();
+    adapter
+}
+
+fn stalled_seek(mut adapter: MpvAdapter) -> (MpvAdapter, Instant) {
+    let generation = adapter.active_media_generation;
+    let id = adapter.register_tracked_command(
+        generation,
+        TrackedCommandKind::Seek {
+            target_seconds: 120.0,
+            seeking_finished: false,
+            position_in_tolerance: false,
+        },
+    );
+    adapter.accept_tracked_command(id);
+    let accepted = adapter
+        .pending_tracked_commands
+        .back()
+        .unwrap()
+        .accepted_at
+        .unwrap();
+    adapter.observed_state.position_seconds = Some(120.0);
+    adapter.observed_state.seeking = Some(true);
+    adapter.observed_state.buffered_ahead_seconds = Some(0.0);
+    adapter.observed_state.seekable_ranges = Some(vec![
+        PlayerSeekableRange::new(319.0, 358.0),
+        PlayerSeekableRange::new(0.0, 34.0),
+    ]);
+    adapter.observe_tracked_commands(generation, TrackedCommandObservation::Seeking(true));
+    adapter.observe_tracked_commands(generation, TrackedCommandObservation::Position(120.0));
+    (adapter, accepted)
+}
+
+#[test]
+fn youtube_seek_stuck_in_cache_gap_reopens_once_at_the_requested_time() {
+    let (mut adapter, accepted) = stalled_seek(loaded_youtube_vod(328.0));
+    let generation = adapter.active_media_generation;
+    adapter.maintain_youtube_seek(accepted + Duration::from_millis(1999));
+    assert_eq!(adapter.network_stream_recovery_attempt_count(), 0);
+    adapter.maintain_youtube_seek(accepted + Duration::from_secs(2));
+    adapter.maintain_youtube_seek(accepted + Duration::from_secs(6));
+    assert_eq!(adapter.network_stream_recovery_attempt_count(), 1);
+    let recovery = adapter
+        .stream_recovery
+        .interrupted_network_stream_recovery
+        .unwrap();
+    assert_eq!(Some(recovery.media_generation), generation);
+    assert_eq!(recovery.resume_position_seconds, 120.0);
+    assert_eq!(adapter.player_lifecycle.logical_terminal, None);
+}
+
+#[test]
+fn youtube_seek_recovery_ignores_forward_seeks_and_other_network_streams() {
+    for adapter in [loaded_youtube_vod(30.0), loaded_network_vod(328.0, 635.0)] {
+        let (mut adapter, accepted) = stalled_seek(adapter);
+        adapter.maintain_youtube_seek(accepted + Duration::from_secs(4));
+        assert_eq!(adapter.network_stream_recovery_attempt_count(), 0);
+    }
+}
+
+#[test]
+fn youtube_seek_recovery_requires_an_outstanding_uncached_seek_on_the_same_vod() {
+    for case in [
+        "cached",
+        "ahead",
+        "unknown cache",
+        "unknown duration",
+        "new seek",
+        "live",
+        "progress",
+        "completed",
+        "changed",
+        "superseded",
+        "different target",
+    ] {
+        let (mut adapter, accepted) = stalled_seek(loaded_youtube_vod(328.0));
+        match case {
+            "cached" => adapter
+                .observed_state
+                .seekable_ranges
+                .as_mut()
+                .unwrap()
+                .push(PlayerSeekableRange::new(119.0, 125.0)),
+            "ahead" => {
+                adapter
+                    .observed_state
+                    .seekable_ranges
+                    .as_mut()
+                    .unwrap()
+                    .remove(0);
+            }
+            "unknown cache" => adapter.observed_state.seekable_ranges = None,
+            "unknown duration" => adapter.observed_state.duration_seconds = None,
+            "new seek" => {
+                adapter.register_tracked_command(
+                    adapter.active_media_generation,
+                    TrackedCommandKind::Seek {
+                        target_seconds: 10.0,
+                        seeking_finished: false,
+                        position_in_tolerance: false,
+                    },
+                );
+            }
+            "live" => adapter.timeline_kind = PlayerTimelineKind::SlidingLive,
+            "progress" => adapter.observed_state.buffered_ahead_seconds = Some(4.0),
+            "completed" => adapter.observe_tracked_commands(
+                adapter.active_media_generation,
+                TrackedCommandObservation::Seeking(false),
+            ),
+            "changed" => adapter.current_path = Some(NETWORK_PATH.to_owned()),
+            "superseded" => adapter.active_load_attempt_id = None,
+            "different target" => adapter.observe_tracked_commands(
+                adapter.active_media_generation,
+                TrackedCommandObservation::Position(200.0),
+            ),
+            _ => unreachable!(),
+        }
+        adapter.maintain_youtube_seek(accepted + Duration::from_secs(4));
+        assert_eq!(adapter.network_stream_recovery_attempt_count(), 0, "{case}");
+    }
+}
+
+fn failed_youtube_startup() -> MpvAdapter {
+    let mut adapter = loaded_youtube_vod(635.0);
+    let id = adapter.active_load_attempt_id.unwrap();
+    adapter.stream_recovery.youtube_startup = Some(stream_recovery::YoutubeStartup {
+        attempt_id: id,
+        loaded_at: None,
+        retries: 0,
+    });
+    adapter.observed_state.logical_pause = Some(true);
+    adapter.observed_state.eof_reached = Some(true);
+    adapter.observed_state.buffered_ahead_seconds = Some(0.0);
+    adapter
+}
+
+#[test]
+fn youtube_startup_reopens_at_zero_once_per_attempt_with_a_bounded_budget() {
+    for retries in [0, 1] {
+        let mut adapter = failed_youtube_startup();
+        adapter
+            .stream_recovery
+            .youtube_startup
+            .as_mut()
+            .unwrap()
+            .retries = retries;
+        let generation = adapter.active_media_generation.unwrap();
+        let old_id = adapter.active_load_attempt_id.unwrap();
+        adapter.maintain_youtube_startup();
+        adapter.maintain_youtube_startup();
+        assert_eq!(adapter.network_stream_recovery_attempt_count(), 1);
+        let recovery = adapter
+            .stream_recovery
+            .interrupted_network_stream_recovery
+            .unwrap();
+        assert_ne!(recovery.latest_attempt_id, old_id);
+        assert_eq!(recovery.media_generation, generation);
+        assert_eq!(recovery.resume_position_seconds, 0.0);
+        assert_eq!(
+            adapter
+                .stream_recovery
+                .youtube_startup
+                .map(|s| s.attempt_id),
+            (retries == 0).then_some(recovery.latest_attempt_id)
+        );
+        assert_eq!(adapter.player_lifecycle.logical_terminal, None);
+    }
+}
+
+#[test]
+fn youtube_startup_cannot_rewind_playback_or_a_superseding_seek() {
+    for case in [
+        "live",
+        "playing",
+        "buffered",
+        "expired",
+        "seek",
+        "different_file",
+        "not_eof",
+        "short",
+    ] {
+        let mut adapter = failed_youtube_startup();
+        match case {
+            "live" => adapter.timeline_kind = PlayerTimelineKind::SlidingLive,
+            "playing" => adapter.observed_state.logical_pause = Some(false),
+            "buffered" => adapter.observed_state.buffered_ahead_seconds = Some(5.0),
+            "expired" => {
+                adapter
+                    .stream_recovery
+                    .youtube_startup
+                    .as_mut()
+                    .unwrap()
+                    .loaded_at = Some(Instant::now() - Duration::from_secs(11))
+            }
+            "seek" => adapter.set_position(635.0).unwrap(),
+            "different_file" => adapter.current_path = Some(NETWORK_PATH.to_owned()),
+            "not_eof" => adapter.observed_state.eof_reached = Some(false),
+            "short" => {
+                adapter.observed_state.position_seconds = Some(2.0);
+                adapter.observed_state.duration_seconds = Some(2.0);
+            }
+            _ => unreachable!(),
+        }
+        adapter.maintain_youtube_startup();
+        assert_eq!(adapter.network_stream_recovery_attempt_count(), 0, "{case}");
+        if matches!(case, "playing" | "buffered" | "expired" | "seek") {
+            assert!(adapter.stream_recovery.youtube_startup.is_none(), "{case}");
+        }
+    }
+}
+
+#[test]
 fn premature_network_eof_uses_a_new_attempt_in_the_same_generation() {
     let mut adapter = loaded_network_vod(257.25, 1_919.0);
     adapter
@@ -100,7 +369,11 @@ fn premature_network_eof_uses_a_new_attempt_in_the_same_generation() {
         .player_lifecycle
         .active_load_attempt
         .expect("fixture should have an active attempt");
-    let command = adapter.interrupted_network_stream_recovery_load_command(NETWORK_PATH, 257.25);
+    let command = adapter.interrupted_network_stream_recovery_load_command(
+        NETWORK_PATH,
+        257.25,
+        stream_recovery::NetworkReload::Interrupted,
+    );
     assert_eq!(command[0], MPV_COMMAND_LOADFILE);
     assert_eq!(command[1], NETWORK_PATH);
     assert_eq!(command[4]["start"], "257.25");
@@ -505,7 +778,8 @@ fn unknown_timeline_cache_stall_uses_coherent_vod_recovery_evidence() {
         .network_cache_stall
         .as_mut()
         .expect("an unknown timeline without positive live evidence should arm")
-        .last_progress_at =
+        .timer
+        .0 =
         Instant::now() - adapter.network_cache_stall_recovery_delay() - Duration::from_millis(1);
 
     adapter.maintain_network_cache_stall_recovery();
@@ -546,7 +820,8 @@ fn sustained_cache_stall_uses_the_same_bounded_recovery_transaction() {
         .network_cache_stall
         .as_mut()
         .expect("cache pause should arm the watchdog")
-        .last_progress_at = Instant::now() - delay - Duration::from_millis(1);
+        .timer
+        .0 = Instant::now() - delay - Duration::from_millis(1);
 
     adapter.maintain_network_cache_stall_recovery();
 
@@ -729,7 +1004,8 @@ fn cache_progress_and_configured_wait_restart_the_watchdog() {
         .network_cache_stall
         .as_mut()
         .expect("rebuffering network VOD should arm recovery")
-        .last_progress_at = old_progress;
+        .timer
+        .0 = old_progress;
 
     adapter.observed_state.buffered_ahead_bytes = Some(2_000);
     adapter.observed_state.cache_end_seconds = Some(259.0);
@@ -739,7 +1015,7 @@ fn cache_progress_and_configured_wait_restart_the_watchdog() {
         .stream_recovery
         .network_cache_stall
         .expect("forward cache growth should keep the watchdog armed");
-    assert!(stall.last_progress_at > old_progress);
+    assert!(stall.timer.0 > old_progress);
     assert_eq!(adapter.transport_phase, PlayerTransportPhase::Playing);
     assert_eq!(adapter.network_stream_recovery_attempt_count(), 0);
 }
@@ -755,7 +1031,8 @@ fn first_usable_cache_sample_restarts_watchdog_instead_of_reloading() {
         .network_cache_stall
         .as_mut()
         .expect("rebuffering network VOD should arm recovery")
-        .last_progress_at = old_progress;
+        .timer
+        .0 = old_progress;
 
     adapter.observed_state.buffered_ahead_bytes = Some(1_000);
     adapter.observed_state.cache_end_seconds = Some(258.0);
@@ -765,7 +1042,7 @@ fn first_usable_cache_sample_restarts_watchdog_instead_of_reloading() {
         .stream_recovery
         .network_cache_stall
         .expect("the first positive cache sample should refresh the watchdog");
-    assert!(stall.last_progress_at > old_progress);
+    assert!(stall.timer.0 > old_progress);
     assert_eq!(adapter.transport_phase, PlayerTransportPhase::Playing);
     assert_eq!(adapter.network_stream_recovery_attempt_count(), 0);
 }
@@ -838,7 +1115,8 @@ fn cache_stall_near_tail_can_recover_but_only_acceptance_disarms_it() {
         .network_cache_stall
         .as_mut()
         .expect("near-tail cache stall should arm recovery")
-        .last_progress_at = Instant::now() - near_tail.network_cache_stall_recovery_delay();
+        .timer
+        .0 = Instant::now() - near_tail.network_cache_stall_recovery_delay();
 
     near_tail.maintain_network_cache_stall_recovery();
 
@@ -865,8 +1143,10 @@ fn cache_stall_near_tail_can_recover_but_only_acceptance_disarms_it() {
         media_generation: generation,
         latest_attempt_id: active_attempt,
         resume_position_seconds: 257.25,
-        consecutive_attempts: MAX_CONSECUTIVE_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS,
-        total_attempts: MAX_TOTAL_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS,
+        budget: sorotte_player_api::recovery::RecoveryBudget {
+            consecutive_attempts: MAX_CONSECUTIVE_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS,
+            total_attempts: MAX_TOTAL_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS,
+        },
     });
     exhausted.observe_network_cache_pause_for_recovery(true);
     exhausted
@@ -874,7 +1154,8 @@ fn cache_stall_near_tail_can_recover_but_only_acceptance_disarms_it() {
         .network_cache_stall
         .as_mut()
         .expect("exhausted cache stall should remain represented")
-        .last_progress_at = Instant::now() - exhausted.network_cache_stall_recovery_delay();
+        .timer
+        .0 = Instant::now() - exhausted.network_cache_stall_recovery_delay();
 
     exhausted.maintain_network_cache_stall_recovery();
 

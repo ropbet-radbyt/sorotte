@@ -1,29 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const CONTROL_ROOM_HASH_LEN: usize = 12;
+pub use sorotte_client_core::local_commands::controlled_room_base_name;
 static ROOM_PASSWORD_NONCE: AtomicU64 = AtomicU64::new(0);
-
-pub fn controlled_room_base_name(room: &str) -> String {
-    if !room.starts_with('+') {
-        return room.to_owned();
-    }
-
-    let Some(room_without_prefix) = room.strip_prefix('+') else {
-        return room.to_owned();
-    };
-    let Some((room_base, hash_suffix)) = room_without_prefix.rsplit_once(':') else {
-        return room.to_owned();
-    };
-    if room_base.is_empty()
-        || hash_suffix.len() != CONTROL_ROOM_HASH_LEN
-        || !hash_suffix
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
-        return room.to_owned();
-    }
-    room_base.to_owned()
-}
 
 pub fn generate_room_password() -> String {
     fn next_seed() -> u64 {

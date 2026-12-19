@@ -1,0 +1,27 @@
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS audio
+WORKDIR /audio
+COPY crates/sorotte-web/package*.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+FROM rust:1.100.0-trixie@sha256:223cc32ddca8f3ee90c436dbc94b6b5f052ea7f9653c5201e9612f08ad7d21b8 AS builder
+RUN rustup target add wasm32-unknown-unknown
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates crates
+COPY resources resources
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    find crates resources -type f -exec touch {} + && \
+    cargo build --locked --release -j 4 -p sorotte-web --lib --target wasm32-unknown-unknown && \
+    cargo build --locked --release -j 4 -p sorotte-web --bin sorotte-web && \
+    cp target/wasm32-unknown-unknown/release/sorotte_web_player.wasm /player.wasm && \
+    cp target/release/sorotte-web /sorotte-web
+
+FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+COPY --from=builder /sorotte-web /usr/local/bin/sorotte-web
+COPY --from=builder /player.wasm /app/player.wasm
+COPY --from=audio /audio/node_modules /app/node_modules
+ENV SOROTTE_WEB_WASM=/app/player.wasm SOROTTE_WEB_NODE_MODULES=/app/node_modules SOROTTE_WEB_LISTEN=0.0.0.0:8090
+USER 10001:10001
+EXPOSE 8090
+ENTRYPOINT ["sorotte-web"]

@@ -1110,7 +1110,6 @@ name = "sorotte-cli"
 version = "0.2.22"
 dependencies = [
  "anyhow",
- "rustls",
  "serde_json",
  "sorotte-client-app",
  "sorotte-client-core",
@@ -1120,8 +1119,6 @@ dependencies = [
  "sorotte-protocol",
  "sorotte-secret",
  "tokio",
- "tokio-rustls",
- "webpki-roots",
 ]
 
 [[package]]
@@ -1129,6 +1126,7 @@ name = "sorotte-client-app"
 version = "0.2.22"
 dependencies = [
  "anyhow",
+ "rustls",
  "serde_json",
  "sorotte-client-core",
  "sorotte-lifecycle-evidence",
@@ -1137,6 +1135,8 @@ dependencies = [
  "sorotte-protocol",
  "sorotte-secret",
  "tokio",
+ "tokio-rustls",
+ "webpki-roots",
  "windows-sys 0.61.2",
 ]
 
@@ -1204,6 +1204,7 @@ name = "sorotte-player-api"
 version = "0.2.22"
 dependencies = [
  "sorotte-secret",
+ "url",
 ]
 
 [[package]]

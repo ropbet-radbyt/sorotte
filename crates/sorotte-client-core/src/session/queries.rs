@@ -350,7 +350,7 @@ impl ClientSession {
             .copied()
     }
 
-    pub(crate) fn current_room_playlist_canonical_epoch(&self) -> Option<u64> {
+    pub fn current_room_playlist_canonical_epoch(&self) -> Option<u64> {
         self.model
             .room
             .name
@@ -466,6 +466,15 @@ impl ClientSession {
             .room
             .playstate_updated_at_seconds
             .get(self.room()?)
+            .copied()
+    }
+
+    pub fn current_room_playstate_receipt_sequence(&self) -> Option<u64> {
+        let room = self.room()?;
+        self.model
+            .room
+            .playstate_receipt_sequences
+            .get(room)
             .copied()
     }
 

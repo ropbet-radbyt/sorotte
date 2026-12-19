@@ -1,0 +1,335 @@
+use super::*;
+
+fn call(value: Value) -> Value {
+    let bytes = serde_json::to_vec(&value).unwrap();
+    assert!(!request_buffer(bytes.len()).is_null());
+    BUFFER.with_borrow_mut(|buffer| buffer.copy_from_slice(&bytes));
+    let len = process_request();
+    assert!(len > 0, "{value}");
+    assert!(!response_buffer().is_null());
+    BUFFER.with_borrow(|buffer| {
+        assert_eq!(buffer.len(), len);
+        serde_json::from_slice(buffer).unwrap()
+    })
+}
+
+fn receive(frame: Value) -> Value {
+    call(json!({"op":"receive","line":frame.to_string(),"now":1.}))[0].clone()
+}
+
+fn join() {
+    let hello = call(json!({"op":"join","name":"Viewer","room":"Movies"}));
+    assert_eq!(hello["Hello"]["features"]["uiMode"], "Web");
+    let view = receive(
+        json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+        "features":{"managedRooms":true,"sharedPlaylists":true,"sorottePlexPlaylistUris":true,
+         "readiness":true,"chat":true,"setOthersReadiness":true}}}),
+    );
+    assert_eq!(view["Hello"]["room"]["name"], "Movies");
+}
+
+fn configure(offset: f64) {
+    let mut config = call(json!({"op":"defaults"}));
+    assert_eq!(config["quorum"], 75);
+    for (k, v) in json!({"op":"configure","offset":offset,"buffering":"quorum","start":"controller",
+      "namePrivacy":"SendHashed","sizePrivacy":"DoNotSend","recovery":"closest","minUsers":2,
+      "loopList":true,"countdown":5})
+    .as_object()
+    .unwrap()
+    {
+        config[k] = v.clone();
+    }
+    assert_eq!(call(config), true);
+}
+
+fn playlist() {
+    let view = receive(
+        json!({"Set":{"playlistChange":{"files":["a.mkv","b.mkv","c.mkv","https://youtu.be/abcDEF12_3-"],"sorottePlaylistEpoch":4}}}),
+    );
+    assert_eq!(view["playlist"]["items"][3]["youtube"], "abcDEF12_3-");
+    let index = receive(json!({"Set":{"playlistIndex":{"index":0,"sorottePlaylistEpoch":5}}}));
+    assert_eq!(index["playlist"]["index"], 0);
+}
+
+fn attach() {
+    let reply = call(
+        json!({"op":"attach","file":{"name":"a.mkv","size":42},"streaming":false,"youtube":false,"initiate":false,"now":1.,"key":"a.mkv"}),
+    );
+    assert!(reply.is_array());
+    crate::sample(1., 0., 1, 1., 0, 2.);
+}
+
+#[test]
+fn command_buffer_rejects_malformed_or_oversized_requests() {
+    assert!(request_buffer(8 * 1024 * 1024 + 1).is_null());
+    BUFFER.with_borrow_mut(|b| b.clear());
+    assert_eq!(process_request(), 0);
+}
+
+#[test]
+fn new_connection_keeps_only_the_same_viewers_reconnect_identity() {
+    let remote = call(json!({"op":"join","name":"Viewer","room":"Movies","remote":true}));
+    assert!(
+        remote["Hello"]["features"]
+            .get("sorottePlaybackBarrierV1")
+            .is_none()
+    );
+    receive(
+        json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+        "features":{"sorotteReadinessV2":true}, "sorotteReadinessReconnectToken":"opaque"}}),
+    );
+    let delay = call(json!({"op":"retry","attempt":1}));
+    assert!(delay.as_f64().unwrap() >= 0.5);
+    let request = call(json!({"op":"join","name":"Viewer","room":"Movies","reconnect":true}));
+    assert_eq!(request["Hello"]["sorotteReadinessReconnectToken"], "opaque");
+    let changed = call(json!({"op":"join","name":"Viewer","room":"Other","reconnect":true}));
+    assert!(
+        changed["Hello"]
+            .get("sorotteReadinessReconnectToken")
+            .is_none()
+    );
+}
+
+#[test]
+fn direct_session_applies_the_room_clock_and_keeps_personal_offset_private() {
+    join();
+    configure(2.5);
+    attach();
+    let state = receive(
+        json!({"State":{"playstate":{"position":10.,"paused":true,"sorotteTransportRevision":3}}}),
+    );
+    assert_eq!(state["playback"]["position"], 10.);
+    assert_eq!(room_position(2.), 12.5);
+    assert!(crate::before_offset(0.));
+    crate::sample(1.1, 12.5, 1, 1., 0, 2.);
+    let seek = call(json!({"op":"transport","paused":true,"position":25.5,"seek":true}));
+    assert_eq!(seek[0]["State"]["playstate"]["position"], 23.);
+    let next = call(json!({"op":"transport","paused":false,"position":25.5,"seek":false}));
+    assert_eq!(next, json!([]));
+    let ack = receive(
+        json!({"State":{"playstate":{"position":23.,"paused":true,"doSeek":true,"setBy":"Viewer","sorotteTransportRevision":4},
+       "ignoringOnTheFly":{"client":1,"server":5}}}),
+    );
+    assert_eq!(ack["reply"][0]["State"]["ignoringOnTheFly"]["server"], 5);
+    assert!(
+        ack["reply"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["State"]["playstate"]["paused"] == false)
+    );
+    let undo = call(json!({"op":"undoSeek"}));
+    assert!(
+        undo.as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["State"]["playstate"]["position"] == 10.)
+    );
+    let file = call(json!({"op":"publish","file":{"name":"a.mkv","size":42,"duration":123}}));
+    assert_ne!(file[0]["Set"]["file"]["name"], "a.mkv");
+    assert_ne!(file[0]["Set"]["file"]["size"], 42);
+    assert_eq!(file[1], json!({"List":null}));
+    assert!(call(json!({"op":"detach"})).is_array());
+}
+
+#[test]
+fn completion_requires_the_original_selection_and_is_consumed_once() {
+    for changed in [false, true] {
+        join();
+        playlist();
+        attach();
+        receive(json!({"State":{"playstate":{"position":99.,"paused":false}}}));
+        if changed {
+            receive(json!({"Set":{"playlistIndex":{"index":1,"sorottePlaylistEpoch":6}}}));
+        }
+        let complete = json!({"op":"ended","position":100.,"now":2.});
+        let frames = call(complete.clone());
+        let edit = frames
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|m| m["Set"].get("playlistIndex"));
+        if changed {
+            assert!(edit.is_none())
+        } else {
+            assert_eq!(edit.unwrap()["index"], 1);
+        }
+        assert_eq!(call(complete), json!([]));
+    }
+}
+
+#[test]
+fn room_actions_keep_server_authority_and_reject_duplicate_or_unsafe_entries() {
+    join();
+    playlist();
+    let cmd = |text: &str| call(json!({"op":"command","text":text,"now":1.}));
+    assert_eq!(cmd("list")["reply"], json!({"List":null}));
+    assert_eq!(cmd("playlist")["panel"], "queue");
+    assert_eq!(cmd("room Two")["room"], "Two");
+    assert_eq!(cmd("seek 1:30")["seek"], 90.);
+    assert_eq!(cmd("play")["pause"], false);
+    assert_eq!(cmd("pause")["pause"], true);
+    assert_eq!(cmd("help")["help"], true);
+    assert_eq!(cmd("select 2")["reply"]["Set"]["playlistIndex"]["index"], 1);
+    assert_eq!(cmd("chat Hi")["reply"]["Chat"], "Hi");
+    assert_eq!(cmd("offset 2")["offset"], 2.);
+    for entry in [
+        "toggle",
+        "undo",
+        "next",
+        "shuffleremainingplaylist",
+        "shuffleentireplaylist",
+        "delete 2",
+        "undoplaylist",
+        "auth test",
+        "queue https://youtu.be/0123456789a",
+    ] {
+        assert!(cmd(entry).get("reply").is_some(), "{entry}");
+    }
+    for choice in ["join", "wait", "cancel"] {
+        assert_eq!(
+            call(json!({"op":"seekDecision","choice":choice,"now":1.})),
+            true
+        );
+    }
+    assert_eq!(call(json!({"op":"select","index":42})), Value::Null);
+    assert_eq!(call(json!({"op":"move","index":4,"to":2})), json!([]));
+    assert!(call(json!({"op":"move","index":1,"to":2}))[0]["Set"].is_object());
+    assert!(call(json!({"op":"clear"}))[0]["Set"].is_object());
+    for text in [
+        "#EXT-X-VERSION:4\nsegment.ts",
+        "https://example.invalid/private",
+        "a.mkv",
+    ] {
+        assert!(
+            call(json!({"op":"import","m3u":true,"next":true,"text":text}))["error"].is_string()
+        );
+    }
+    let list = call(
+        json!({"op":"import","text":"#EXTM3U\n/private/d.mkv\nhttps://youtu.be/0123456789a","m3u":true,"next":true}),
+    );
+    assert_eq!(
+        list["message"][0]["Set"]["playlistChange"]["files"][1],
+        "d.mkv"
+    );
+    assert!(!list.to_string().contains("private"));
+    assert!(call(json!({"op":"addYoutube","url":"file:///wrong"}))["error"].is_string());
+    let plex = call(
+        json!({"op":"append","files":[{"name":"Screen.mkv","size":5000,"duration":120000,"plex":{"machine":"home","key":"42"}}]}),
+    );
+    assert!(
+        plex["added"][0][0]
+            .as_str()
+            .unwrap()
+            .starts_with("plex://home/")
+    );
+    assert!(
+        call(json!({"op":"append","files":[{"name":"a","plex":{"machine":"","key":""}}]}))["error"]
+            .is_string()
+    );
+    assert!(call(json!({"op":"append","files":[{"name":"x".repeat(10001)}]}))["error"].is_string());
+}
+
+#[test]
+fn playlist_confirmation_requires_the_editors_own_echo() {
+    join();
+    for (user, own_edit) in [
+        (None, false),
+        (Some("Guest"), false),
+        (Some("Viewer"), true),
+    ] {
+        let update = receive(json!({"Set":{"playlistChange":{"user":user,"files":["a.mkv"]}}}));
+        assert_eq!(update["editAck"], own_edit);
+    }
+    let selection = receive(json!({"Set":{"playlistIndex":{"user":"Viewer","index":0}}}));
+    assert!(selection.get("editAck").is_none());
+}
+
+#[test]
+fn room_projection_tracks_participants_chat_and_authority() {
+    join();
+    let roster = receive(
+        json!({"List":{"Movies":{"Viewer":{"isReady":false,"file":{}},"Guest":{"isReady":true,"file":{"name":"a.mkv","size":42,"duration":100}}}}}),
+    );
+    assert_eq!(roster["users"]["Guest"]["file"]["name"], "a.mkv");
+    assert!(call(json!({"op":"initialReady"})).is_array());
+    assert!(call(json!({"op":"userReady","name":"Guest","ready":false})).is_array());
+    configure(0.);
+    playlist();
+    attach();
+    let status = call(json!({"op":"poll","now":2.}));
+    assert!(status["people"]["Guest"].is_object());
+    assert_eq!(
+        receive(json!({"Chat":{"username":"Guest","message":"hello"}}))["Chat"]["message"],
+        "hello"
+    );
+    assert_eq!(
+        receive(json!({"Error":{"message":"oops"}}))["Error"]["message"],
+        "oops"
+    );
+    let password = call(json!({"op":"control","password":"test"}));
+    assert_eq!(password[0]["Set"]["controllerAuth"]["room"], "Movies");
+    let switched = call(json!({"op":"switchRoom","room":"Second"}));
+    assert_eq!(switched[0]["Set"]["room"]["name"], "Second");
+    let changed = receive(json!({"Set":{"room":{"name":"Second"}}}));
+    assert_eq!(changed["switched"], true);
+}
+
+#[test]
+fn browser_abi_translates_existing_source_and_timeline_contracts() {
+    assert!(crate::part_page_size() > 0);
+    assert!(crate::part_page_complete(1, 1., 1.));
+    let peer = json!({"name":"file.mkv","size":42,"duration":90});
+    let file = call(json!({"op":"target","item":null,"peers":[peer]}));
+    assert_eq!(file["duration"], 90000);
+    let uri = "plex://home/metadata/42?file=file.mkv&size=42&duration=90000";
+    let target = call(json!({"op":"target","item":{"key":uri,"plex":uri},"peers":[]}));
+    assert_eq!(target["name"], file["name"]);
+    let local = json!({"name":"file.mkv","size":42,"root":0,"depth":0});
+    assert_eq!(
+        call(json!({"op":"local","target":target,"files":[local]}))["index"],
+        0
+    );
+    assert_eq!(
+        call(json!({"op":"local","target":target,"files":[]}))["trySize"],
+        true
+    );
+    for (scanning, local, plex, result) in [
+        (true, false, true, "wait"),
+        (false, true, true, "local"),
+        (false, false, true, "plex"),
+        (false, false, false, "missing"),
+    ] {
+        assert_eq!(
+            call(json!({"op":"source","scanning":scanning,"local":local,"plex":plex})),
+            result
+        );
+    }
+    let part = json!({"name":"file.mkv","kind":"episode","id":"123","key":"42","size":42,"duration":90000});
+    for mode in ["item", "file", "mediaSize"] {
+        let result = call(json!({"op":"parts","target":target,"mode":mode,"parts":[part]}));
+        assert_eq!(result["index"], 0, "{mode} {result}");
+    }
+    assert!(call(json!({"op":"sections","types":["show","movie"]})).is_array());
+    let event =
+        json!({"op":"timeline","key":"42","time":12.34,"duration":90.,"now":10.,"state":"playing"});
+    let pending = call(event.clone());
+    assert_eq!(pending["query"][2][1], "12340");
+    let mut ack = event;
+    ack["previous"] = pending["previous"].clone();
+    assert_eq!(call(ack), Value::Null);
+}
+
+#[test]
+fn embed_recovery_requires_progress_before_another_retry() {
+    use crate::recovery::*;
+    reset_watch(true);
+    assert_eq!(watch_embed(1., 2., true), 0);
+    assert_eq!(watch_embed(9., 2., true), 1);
+    embed_seek();
+    reset_watch(false);
+    assert_eq!(watch_embed(10., 0., false), 0);
+    assert_eq!(watch_embed(19., 0., false), 2);
+    reset_watch(true);
+    assert_eq!(watch_embed(f64::NAN, 0., false), 0);
+}
