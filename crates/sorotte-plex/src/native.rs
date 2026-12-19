@@ -75,19 +75,17 @@ pub struct PlexClientConfig {
 
 impl std::fmt::Debug for PlexClientConfig {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_url = self
+            .selected_server_url
+            .is_some()
+            .then_some(sorotte_secret::REDACTED_SECRET);
         formatter
             .debug_struct("PlexClientConfig")
             .field("enabled", &self.enabled)
             .field("streaming_enabled", &self.streaming_enabled)
             .field("user_token", &self.user_token)
             .field("selected_server_id", &self.selected_server_id)
-            .field(
-                "selected_server_url",
-                &self
-                    .selected_server_url
-                    .as_ref()
-                    .map(|_| sorotte_secret::REDACTED_SECRET),
-            )
+            .field("selected_server_url", &redacted_url)
             .field("selected_server_token", &self.selected_server_token)
             .finish()
     }
@@ -397,8 +395,8 @@ impl PlexMatchCache {
     where
         F: FnOnce(&mut fs::File, &[u8]) -> std::io::Result<()>,
     {
-        self.stage_to_path_with(path, write_temporary_file)?
-            .commit()
+        let staged = self.stage_to_path_with(path, write_temporary_file)?;
+        staged.commit()
     }
 
     fn stage_to_path_with<F>(
@@ -549,15 +547,12 @@ fn replace_plex_cache_file(temporary_path: &Path, destination: &Path) -> std::io
         .encode_wide()
         .chain(iter::once(0))
         .collect::<Vec<_>>();
+    let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+    let source = temporary_wide.as_ptr();
+    let target = destination_wide.as_ptr();
     // SAFETY: Both pointers reference NUL-terminated UTF-16 buffers that remain alive for the
     // duration of the call. The source and destination are files in the same directory.
-    let replaced = unsafe {
-        MoveFileExW(
-            temporary_wide.as_ptr(),
-            destination_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
+    let replaced = unsafe { MoveFileExW(source, target, flags) };
     if replaced == 0 {
         Err(std::io::Error::last_os_error())
     } else {
@@ -1594,8 +1589,8 @@ fn server_url_and_token_for_playlist_uri<T: PlexServerDiscoveryTransport>(
         .as_ref()
         .filter(|token| !token.is_blank())
         .ok_or(PlexError::MissingToken)?;
-    transport.discover_servers(user_token)?
-        .into_iter()
+    let servers = transport.discover_servers(user_token)?;
+    servers.into_iter()
         .find(|server| server.machine_identifier == uri.machine_identifier)
         .map(|server| (server.uri, server.access_token.into_exposed_secret()))
         .ok_or_else(|| PlexError::InvalidResponse(format!(
@@ -1944,13 +1939,11 @@ fn configured_server_url_and_token(config: &PlexClientConfig) -> PlexResult<(Str
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or(PlexError::MissingServer)?
-        .to_owned();
+        .ok_or(PlexError::MissingServer)?;
     let token = config
         .selected_server_token_or_user_token()
-        .ok_or(PlexError::MissingToken)?
-        .to_owned();
-    Ok((server_url, token))
+        .ok_or(PlexError::MissingToken)?;
+    Ok((server_url.to_owned(), token.to_owned()))
 }
 
 fn configured_selected_server_machine_identifier(config: &PlexClientConfig) -> Option<&str> {
@@ -2044,13 +2037,12 @@ fn search_media_match_for_file<T>(
 where
     T: PlexSyncTransport,
 {
-    let results = media_file_name_for_file(file)
-        .and_then(|name| {
-            transport
-                .search_media_by_file_name(server.url, server.token, &name)
-                .ok()
-        })
-        .unwrap_or_default();
+    let results = media_file_name_for_file(file).and_then(|name| {
+        transport
+            .search_media_by_file_name(server.url, server.token, &name)
+            .ok()
+    });
+    let results = results.unwrap_or_default();
     match file_search_decision(
         file,
         &results,
@@ -2067,17 +2059,17 @@ where
         }
         FileSearchDecision::Missing => {}
         FileSearchDecision::SearchSize {
-            bytes: size,
-            duration_millis: duration,
+            bytes,
+            duration_millis,
         } => {
             match transport
-                .search_media_by_file_size(server.url, server.token, size)
+                .search_media_by_file_size(server.url, server.token, bytes)
                 .as_deref()
             {
                 Ok([]) => {}
                 Ok(items)
                     if let Some(item) =
-                        unique_size_match(items, duration, |item| item.duration_millis) =>
+                        unique_size_match(items, duration_millis, |item| item.duration_millis) =>
                 {
                     unmatched_keys.remove(file_key);
                     return Ok(Some(item.clone()));
@@ -2144,13 +2136,11 @@ fn collect_metadata_items(json: &Value) -> Vec<&Value> {
 fn collect_metadata_items_recursive<'a>(value: &'a Value, output: &mut Vec<&'a Value>) {
     match value {
         Value::Object(map) => {
-            if map
+            let rating_key = map
                 .get("ratingKey")
                 .or_else(|| map.get("key"))
-                .and_then(value_as_string)
-                .is_some()
-                && map.get("type").and_then(Value::as_str).is_some()
-            {
+                .and_then(value_as_string);
+            if rating_key.is_some() && map.get("type").and_then(Value::as_str).is_some() {
                 output.push(value);
             }
             for child in map.values() {
@@ -2326,8 +2316,10 @@ fn parse_auth_session_response(
         .get("code")
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| PlexError::InvalidResponse("PIN response did not include code".to_owned()))?
-        .to_owned();
+        .ok_or_else(|| {
+            PlexError::InvalidResponse("PIN response did not include code".to_owned())
+        })?;
+    let code = code.to_owned();
     let expires_at = json
         .get("expiresAt")
         .and_then(Value::as_str)
@@ -2341,59 +2333,61 @@ fn parse_auth_session_response(
 }
 
 fn parse_server_resources_response(json: &Value) -> Vec<PlexServerConnection> {
-    media_container_items_any(json, &["Device", "devices"])
-        .into_iter()
-        .filter(|device| {
-            device
-                .get("provides")
-                .and_then(Value::as_str)
-                .is_some_and(|provides| provides.split(',').any(|part| part.trim() == "server"))
-        })
-        .flat_map(|device| {
-            let name =
-                json_string(device, &["name", "Name"]).unwrap_or_else(|| "Plex Server".to_owned());
-            let machine_identifier = json_string(
-                device,
-                &["clientIdentifier", "machineIdentifier", "MachineIdentifier"],
-            )
-            .unwrap_or_default();
-            let owned = json_bool(device, &["owned"]).unwrap_or(true);
-            let resource_access_token =
-                json_string(device, &["accessToken", "token", "AccessToken"]).unwrap_or_default();
-            let connections = media_container_items_any(device, &["Connection", "connections"]);
-            let has_local_connection = owned
-                && connections.iter().any(|connection| {
-                    json_bool(connection, &["local"]).unwrap_or(false)
-                        || connection_uri(connection)
-                            .is_some_and(|uri| uri_host_looks_private(&uri))
-                });
-            connections
-                .into_iter()
-                .filter_map(move |connection| {
-                    let uri = connection_uri(connection)?;
-                    if !owned && json_bool(connection, &["local"]).unwrap_or(false) {
-                        return None;
-                    }
-                    let connection_kind = server_connection_kind(connection, &uri);
-                    let access_token =
-                        json_string(connection, &["accessToken", "token", "AccessToken"])
-                            .unwrap_or_else(|| resource_access_token.clone());
-                    if uri.trim().is_empty() || access_token.trim().is_empty() {
-                        return None;
-                    }
-                    Some(PlexServerConnection {
-                        name: name.clone(),
-                        machine_identifier: machine_identifier.clone(),
-                        uri,
-                        access_token: access_token.into(),
-                        owned,
-                        has_local_connection,
-                        connection_kind,
+    Vec::from_iter(
+        media_container_items_any(json, &["Device", "devices"])
+            .into_iter()
+            .filter(|device| {
+                device
+                    .get("provides")
+                    .and_then(Value::as_str)
+                    .is_some_and(|provides| provides.split(',').any(|part| part.trim() == "server"))
+            })
+            .flat_map(|device| {
+                let name = json_string(device, &["name", "Name"])
+                    .unwrap_or_else(|| "Plex Server".to_owned());
+                let machine_identifier = json_string(
+                    device,
+                    &["clientIdentifier", "machineIdentifier", "MachineIdentifier"],
+                )
+                .unwrap_or_default();
+                let owned = json_bool(device, &["owned"]).unwrap_or(true);
+                let resource_access_token =
+                    json_string(device, &["accessToken", "token", "AccessToken"])
+                        .unwrap_or_default();
+                let connections = media_container_items_any(device, &["Connection", "connections"]);
+                let has_local_connection = owned
+                    && connections.iter().any(|connection| {
+                        json_bool(connection, &["local"]).unwrap_or(false)
+                            || connection_uri(connection)
+                                .is_some_and(|uri| uri_host_looks_private(&uri))
+                    });
+                connections
+                    .into_iter()
+                    .filter_map(move |connection| {
+                        let uri = connection_uri(connection)?;
+                        if !owned && json_bool(connection, &["local"]).unwrap_or(false) {
+                            return None;
+                        }
+                        let connection_kind = server_connection_kind(connection, &uri);
+                        let access_token =
+                            json_string(connection, &["accessToken", "token", "AccessToken"])
+                                .unwrap_or_else(|| resource_access_token.clone());
+                        if uri.trim().is_empty() || access_token.trim().is_empty() {
+                            return None;
+                        }
+                        Some(PlexServerConnection {
+                            name: name.clone(),
+                            machine_identifier: machine_identifier.clone(),
+                            uri,
+                            access_token: access_token.into(),
+                            owned,
+                            has_local_connection,
+                            connection_kind,
+                        })
                     })
-                })
-                .min_by_key(server_connection_rank)
-        })
-        .collect()
+                    .min_by_key(server_connection_rank)
+            }),
+    )
 }
 
 fn parse_server_machine_identifier_response(json: &Value) -> PlexResult<String> {
@@ -2536,13 +2530,10 @@ fn uri_host_without_port(uri: &str) -> Option<&str> {
     let authority = uri_authority(uri)?;
     let host = authority
         .rsplit_once('@')
-        .map(|(_, host)| host)
-        .unwrap_or(authority);
+        .map_or(authority, |(_, host)| host);
     if let Some(bracketed) = host.strip_prefix('[') {
-        return bracketed
-            .split_once(']')
-            .map(|(host, _)| host)
-            .filter(|value| !value.is_empty());
+        let (host, _) = bracketed.split_once(']')?;
+        return (!host.is_empty()).then_some(host);
     }
     Some(host.rsplit_once(':').map(|(host, _)| host).unwrap_or(host))
         .filter(|value| !value.is_empty())
@@ -2569,10 +2560,8 @@ fn parse_ipv4_octets(value: &str) -> Option<[u8; 4]> {
 }
 
 fn is_private_or_loopback_ipv4(octets: [u8; 4]) -> bool {
-    matches!(
-        octets,
-        [10, _, _, _] | [127, _, _, _] | [169, 254, _, _] | [172, 16..=31, _, _] | [192, 168, _, _]
-    )
+    let address = std::net::Ipv4Addr::from(octets);
+    address.is_private() || address.is_loopback() || address.is_link_local()
 }
 
 fn is_private_or_loopback_ipv6(address: std::net::Ipv6Addr) -> bool {
@@ -2587,19 +2576,20 @@ fn parse_search_response(json: &Value) -> Vec<PlexMediaSearchResult> {
 }
 
 fn parse_library_sections_response(json: &Value) -> Vec<PlexLibrarySection> {
-    media_container_items_any(json, &["Directory", "directories"])
-        .into_iter()
-        .filter_map(|directory| {
-            let key = json_string(directory, &["key"])?;
-            if key.trim().is_empty() {
-                return None;
-            }
-            Some(PlexLibrarySection {
-                key,
-                library_type: json_string(directory, &["type"]).unwrap_or_default(),
-            })
-        })
-        .collect()
+    Vec::from_iter(
+        media_container_items_any(json, &["Directory", "directories"])
+            .into_iter()
+            .filter_map(|directory| {
+                let key = json_string(directory, &["key"])?;
+                if key.trim().is_empty() {
+                    return None;
+                }
+                Some(PlexLibrarySection {
+                    key,
+                    library_type: json_string(directory, &["type"]).unwrap_or_default(),
+                })
+            }),
+    )
 }
 
 fn library_section_text_query_filters(media_type: &str) -> Vec<&'static str> {
@@ -2615,10 +2605,11 @@ fn filter_media_search_results_by_query(
     results: Vec<PlexMediaSearchResult>,
     query: &str,
 ) -> Vec<PlexMediaSearchResult> {
-    results
-        .into_iter()
-        .filter(|result| media_search_result_matches_query(result, query))
-        .collect()
+    Vec::from_iter(
+        results
+            .into_iter()
+            .filter(|result| media_search_result_matches_query(result, query)),
+    )
 }
 
 fn media_search_result_matches_query(result: &PlexMediaSearchResult, query: &str) -> bool {
@@ -2731,8 +2722,7 @@ fn collect_search_results(value: &Value, output: &mut Vec<PlexMediaSearchResult>
                     .get("title")
                     .or_else(|| map.get("grandparentTitle"))
                     .and_then(Value::as_str)
-                    .unwrap_or("Untitled")
-                    .to_owned();
+                    .map_or_else(|| "Untitled".to_owned(), str::to_owned);
                 let mut file_paths = Vec::new();
                 collect_file_paths(value, &mut file_paths);
                 file_paths.sort();
@@ -2880,21 +2870,16 @@ fn plex_client_platform() -> &'static str {
 }
 
 fn normalized_cache_scope_value(value: &str) -> String {
-    value
-        .trim()
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                ch.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>()
-        .split('_')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("_")
+    let characters = value.trim().chars().map(|ch| {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            ch.to_ascii_lowercase()
+        } else {
+            '_'
+        }
+    });
+    let normalized = String::from_iter(characters);
+    let words = normalized.split('_').filter(|part| !part.is_empty());
+    Vec::from_iter(words).join("_")
 }
 
 fn ensure_rustls_crypto_provider() {

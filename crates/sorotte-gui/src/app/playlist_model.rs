@@ -359,13 +359,11 @@ pub(super) fn unique_shared_playlist_additions(
     current_entries: &[String],
     entries: Vec<String>,
 ) -> Vec<String> {
-    sorotte_client_core::unique_playlist_additions(
+    let additions = sorotte_client_core::unique_playlist_additions(
         current_entries,
         normalize_shared_playlist_entries(entries),
-    )
-    .into_iter()
-    .map(|(key, _)| key)
-    .collect()
+    );
+    Vec::from_iter(additions.into_iter().map(|(key, _)| key))
 }
 
 pub(super) fn shared_playlist_entries_after_media_open(

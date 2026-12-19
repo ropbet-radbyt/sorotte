@@ -45,9 +45,10 @@ fn media_match_inventory_path_target_rank(path: &str, target: &str) -> Option<us
     if path == target {
         return Some(0);
     }
-    path.strip_suffix(target)
-        .filter(|prefix| prefix.ends_with('/'))
-        .map(|_| 1)
+    let prefix = path
+        .strip_suffix(target)
+        .filter(|prefix| prefix.ends_with('/'));
+    prefix.map(|_| 1)
 }
 
 fn media_match_inventory_exact_target_rank(
@@ -117,7 +118,7 @@ impl<T> ExactMatches<T> {
         };
         let folded_path = path.to_ascii_lowercase();
         let folded_file_name = file_name.to_ascii_lowercase();
-        let Some(rank) = self
+        let ranks = self
             .targets
             .iter()
             .enumerate()
@@ -130,9 +131,8 @@ impl<T> ExactMatches<T> {
                     target,
                 )
                 .map(|(case, kind)| (alias, case, kind, root_order, depth))
-            })
-            .min()
-        else {
+            });
+        let Some(rank) = ranks.min() else {
             return;
         };
         let Some(candidate) = open() else { return };

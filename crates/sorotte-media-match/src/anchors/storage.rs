@@ -99,15 +99,12 @@ pub fn media_fingerprint_record_apply_blob_v3(
     record.duration_seconds = blob
         .duration_ms
         .map(|duration_ms| duration_ms as f64 / 1000.0);
-    record.audio_anchors = blob
-        .audio_landmarks
-        .into_iter()
-        .map(|landmark| AudioAnchor {
-            bucket: landmark.hash,
-            t_ms: landmark.t_ms,
-            weight: u16::from(landmark.weight.max(1)),
-        })
-        .collect();
+    let landmarks = blob.audio_landmarks.into_iter();
+    record.audio_anchors = Vec::from_iter(landmarks.map(|landmark| AudioAnchor {
+        bucket: landmark.hash,
+        t_ms: landmark.t_ms,
+        weight: u16::from(landmark.weight.max(1)),
+    }));
 }
 
 pub fn encode_media_fingerprint_blob_v3(blob: &MediaFingerprintBlobV3) -> Vec<u8> {
@@ -173,8 +170,8 @@ pub fn decode_media_fingerprint_blob_v3(
                 let mut previous_t_ms = 0u32;
                 for _ in 0..count {
                     let delta = decode_varint(bytes, &mut cursor)
-                        .ok_or(MediaFingerprintBlobV3DecodeError::InvalidLength)?
-                        as u32;
+                        .ok_or(MediaFingerprintBlobV3DecodeError::InvalidLength)?;
+                    let delta = delta as u32;
                     let t_ms = previous_t_ms
                         .checked_add(delta)
                         .ok_or(MediaFingerprintBlobV3DecodeError::NonMonotonicTime)?;
@@ -200,15 +197,11 @@ pub fn decode_media_fingerprint_blob_v3(
 }
 
 pub fn audio_landmarks_v3_from_record(record: &MediaFingerprintRecord) -> Vec<AudioLandmarkV3> {
-    record
-        .audio_anchors
-        .iter()
-        .map(|anchor| AudioLandmarkV3 {
-            hash: anchor.bucket,
-            t_ms: anchor.t_ms,
-            weight: anchor.weight.min(u16::from(u8::MAX)) as u8,
-        })
-        .collect()
+    Vec::from_iter(record.audio_anchors.iter().map(|anchor| AudioLandmarkV3 {
+        hash: anchor.bucket,
+        t_ms: anchor.t_ms,
+        weight: anchor.weight.min(u16::from(u8::MAX)) as u8,
+    }))
 }
 
 pub fn audio_index_landmarks_v3_from_record(

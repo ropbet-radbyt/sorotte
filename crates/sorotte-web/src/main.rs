@@ -138,15 +138,21 @@ async fn main() -> anyhow::Result<()> {
         Destination::Preview(addr, desktop)
     };
     let path = player_path()?;
-    let wasm = std::fs::read(&path).context(format!(
+    let wasm = std::fs::read(&path).with_context(|| {
+        format!(
             "Missing player at {}. Run cargo build --locked --release -p sorotte-web --lib --target wasm32-unknown-unknown",
             path.display()
-    ))?;
-    ensure!(wasm.starts_with(b"\0asm"), "Invalid browser player");
+        )
+    })?;
+    if !wasm.starts_with(b"\0asm") {
+        anyhow::bail!("Invalid browser player");
+    }
+    let policy = browser_policy(&player, &origin)?;
+    let origin_header = origin.parse()?;
     let site = Site {
         destination: Arc::new(destination),
-        origin: origin.parse()?,
-        policy: browser_policy(&player, &origin)?,
+        origin: origin_header,
+        policy,
         player,
         wasm: wasm.into(),
         permits: Arc::new(Semaphore::new(64)),

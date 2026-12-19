@@ -168,15 +168,11 @@ impl ClientSession {
         sink: &mut impl ClientEffectSink,
         reset: bool,
     ) -> Result<Option<i64>, PlayerError> {
-        use ClientRuntimeAction as Action;
+        use ClientRuntimeAction::{SetPlaylist, SetPlaylistIndex};
         if !self.playback_barrier_v1_negotiated() && !self.server_readiness_v2_supported() {
             return Ok(None);
         }
-        let [
-            Action::SetPlaylist { files },
-            Action::SetPlaylistIndex { index },
-        ] = actions
-        else {
+        let [SetPlaylist { files }, SetPlaylistIndex { index }] = actions else {
             return Ok(None);
         };
         sink.emit_playlist_edit(files.clone(), *index)

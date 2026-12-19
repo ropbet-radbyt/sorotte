@@ -56,6 +56,27 @@ impl TransportObservationDisposition {
 }
 
 impl NativeSeekTracker {
+    fn position_observation(
+        &self,
+        media_generation: u64,
+        observed_at_seconds: f64,
+        position_seconds: f64,
+    ) -> Option<PositionObservation> {
+        if self.seeking? {
+            return None;
+        }
+        Some(PositionObservation {
+            media_generation,
+            observed_at_seconds,
+            position_seconds,
+            phase: self.phase?,
+            playback_rate: self.playback_rate?,
+            logical_pause: self.logical_pause?,
+            paused_for_cache: self.paused_for_cache?,
+            core_idle: self.core_idle?,
+        })
+    }
+
     pub fn disarm_untrusted_position_evidence(&mut self) {
         self.position_anchor = None;
         self.interval_disarmed = true;
@@ -202,21 +223,8 @@ impl NativeSeekTracker {
         };
         let observed_at_seconds = observed_at_seconds
             .expect("fresh position evidence always has a finite observation timestamp");
-        let (
-            Some(phase),
-            Some(playback_rate),
-            Some(logical_pause),
-            Some(paused_for_cache),
-            Some(false),
-            Some(core_idle),
-        ) = (
-            self.phase,
-            self.playback_rate,
-            self.logical_pause,
-            self.paused_for_cache,
-            self.seeking,
-            self.core_idle,
-        )
+        let Some(current) =
+            self.position_observation(media_generation, observed_at_seconds, position_seconds)
         else {
             self.position_anchor = None;
             self.interval_disarmed = true;
@@ -224,16 +232,6 @@ impl NativeSeekTracker {
                 update: Box::new(update),
                 native_seek_classification: Some(false),
             };
-        };
-        let current = PositionObservation {
-            media_generation,
-            observed_at_seconds,
-            position_seconds,
-            phase,
-            playback_rate,
-            logical_pause,
-            paused_for_cache,
-            core_idle,
         };
         if !current.is_stable() {
             // mpv can report the new position while still refilling the

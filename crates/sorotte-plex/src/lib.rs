@@ -515,11 +515,12 @@ pub fn format_plex_playlist_uri(value: &PlexPlaylistUri) -> String {
     if !query.is_empty() {
         output.push('?');
         output.push_str(
-            &query
-                .into_iter()
-                .map(|(key, item)| format!("{key}={}", percent_encode_query_value(&item)))
-                .collect::<Vec<_>>()
-                .join("&"),
+            &Vec::from_iter(
+                query
+                    .into_iter()
+                    .map(|(key, item)| format!("{key}={}", percent_encode_query_value(&item))),
+            )
+            .join("&"),
         );
     }
     output
@@ -584,10 +585,7 @@ pub fn select_video_part<'a>(
     parts: &'a [PlexPlayablePart],
     hint: PlexPartSelectionHint<'_>,
 ) -> PlexResult<&'a PlexPlayablePart> {
-    let mut candidates = parts
-        .iter()
-        .filter(|part| !part.key.trim().is_empty())
-        .collect::<Vec<_>>();
+    let mut candidates = Vec::from_iter(parts.iter().filter(|part| !part.key.trim().is_empty()));
     if candidates.is_empty() {
         return Err(PlexError::InvalidResponse(format!(
             "Plex metadata {} did not include a playable part",
@@ -596,25 +594,17 @@ pub fn select_video_part<'a>(
     }
 
     if let Some(file_name) = hint.file_name.and_then(part_selection_basename) {
-        let exact = candidates
-            .iter()
-            .copied()
-            .filter(|part| {
-                part.file_name.as_deref().and_then(part_selection_basename) == Some(file_name)
-            })
-            .collect::<Vec<_>>();
+        let exact = Vec::from_iter(candidates.iter().copied().filter(|part| {
+            part.file_name.as_deref().and_then(part_selection_basename) == Some(file_name)
+        }));
         if exact.is_empty() {
             let folded_file_name = file_name.to_ascii_lowercase();
-            let folded = candidates
-                .iter()
-                .copied()
-                .filter(|part| {
-                    part.file_name
-                        .as_deref()
-                        .and_then(part_selection_basename)
-                        .is_some_and(|name| name.to_ascii_lowercase() == folded_file_name)
-                })
-                .collect::<Vec<_>>();
+            let folded = Vec::from_iter(candidates.iter().copied().filter(|part| {
+                part.file_name
+                    .as_deref()
+                    .and_then(part_selection_basename)
+                    .is_some_and(|name| name.to_ascii_lowercase() == folded_file_name)
+            }));
             if !folded.is_empty() {
                 candidates = folded;
             }
@@ -624,24 +614,22 @@ pub fn select_video_part<'a>(
     }
 
     if let Some(size_bytes) = hint.size_bytes {
-        let exact = candidates
-            .iter()
-            .copied()
-            .filter(|part| part.size_bytes == Some(size_bytes))
-            .collect::<Vec<_>>();
+        let exact = Vec::from_iter(
+            candidates
+                .iter()
+                .copied()
+                .filter(|part| part.size_bytes == Some(size_bytes)),
+        );
         if !exact.is_empty() {
             candidates = exact;
         }
     }
 
     if let Some(duration_millis) = hint.duration_millis
-        && let Some(best_difference) = candidates
-            .iter()
-            .filter_map(|part| {
-                part.duration_millis
-                    .map(|part_duration| part_duration.abs_diff(duration_millis))
-            })
-            .min()
+        && let Some(best_difference) = Iterator::min(candidates.iter().filter_map(|part| {
+            part.duration_millis
+                .map(|part_duration| part_duration.abs_diff(duration_millis))
+        }))
     {
         candidates.retain(|part| {
             part.duration_millis.is_some_and(|part_duration| {
@@ -673,34 +661,35 @@ pub fn choose_best_media_match(
 ) -> Option<PlexMatchedItem> {
     let query = media_search_query_for_file(file);
     let file_duration_millis = file.duration_seconds.and_then(seconds_to_millis);
-    let mut scored = results
-        .iter()
-        .filter(|result| result.media_type.is_video_watch_type())
-        .map(|result| {
-            let title = normalized_title_stem(&result.title);
-            let mut score = 30_i64;
-            if title == query {
-                score += 50;
-            } else if !query.is_empty() && title.contains(&query) {
-                score += 30;
-            } else if !title.is_empty() && query.contains(&title) {
-                score += 20;
-            }
-            if let (Some(file_duration), Some(result_duration)) =
-                (file_duration_millis, result.duration_millis)
-            {
-                let delta = result_duration.abs_diff(file_duration);
-                if delta <= 30_000 {
-                    score += 35;
-                } else if delta <= 90_000 {
+    let mut scored = Vec::from_iter(
+        results
+            .iter()
+            .filter(|result| result.media_type.is_video_watch_type())
+            .map(|result| {
+                let title = normalized_title_stem(&result.title);
+                let mut score = 30_i64;
+                if title == query {
+                    score += 50;
+                } else if !query.is_empty() && title.contains(&query) {
+                    score += 30;
+                } else if !title.is_empty() && query.contains(&title) {
                     score += 20;
-                } else if delta > 10 * 60_000 {
-                    score -= 30;
                 }
-            }
-            (score, result)
-        })
-        .collect::<Vec<_>>();
+                if let (Some(file_duration), Some(result_duration)) =
+                    (file_duration_millis, result.duration_millis)
+                {
+                    let delta = result_duration.abs_diff(file_duration);
+                    if delta <= 30_000 {
+                        score += 35;
+                    } else if delta <= 90_000 {
+                        score += 20;
+                    } else if delta > 10 * 60_000 {
+                        score -= 30;
+                    }
+                }
+                (score, result)
+            }),
+    );
     scored.sort_by(|(left_score, left), (right_score, right)| {
         right_score
             .cmp(left_score)
@@ -771,16 +760,14 @@ pub fn choose_file_path_media_match(
     file: &LocalFileUpdate,
     results: &[PlexMediaSearchResult],
 ) -> Option<PlexMatchedItem> {
-    let mut path_matches = results
-        .iter()
-        .filter(|result| {
-            result.media_type.is_video_watch_type()
-                && result
-                    .file_paths
-                    .iter()
-                    .any(|plex_path| local_file_path_matches_plex_path(file, plex_path))
-        })
-        .collect::<Vec<_>>();
+    let matching_paths = results.iter().filter(|result| {
+        result.media_type.is_video_watch_type()
+            && result
+                .file_paths
+                .iter()
+                .any(|plex_path| local_file_path_matches_plex_path(file, plex_path))
+    });
+    let mut path_matches = Vec::from_iter(matching_paths);
     path_matches.sort_by(|left, right| left.rating_key.cmp(&right.rating_key));
     path_matches.dedup_by(|left, right| left.rating_key == right.rating_key);
     if path_matches.len() == 1 {
@@ -788,18 +775,15 @@ pub fn choose_file_path_media_match(
     }
 
     let local_file_name = media_file_name_for_file(file).map(|name| normalize_file_name(&name))?;
-    let mut basename_matches = results
-        .iter()
-        .filter(|result| {
-            result.media_type.is_video_watch_type()
-                && result.file_paths.iter().any(|plex_path| {
-                    path_file_name(plex_path)
-                        .as_deref()
-                        .map(normalize_file_name)
-                        .is_some_and(|name| name == local_file_name)
-                })
-        })
-        .collect::<Vec<_>>();
+    let mut basename_matches = Vec::from_iter(results.iter().filter(|result| {
+        result.media_type.is_video_watch_type()
+            && result.file_paths.iter().any(|plex_path| {
+                path_file_name(plex_path)
+                    .as_deref()
+                    .map(normalize_file_name)
+                    .is_some_and(|name| name == local_file_name)
+            })
+    }));
     basename_matches.sort_by(|left, right| left.rating_key.cmp(&right.rating_key));
     basename_matches.dedup_by(|left, right| left.rating_key == right.rating_key);
     if basename_matches.len() == 1 {
@@ -867,17 +851,18 @@ fn percent_decode_lossy(input: &str) -> String {
 }
 
 fn parse_query_pairs_lossy(query: &str) -> Vec<(String, Option<String>)> {
-    query
-        .split('&')
-        .filter(|part| !part.trim().is_empty())
-        .map(|part| {
-            let (key, value) = part.split_once('=').unwrap_or((part, ""));
-            (
-                percent_decode_lossy(key),
-                (!value.is_empty()).then(|| percent_decode_lossy(value)),
-            )
-        })
-        .collect()
+    Vec::from_iter(
+        query
+            .split('&')
+            .filter(|part| !part.trim().is_empty())
+            .map(|part| {
+                let (key, value) = part.split_once('=').unwrap_or((part, ""));
+                (
+                    percent_decode_lossy(key),
+                    (!value.is_empty()).then(|| percent_decode_lossy(value)),
+                )
+            }),
+    )
 }
 
 fn non_empty_string(value: Option<String>) -> Option<String> {
@@ -957,13 +942,9 @@ fn plex_token_value_end(value: &str) -> usize {
 }
 
 fn normalize_path_key(path: &str) -> String {
-    path.trim()
-        .replace('\\', "/")
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("/")
-        .to_ascii_lowercase()
+    let path = path.trim().replace('\\', "/");
+    let parts = path.split('/').filter(|part| !part.is_empty());
+    Vec::from_iter(parts).join("/").to_ascii_lowercase()
 }
 
 fn media_file_name_for_file(file: &LocalFileUpdate) -> Option<String> {
@@ -1021,10 +1002,7 @@ fn normalized_path_suffixes(normalized_path: &str) -> Vec<String> {
     {
         output.push(normalized_path[3..].to_owned());
     }
-    let parts = normalized_path
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>();
+    let parts = Vec::from_iter(normalized_path.split('/').filter(|part| !part.is_empty()));
     for index in 1..parts.len() {
         output.push(parts[index..].join("/"));
     }
@@ -1039,8 +1017,7 @@ fn normalized_title_stem(name: &str) -> String {
         .next()
         .unwrap_or(name)
         .rsplit_once('.')
-        .map(|(stem, _)| stem)
-        .unwrap_or(name);
+        .map_or(name, |(stem, _)| stem);
     let mut output = String::new();
     let mut bracket_depth = 0_usize;
     for ch in file_name.chars() {
