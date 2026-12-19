@@ -36,6 +36,22 @@ async function check({ url, newPage, until, output, attach }) {
     first.on("framenavigated", frame => {
         if (frame.url().startsWith("http://sorotte-player.localhost:")) embeds++;
     });
+    // Keep only transfer totals. Neither signed URLs nor response bodies
+    // belong in a failure report. A successful status alone may be empty.
+    const transfers = {};
+    let seekingBeyondBuffer = false;
+    if (attach && process.env.WEB_TEST_LONG_SEEK === "1") {
+        first.on("requestfinished", async request => {
+            const url = new URL(request.url());
+            if (!url.hostname.endsWith(".googlevideo.com") || url.pathname !== "/videoplayback") return;
+            const phase = !seekingBeyondBuffer ? "opening" : embeds > 1 ? "reload" : "seek";
+            const total = transfers[phase] ??= { completed: 0, bytes: 0, unknownSize: 0 };
+            total.completed++;
+            const size = await request.sizes().catch(() => null);
+            if (size?.responseBodySize >= 0) total.bytes += size.responseBodySize;
+            else total.unknownSize++;
+        });
+    }
     async function sample(page) {
         if (await page.isVisible("#retryYoutube") && await page.isVisible("#empty")) {
             throw Error("YouTube playback failed in the browser after " + embeds + " player load(s)");
@@ -129,6 +145,7 @@ async function check({ url, newPage, until, output, attach }) {
         await together("resume", "Playing");
         if (attach && process.env.WEB_TEST_LONG_SEEK === "1") {
             // Seek beyond mpv's initial cache and verify both clocks advance.
+            seekingBeyondBuffer = true;
             await first.locator("#position").fill("120");
             await until("seek beyond the initial buffer", async () => {
                 const a = await sample(first);
@@ -143,6 +160,7 @@ async function check({ url, newPage, until, output, attach }) {
         assert.deepEqual(errors, []);
     } finally {
         console.log("First viewer's YouTube player loads", embeds);
+        if (seekingBeyondBuffer) console.log("Completed browser media transfers", transfers);
         fs.writeFileSync(path.join(output, "positions.json"), JSON.stringify(samples, null, 2));
     }
 }

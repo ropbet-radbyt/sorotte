@@ -240,6 +240,14 @@ fn router(site: Site) -> Router {
             asset!("player.js", "text/javascript; charset=utf-8"),
         )
         .route(
+            "/tracks.js",
+            asset!("tracks.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/matroska.js",
+            asset!("matroska.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
             "/sound.js",
             asset!("sound.js", "text/javascript; charset=utf-8"),
         )

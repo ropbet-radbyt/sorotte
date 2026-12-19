@@ -161,7 +161,7 @@ async function playlistFixture(url) {
     const files = ["One.webm", "Two.webm", "Three.webm", "Private.webm"].map(name =>
         ({ name, mimeType: "video/webm", buffer: fs.readFileSync(video) }));
     const first = await newPage(), second = await newPage();
-    const edits = [];
+    const edits = [], reports = new Map();
     const row = (page, index) => page.locator("#items button").nth(index);
     const current = (page, name) => page.waitForFunction(name =>
         document.querySelector('#items button[aria-current="true"]')?.textContent.endsWith(name) &&
@@ -171,6 +171,11 @@ async function playlistFixture(url) {
         page.on("pageerror", e => errors.push(e.message));
         page.on("websocket", ws => ws.on("framesent", ({ payload }) => {
             if (payload.includes("Private.webm")) errors.push("Unmatched local file disclosed");
+            const state = JSON.parse(payload).State;
+            if (state?.sorottePlaybackBarrierV1 || state?.sorotteReadinessV2) {
+                if (!reports.has(page)) reports.set(page, []);
+                reports.get(page).push(state);
+            }
             const edit = JSON.parse(payload).Set?.playlistChange;
             if (edit) edits.push(edit.files);
         }));
@@ -208,6 +213,10 @@ async function playlistFixture(url) {
     await current(second, "Three.webm");
     await first.waitForSelector("#empty");
     assert.equal(await first.innerText("#waiting"), "Three.webm");
+    await first.waitForSelector("#retryMatch");
+    assert.match(await first.innerText("#sourceHint"), /No local folders/);
+    await first.click("#retryMatch");
+    await first.waitForSelector("#retryMatch");
     await first.setInputFiles("#file", files[2]);
     await current(first, "Three.webm");
     assert.equal(edits.length, 2);
@@ -223,8 +232,49 @@ async function playlistFixture(url) {
             return !video.paused && video.currentTime > 10.5;
         }));
     }
+    await first.click("#toggle");
+    await until("paused before edit", () => second.evaluate(() => document.querySelector("video").paused));
+    await first.click("#manageList");
+    await first.getByRole("button", {name: "Move Three.webm up"}).click();
+    await until("retained selection", async () => await row(second, 1).getAttribute("aria-current") === "true");
+    assert(await second.evaluate(() => document.querySelector("video").currentTime > 10));
+    await first.getByRole("button", {name: "Remove One.webm"}).click();
+    await until("removed previous item", async () => await row(second, 0).getAttribute("aria-current") === "true");
+    await first.click("#undoList");
+    await until("undo", async () => await second.locator("#items button").count() === 3);
+    await first.click("#closeList");
+    await first.click("#settingsButton");
+    await first.selectOption("#start", "allEligible");
+    await first.screenshot({path: path.join(output, "settings.png")});
+    await first.uncheck("#slow");
+    await first.click("#preferences .primary");
+    await row(first, 0).click();
+    for (const page of [first, second]) {
+        await current(page, "One.webm");
+        await page.getByText("Waiting for viewers", {exact:true}).waitFor();
+        await page.click("#ready");
+    }
+    for (const page of [first, second]) {
+        await until("coordinated start", () => page.evaluate(() => document.querySelector("video").currentTime > 0.4));
+        await until("observed playback ack", () => reports.get(page)?.some(s => s.sorottePlaybackBarrierV1?.started));
+        assert(reports.get(page).some(s => s.sorotteReadinessV2?.technical));
+        await page.locator("#people .phase").filter({hasText:"Playing"}).first().waitFor();
+    }
+    await first.click("#manageList");
+    await first.getByRole("button", {name: "Remove One.webm"}).click();
+    await current(second, "Three.webm");
+    first.once("dialog", dialog => dialog.accept());
+    await first.click("#clearList");
+    await second.waitForSelector("#empty");
+    await first.click("#closeList");
+    await first.reload();
+    await first.waitForSelector("#session");
+    await first.click("#settingsButton");
+    assert.equal(await first.inputValue("#start"), "allEligible");
+    assert.equal(await first.isChecked("#slow"), false);
     await first.close();
     await second.close();
+    console.log("Editing, readiness V2, coordinated start, status, reload and preferences passed.");
     console.log("Late join at a nonzero row and position, local matching, append, shared selection and missing copy passed.");
 }
 
@@ -481,7 +531,8 @@ async function plexFixture(url, tcp) {
         assert(!sent.some(frame => frame.includes("playlistChange")));
         send({ Set: { playlistChange: { files: [] }, playlistIndex: { index: null } } });
         await page.waitForSelector("#playlist", { state: "hidden" });
-        await page.click("#sourceBar .plex");
+        await page.waitForSelector("#video", { state: "hidden" });
+        await page.click("#empty .plex");
         await page.fill("#query", "movie");
         await page.press("#query", "Enter");
         await page.getByText("A movie").click();
@@ -578,6 +629,11 @@ async function watchAudio(page) {
                 const meter = this.context.createAnalyser();
                 connect.call(this, meter);
                 const samples = new Float32Array(meter.fftSize);
+                window.tone = () => {
+                    const bins = new Float32Array(meter.frequencyBinCount);
+                    meter.getFloatFrequencyData(bins);
+                    return bins.indexOf(Math.max(...bins)) * this.context.sampleRate / meter.fftSize;
+                };
                 window.level = () => {
                     meter.getFloatTimeDomainData(samples);
                     return Math.max(...samples);
@@ -594,6 +650,48 @@ function makeAudio(codec = "eac3", avc = false) {
         "-ac", "2", codec === "ac3" ? ac3 : mkv], { windowsHide: true });
 }
 
+async function trackFixture(url) {
+    const file = path.join(output, "tracks.mkv");
+    const sub = path.join(output, "private-captions.srt");
+    fs.writeFileSync(sub, "1\n00:00:00,000 --> 00:00:04,000\nPrivate subtitles\n");
+    execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-i", video, "-f", "lavfi",
+        "-i", "sine=frequency=440:sample_rate=48000", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
+        "-i", sub, "-t", "8", "-map","0:v", "-map","1:a","-map","2:a","-map","3:s",
+        "-c:v","copy","-c:a","eac3","-ac","2","-metadata:s:a:0","language=jpn","-metadata:s:a:1","language=eng",
+        "-metadata:s:s:0","language=eng","-c:s","srt",file], { windowsHide: true });
+    const page = await newPage(), sent = [];
+    await watchAudio(page);
+    page.setDefaultTimeout(7000);
+    page.on("websocket", ws => ws.on("framesent", ({ payload }) => sent.push(payload)));
+    await page.goto(url + "/#room=Tracks");
+    await page.click("#connect");
+    await page.waitForSelector("#session");
+    await page.setInputFiles("#file", file);
+    await page.waitForSelector("#audioTrack:enabled");
+    await page.selectOption("#audioTrack", "1");
+    await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length > 1);
+    await page.selectOption("#subtitleTrack", "1");
+    const showing = () => page.evaluate(() => Array.from(document.querySelector("video").textTracks)
+        .filter(t => t.mode === "showing" && t.cues?.[0]?.text === "Private subtitles").length);
+    await until("embedded MKV captions", async () => await showing() === 1);
+    await page.setInputFiles("#subtitleFile", sub);
+    await page.waitForFunction(() => document.querySelector("#subtitleTrack").selectedOptions[0].textContent.endsWith(".srt"));
+    assert.equal(await showing(), 1);
+    await page.selectOption("#subtitleTrack", "");
+    assert.equal(await showing(), 0);
+    await page.click("#toggle:enabled");
+    await page.waitForFunction(() => window.level?.() > 0.05).catch(async error => {
+        console.log("Audio status", await page.innerText("#audioStatus"), await page.innerText("#audioTrack"));
+        throw error;
+    });
+    await page.waitForFunction(() => Math.abs(window.tone() - 880) < 25);
+    await page.selectOption("#audioTrack", "0");
+    await page.waitForFunction(() => Math.abs(window.tone() - 440) < 25);
+    assert(!/private-captions|Private subtitles/.test(sent.join("")));
+    await page.close();
+    console.log("Alternate audio, embedded and private external subtitles passed.");
+}
+
 async function audioFixture(url, label = "E-AC-3") {
     const page = await newPage();
     page.setDefaultTimeout(7000);
@@ -604,7 +702,10 @@ async function audioFixture(url, label = "E-AC-3") {
     await page.waitForSelector("#session");
     await page.setInputFiles("#file", label === "AC-3" ? ac3 : mkv);
     await page.click("#toggle:enabled");
-    await page.waitForFunction(() => window.level?.() > 0.05);
+    await page.waitForFunction(() => window.level?.() > 0.05).catch(async error => {
+        console.log("Audio status", await page.innerText("#audioStatus"), await page.innerText("#audioTrack"));
+        throw error;
+    });
     assert.equal(await page.innerText("#audioStatus"), label + " audio");
     await page.click("#mute");
     await page.waitForFunction(() => window.level() === 0);
@@ -743,6 +844,21 @@ async function desktopServerFixture(tcp) {
     const page = await newPage({ viewport: { width: 390, height: 840 } });
     page.setDefaultTimeout(8000);
     page.on("pageerror", error => errors.push(error.message));
+    // Drop only the browser transport. The server stays up with the room
+    // and the viewer's readiness membership intact.
+    const tokens = [];
+    page.on("websocket", ws => ws.on("framereceived", ({ payload }) => {
+        const hello = JSON.parse(payload).Hello;
+        if (hello) tokens.push(hello.sorotteReadinessReconnectToken);
+    }));
+    await page.addInitScript(() => {
+        window.WebSocket = class extends WebSocket {
+            constructor(...args) {
+                super(...args);
+                window.disconnectViewer = () => this.close();
+            }
+        };
+    });
     try {
         await page.goto(url + "/#room=Screening");
         await page.waitForSelector("#roomServer:visible");
@@ -754,6 +870,15 @@ async function desktopServerFixture(tcp) {
         await page.waitForSelector('#items button[aria-current="true"]');
         assert.deepEqual(await page.locator("#items button").allTextContents(), ["1. test.webm"]);
         await page.waitForFunction(() => document.querySelector("#people").textContent.includes("Desktop"));
+        await page.setInputFiles("#file", video);
+        await page.click("#ready");
+        await page.waitForSelector('#ready[aria-pressed="true"]');
+        await page.evaluate(() => window.disconnectViewer());
+        await until("replacement desktop connection", () => tokens.length >= 2);
+        assert(tokens[0] && tokens[1] === tokens[0], "readiness membership was not restored");
+        await page.waitForSelector("#toggle:enabled");
+        await page.waitForSelector('#ready[aria-pressed="true"]');
+        await page.waitForSelector('#items button[aria-current="true"]');
         const invite = page.url();
         assert.equal(new URLSearchParams(new URL(invite).hash.slice(1)).get("server"), endpoint);
         await page.click("#leave");
@@ -845,7 +970,7 @@ async function run() {
             makeAudio("ac3");
             await audioFixture(url, "AC-3");
         },
-        audio: () => audioFixture(url),
+        audio: async () => { await audioFixture(url); await trackFixture(url); },
         "local-plex": () => localPlexFixture(url, tcp),
         "cross-plex": () => localPlexFixture(url, tcp, false, true),
         legacy: () => localPlexFixture(url, tcp, true),
@@ -984,6 +1109,25 @@ async function roomFixture(url, web, tcp) {
     await playingTogether("reconnected video", [alice]);
     assert.deepEqual(await alice.locator("#items button").allTextContents(), ["1. test.webm"]);
     console.log("Gateway restart and rejoin passed.");
+
+    // Require a real mpv participant in the technical cohort. An ordinary
+    // Play or timeout must not satisfy the coordinated-start assertion.
+    await alice.click("#toggle");
+    await until("room paused", async () => await paused(alice) && await mpvPaused());
+    const next = path.join(output, "Next.webm");
+    fs.copyFileSync(video, next);
+    await alice.click("#settingsButton");
+    await alice.selectOption("#start", "allEligible");
+    await alice.click("#preferences .primary");
+    await alice.setInputFiles("#moreFiles", next);
+    await alice.locator("#items button").nth(1).click();
+    await alice.getByText("Waiting for viewers", {exact:true}).waitFor();
+    await until("desktop switched file", async () => (await command("get_property", "filename")) === "Next.webm");
+    desktop.stdin.write("ready\n");
+    if (await alice.getAttribute("#ready", "aria-pressed") !== "true") await alice.click("#ready");
+    await playingTogether("mixed coordinated start", [alice]);
+    await alice.locator("#people li").filter({hasText:"Desktop"}).locator(".phase").filter({hasText: "Playing"}).waitFor();
+    console.log("Mixed browser and mpv coordinated start passed.");
     await bob.close();
     await alice.close();
     desktop.kill();

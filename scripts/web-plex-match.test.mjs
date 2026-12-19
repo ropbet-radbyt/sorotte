@@ -94,6 +94,7 @@ test("renamed local Plex candidates require unique size and corroborating durati
     const match = (ms, target = selection) => localMatch(target, [root], undefined, async () => ms);
     assert.equal((await match(124250)).copy.file, renamed);
     assert.equal((await match(124251)).copy, undefined);
+    assert.match((await match(124251)).message, /duration differs/);
     assert.equal((await match(0)).copy, undefined);
     assert.equal((await match(123250, { ...selection, reference: null })).copy, undefined);
     assert.equal((await match(123250, { ...selection, conflict: true })).copy, undefined);
@@ -105,7 +106,9 @@ test("cancelled and incomplete local scans cannot pick a renamed file", async ()
     const root = { name: "TV", index: new Map() };
     indexFile(root.index, { ...file, name: "Original.mkv" });
     indexFile(root.index, { name: "Missing.mkv", getFile() { throw Error("Moved"); } });
-    assert.equal((await localMatch(selection, [root], undefined, () => 123250)).copy, undefined);
+    const partial = await localMatch(selection, [root], undefined, () => 123250);
+    assert.equal(partial.copy, undefined);
+    assert.match(partial.message, /Rescan/);
     await assert.rejects(localMatch(selection, [root], AbortSignal.abort()), { name: "AbortError" });
 });
 
@@ -164,17 +167,38 @@ test("an unfinished local scan blocks streaming and a resolved local copy wins",
 const receive = (message, now = 1) => call("receive", { line: JSON.stringify(message), now })[0];
 const hello = { username: "Viewer", room: { name: "Movies" }, version: "1.7.5",
     features: { sharedPlaylists: true, sorottePlexPlaylistUris: true,
-        readiness: true, sorotteReadinessV2: true, chat: true } };
+        readiness: true, chat: true } };
+
+test("only a replacement socket for the same viewer in the same room returns the readiness token", () => {
+    const key = "sorotteReadinessReconnectToken";
+    for (const [name, room, reconnect, expected] of [
+        ["Viewer", "Movies", true, "opaque"],
+        ["Viewer", "Other", true, undefined],
+        ["Other", "Movies", true, undefined],
+        ["Viewer", "Movies", false, undefined],
+    ]) {
+        call("join", { name: "Viewer", room: "Movies" });
+        const view = receive({ Hello: { ...hello, [key]: "opaque",
+            features: { ...hello.features, sorotteReadinessV2: true } } });
+        assert(!JSON.stringify(view).includes("opaque"));
+        call("retry", { attempt: 1 });
+        const request = call("join", { name, room, reconnect });
+        assert.equal(request.Hello[key], expected);
+        assert.equal(request.Hello.features[key], undefined);
+    }
+});
 
 test("a guest uses its offered readiness mode and keeps the pre-Hello playlist and epoch", () => {
     const request = call("join", { name: "Viewer", room: "Movies" });
-    assert.equal(request.Hello.features.sorotteReadinessV2, undefined);
+    assert.equal(request.Hello.features.sorotteReadinessV2, true);
     receive({ Set: { playlistChange: { files: ["a.mkv", file.name],
         sorottePlexPlaylistUris: [null, uri], sorottePlaylistEpoch: 4 } } });
     const { playlist } = receive({ Set: { playlistIndex: { index: 1, sorottePlaylistEpoch: 5 } } });
     assert.equal(playlist.items[1].key, uri);
     receive({ Hello: hello });
-    assert.equal(call("ready").Set.ready.isReady, true);
+    assert.equal(request.Hello.features.sorottePlaybackBarrierV1, true);
+    assert.equal(request.Hello.features.sorotteParticipantStatusV1, true);
+    assert.equal(call("ready")[0].Set.ready.isReady, true);
     assert.equal(call("chat", { text: "one\ntwo" }).Chat, "onetwo");
     assert.equal(call("select", { index: 99 }), null);
     assert.deepEqual(call("select", { index: 0 }).Set.playlistIndex,

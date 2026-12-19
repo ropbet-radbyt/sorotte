@@ -1,5 +1,6 @@
-// The video element stays the room clock. Read the selected copy in this tab
-// only if the browser needs help with Dolby audio in Matroska.
+import { createTracks } from "./tracks.js";
+
+// The video remains the clock for every alternate audio track.
 const script = src => new Promise((resolve, reject) => {
     const tag = document.createElement("script");
     tag.src = src;
@@ -15,7 +16,8 @@ function native(video, codec) {
 
 export function createSound(report) {
     let video, input, context, gain, sink, clock, label;
-    let muted = false, volume = 1;
+    let muted = false, volume = 1, selection = 0;
+    const tracks = createTracks();
     const queued = new Set();
 
     function levels() {
@@ -34,23 +36,29 @@ export function createSound(report) {
         queued.clear();
     }
 
-    function close() {
+    function nativeSound() {
         stop();
         if (context) {
             context.onstatechange = null;
             context.close();
         }
-        input?.dispose();
-        input = context = gain = sink = null;
+        context = gain = sink = null;
         levels();
-        video = null;
         report("");
+    }
+
+    function close() {
+        selection++;
+        tracks.close();
+        nativeSound();
+        video = null;
+        input?.dispose();
+        input = null;
     }
 
     function failed(current) {
         if (video !== current) return;
-        close();
-        video = current;
+        nativeSound();
         report("Couldn’t decode the audio here. Try Edge or another copy.");
     }
 
@@ -59,6 +67,7 @@ export function createSound(report) {
         // rate correction, stall or source replacement, even mid-read.
         for await (const { buffer, timestamp } of sink.buffers(anchor.media)) {
             const when = anchor.time + (timestamp - anchor.media) / anchor.rate;
+            if (clock !== anchor) return;
             while (clock === anchor && when - context.currentTime > 0.65) {
                 await new Promise(resolve => setTimeout(resolve, 150));
             }
@@ -101,25 +110,48 @@ export function createSound(report) {
             getRetryDelay: () => null, parallelism: 1, maxCacheSize: 8 * 1024 * 1024,
             handleUnhandledError: () => failed(current),
         });
-        input = new mb.Input({ source, formats: [mb.MATROSKA] });
-        const track = await input.getPrimaryAudioTrack();
-        const codec = await track?.getCodec();
-        if (video !== current) return;
-        const tag = codec === "eac3" ? "ec-3" : codec === "ac3" ? "ac-3" : null;
-        if (!tag || native(current, tag)) {
-            input.dispose();
-            input = null;
-            return;
-        }
-        globalThis[Symbol.for("@mediabunny/ac3:workerUrl")] = "/ac3.worker.js";
-        await (decoder ??= script("/ac3.js").then(() => window.MediabunnyAc3.registerAc3Decoder()));
-        if (video !== current) return;
-        sink = new mb.AudioBufferSink(track);
+        input = new mb.Input({ source, formats: [mb.MATROSKA, mb.MP4] });
+        const active = input;
+        const primary = await active.getPrimaryAudioTrack();
+        const audio = await active.getAudioTracks();
+        const entries = await Promise.all(audio.map(async track => {
+            const codec = await track.getCodec();
+            const language = await track.getLanguageCode();
+            const name = await track.getName();
+            const tag = codec === "eac3" ? "ec-3" : codec === "ac3" ? "ac-3" : null;
+            const label = [language !== "und" && language, name, codec?.toUpperCase()].filter(Boolean).join(" · ");
+            return { track, label, language, codec, fallback: tag && !native(current, tag) };
+        }));
+        if (video !== current || active !== input || !audio.length) return;
+        const initial = Math.max(0, audio.indexOf(primary));
+        tracks.audio(entries, initial, async index => {
+            const token = ++selection;
+            nativeSound();
+            const { track, codec, fallback } = entries[index];
+            if (!fallback && index === initial) return;
+            try {
+                if (codec === "ac3" || codec === "eac3") {
+                    globalThis[Symbol.for("@mediabunny/ac3:workerUrl")] = "/ac3.worker.js";
+                    await (decoder ??= script("/ac3.js").then(() => window.MediabunnyAc3.registerAc3Decoder()));
+                }
+                if (!await track.canDecode()) throw Error();
+                if (selection === token) decode(track, codec);
+            } catch {
+                if (selection === token) {
+                    report("This audio track could not be decoded. Using browser audio.");
+                    tracks.resetAudio();
+                }
+            }
+        });
+    }
+
+    function decode(track, codec) {
+        sink = new window.Mediabunny.AudioBufferSink(track);
         context = new AudioContext();
         gain = context.createGain();
         gain.connect(context.destination);
         levels();
-        label = codec === "eac3" ? "E-AC-3" : "AC-3";
+        label = codec === "eac3" ? "E-AC-3" : codec === "ac3" ? "AC-3" : codec.toUpperCase();
         context.onstatechange = () => {
             report(label + " audio", context.state !== "running");
             sync();
@@ -131,10 +163,13 @@ export function createSound(report) {
         open(current, copy) {
             video = current;
             levels();
-            const mkv = /\.mkv$/i;
-            if (!mkv.test(copy.name) && !(copy.plex && mkv.test(new URL(copy.url).pathname))) return;
-            if (native(current, "ec-3") && native(current, "ac-3")) return;
-            prepare(current, copy).catch(() => failed(current));
+            if (copy.youtube) return;
+            tracks.open(current, copy);
+            const container = /\.(mkv|webm|mp4|m4v)$/i;
+            if (!container.test(copy.name) && !(copy.plex && container.test(new URL(copy.url).pathname))) return;
+            prepare(current, copy).catch(() => {
+                if (video === current && /\.mkv$/i.test(copy.name)) report("Couldn’t inspect audio tracks. Using browser audio.");
+            });
         },
         close, stop, sync,
         enable() { context?.resume().catch(() => report("Click to resume audio.", true)); },

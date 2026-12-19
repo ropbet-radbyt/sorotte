@@ -9,6 +9,56 @@ const note = text => { el("notice").textContent = text; };
 const localName = () => {
     try { return localStorage.getItem("sorotte.name"); } catch { return null; }
 };
+function read(storage, key) {
+    try { return JSON.parse(window[storage].getItem(key)); } catch { return null; }
+}
+function save(storage, key, value) {
+    try {
+        if (value === null) window[storage].removeItem(key);
+        else window[storage].setItem(key, JSON.stringify(value));
+    } catch { note("Browser storage unavailable. Changes apply until this page closes."); }
+}
+const preferences = read("localStorage", "sorotte.playback") || {};
+const settings = ["start", "buffering", "rewind", "forward", "slow", "threshold", "restore"];
+function displaySettings() {
+    for (const key of settings) {
+        const field = el(key);
+        if (field.type === "checkbox") field.checked = preferences[key] !== false;
+        else {
+            field.value = preferences[key] ?? (field.type === "number" ? "0.75" : field.options[0].value);
+            if (!field.value && field.tagName === "SELECT") field.selectedIndex = 0;
+        }
+    }
+}
+function configure() {
+    displaySettings();
+    call("configure", { start: el("start").value || null, buffering: el("buffering").value,
+        rewind: el("rewind").checked, forward: el("forward").checked, slow: el("slow").checked,
+        threshold: Number(el("threshold").value) || 0.75 });
+}
+function rememberSession() {
+    save("sessionStorage", "sorotte.session", preferences.restore !== false && joined ?
+        { ...identity, server: roomServer } : null);
+}
+function savePreferences() {
+    preferences.volume = player.sound.volume;
+    preferences.muted = player.sound.muted;
+    save("localStorage", "sorotte.playback", preferences);
+}
+el("settingsButton").onclick = () => { displaySettings(); el("settings").showModal(); };
+el("closeSettings").onclick = () => el("settings").close();
+el("preferences").onsubmit = event => {
+    event.preventDefault();
+    for (const key of settings) {
+        const field = el(key);
+        preferences[key] = field.type === "checkbox" ? field.checked : field.value;
+    }
+    savePreferences();
+    rememberSession();
+    configure();
+    el("settings").close();
+};
+let pendingStart, phaseTimer, receivedPlaylist = false;
 const params = new URLSearchParams(location.hash.slice(1));
 el("room").value = (params.get("room") || "").slice(0, 35);
 el("name").value = localName() || "Guest" + Math.floor(Math.random() * 9000 + 1000);
@@ -123,6 +173,19 @@ function seek(position) {
 
 function mediaEvents() {
     return {
+        attach(media) {
+            if (!connected()) return;
+            const initiate = Boolean(pendingStart && pendingStart === media.roomKey);
+            pendingStart = null;
+            const target = roomTarget();
+            const file = { name: target?.name || media.name, size: target?.size || media.size };
+            send(call("attach", { file, streaming: Boolean(media.plex), youtube: Boolean(media.youtube),
+                initiate, now: performance.now() / 1000 }));
+        },
+        detach() {
+            if (connected()) send(call("detach"));
+            el("tracks").hidden = true;
+        },
         title(media, text) {
             youtubeTitles.set(media.youtube, text);
             el("title").textContent = text;
@@ -180,6 +243,7 @@ function roster() {
         const label = textNode("div", file, "detail");
         label.title = file;
         person.append(textNode("div", name + (name === identity.name ? " (you)" : "")), label);
+        person.append(textNode("div", member.phase || "", "phase"));
         row.append(textNode("span", Array.from(name)[0]?.toUpperCase(), "avatar"), person,
             textNode("small", member.isReady ? "Ready" : "Not ready", member.isReady ? "yes" : ""));
         el("people").append(row);
@@ -189,6 +253,29 @@ function roster() {
         resolveCurrent();
     }
     setControls();
+}
+
+const phases = { loading: "Loading", prebuffering: "Buffering", rebuffering: "Buffering", seeking: "Seeking",
+    readyPaused: "Paused", playing: "Playing", ended: "Ended", failed: "Playback blocked" };
+function poll() {
+    if (!connected()) return;
+    const { reply, people, gate } = call("poll", { now: performance.now() / 1000 });
+    send(reply);
+    const hint = gate === "preparing" ? "Waiting for viewers" :
+        gate === "awaitingDecision" ? "Waiting for a start decision" : "";
+    if (el("gate").textContent !== hint) el("gate").textContent = hint;
+    let changed = false;
+    for (const [name, member] of members) {
+        const state = people[name];
+        const phase = phases[state?.phase] || "";
+        const ready = state?.ready ?? member.isReady;
+        if (phase !== member.phase || member.isReady !== ready) {
+            member.phase = phase;
+            member.isReady = ready;
+            changed = true;
+        }
+    }
+    if (changed) roster();
 }
 
 function requestRoster() {
@@ -207,6 +294,7 @@ function addToRoom(sources) {
     if (error) return note(error);
     if (!message) return;
     for (const [key, index] of added) copies.set(key, sources[index]);
+    if (!playlist.length) pendingStart = added[0][0];
     note("");
     send(message);
 }
@@ -234,14 +322,19 @@ function useCopies(sources) {
 
 function selectItem(index) {
     if (!connected()) return;
-    send(call("select", { index }));
+    const message = call("select", { index });
+    if (message) pendingStart = playlist[index].key;
+    send(message);
 }
 
 function followSelection() {
     const item = playlist[selected];
     if (!item) {
         cancelLookup();
-        if (player.selection?.youtube) retireMedia("");
+        if (player.selection?.roomKey) {
+            player.suspend();
+            retireMedia("");
+        }
         return;
     }
     if (item.key === player.selection?.roomKey) return;
@@ -264,7 +357,7 @@ function followSelection() {
 function roomTarget() {
     const item = playlist[selected];
     if (item?.youtube) return null;
-    if (!item && playlist.length) return null;
+    if (!item && (playlist.length || receivedPlaylist)) return null;
     const peers = [...members].filter(([name]) => name !== identity?.name).map(([, peer]) => peer.file);
     return roomVideo(item, peers);
 }
@@ -299,12 +392,20 @@ function resolveCurrent(skipLocal = false) {
     }
     cancelLookup();
     const request = lookup = { signature, controller: new AbortController() };
-    const hint = text => { el("sourceHint").textContent = request.hint = text; };
+    const hint = (text, failed = false) => {
+        el("retryMatch").hidden = !failed;
+        el("sourceHint").textContent = request.hint = text;
+    };
     const current = () => lookup === request && connected() && !player.selection;
     async function match() {
         hint("Checking your media folders…");
         let outcome = skipLocal ? {} : await folders.match(video, request.controller.signal);
         if (!current()) return;
+        const localReason = skipLocal ? "The local copy couldn’t play." :
+            folders.needsAccess ? "Allow folder access in Media sources to check all your folders." :
+            outcome.ambiguous ? "Several local copies match. Choose one to play." :
+            outcome.message || (video.conflict ? "Viewers have different copies. Check the file size." :
+                folders.count ? "No exact match in your scanned folders." : "No local folders configured.");
         if (source(Boolean(outcome.copy)) === "plex") {
             hint("Looking on " + library.server + "…");
             outcome = await library.find(video, request.controller.signal);
@@ -317,14 +418,13 @@ function resolveCurrent(skipLocal = false) {
             loadCopy(video, { ...outcome.copy, automatic: true });
             return;
         }
-        const message = outcome.message || (outcome.ambiguous ? "Several local files match. Choose a copy." :
-            folders.needsAccess ? "Allow folder access in Media sources to check for your copy." :
-                "No local match. Add a folder or connect Plex in Media sources, or open a copy.");
-        hint(message);
+        const message = localReason + " " + (library.server && outcome.message ?
+            outcome.message : "Open a copy, add a folder or connect Plex in Media sources.");
+        hint(message, true);
         if (library.server) library.present(video, { ...outcome, message });
     }
     match().catch(() => {
-        if (current()) hint("Couldn’t check your media. Check Media sources or open a copy.");
+        if (current()) hint("Couldn’t check your media. Check Media sources or open a copy.", true);
     });
 }
 
@@ -348,6 +448,7 @@ function openPlex() {
 function describeSelection() {
     const item = playlist[selected];
     el("retryYoutube").hidden = !item?.youtube;
+    if (item?.youtube) el("retryMatch").hidden = true;
     if (item?.youtube) {
         if (!player.selection) el("title").textContent = "YouTube";
         el("waiting").textContent = youtubeTitles.get(item.youtube) || item.name;
@@ -355,6 +456,7 @@ function describeSelection() {
         return;
     }
     const current = roomTarget();
+    if (!current) el("retryMatch").hidden = true;
     if (!player.selection) el("title").textContent = current ? "Waiting for your copy" : "No video selected";
     el("waiting").textContent = current?.name || (playlist.length ? "Choose a playlist item" : "Choose what to watch");
     el("choose").textContent = current || playlist.length ? "Open local copy" : "Open videos";
@@ -393,7 +495,43 @@ function showPlaylist() {
         el("items").append(row);
     }
     revealSelection();
+    if (el("listDialog").open) showEditor();
 }
+function editList(op, data) {
+    if (!connected()) return;
+    const messages = call(op, data);
+    el("editMessage").textContent = messages.length ? "" : "No edit available for this playlist.";
+    send(messages);
+}
+function showEditor() {
+    const rows = el("editRows");
+    rows.replaceChildren();
+    el("clearList").disabled = !playlist.length;
+    for (const [index, item] of playlist.entries()) {
+        const row = document.createElement("li");
+        row.setAttribute("aria-current", String(index === selected));
+        const name = youtubeTitles.get(item.youtube) || item.name;
+        row.append(textNode("span", (index + 1) + ". " + name));
+        for (const [label, direction] of [["↑", -1], ["↓", 1], ["Remove", 0]]) {
+            const button = textNode("button", label);
+            const to = index + direction;
+            button.disabled = to < 0 || to >= playlist.length;
+            button.setAttribute("aria-label", direction ? "Move " + name + (direction < 0 ? " up" : " down") : "Remove " + name);
+            button.onclick = () => editList(direction ? "move" : "delete", { index, to });
+            row.append(button);
+        }
+        rows.append(row);
+    }
+}
+el("manageList").onclick = () => {
+    el("editMessage").textContent = "";
+    showEditor();
+    el("listDialog").showModal();
+};
+el("clearList").onclick = () => { if (confirm("Remove all videos from the room playlist?")) editList("clear"); };
+el("undoList").onclick = () => editList("undo");
+el("closeList").onclick = () => el("listDialog").close();
+el("retryMatch").onclick = () => { cancelLookup(); resolveCurrent(); };
 
 function chat(message) {
     const log = el("log");
@@ -407,7 +545,9 @@ function chat(message) {
 
 function handle(message) {
     if (message.Error) {
+        pendingStart = null;
         const error = message.Error.message || "The server rejected this request.";
+        if (el("listDialog").open) el("editMessage").textContent = error;
         if (!joined) leave(error);
         else note(error);
         return;
@@ -417,6 +557,9 @@ function handle(message) {
         identity = { name: hello.username, room: hello.room.name };
         features = hello.features || {};
         joined = true;
+        rememberSession();
+        clearInterval(phaseTimer);
+        phaseTimer = setInterval(poll, 200);
         haveRoster = false;
         reconnects = 0;
         clearTimeout(joining);
@@ -433,6 +576,7 @@ function handle(message) {
         history.replaceState(null, "", location.pathname + "#" + invite);
         document.title = identity.room + " · Sorotte";
         send(call("list"));
+        if (player.selection && player.selection.roomKey === playlist[selected]?.key) mediaEvents().attach(player.selection);
         followSelection();
         shareMedia();
         setControls();
@@ -441,6 +585,7 @@ function handle(message) {
     if (message.playlist) {
         playlist = message.playlist.items;
         selected = message.playlist.index;
+        if (playlist.length) receivedPlaylist = true;
         showPlaylist();
         if (joined) followSelection();
         setControls();
@@ -469,7 +614,8 @@ function connect() {
     joining = setTimeout(() => current.close(), roomServer === "local" ? 10000 : 45000);
     current.onopen = () => {
         if (socket !== current) return;
-        send(call("join", identity));
+        send(call("join", { ...identity, reconnect: reconnects > 0 }));
+        configure();
     };
     current.onmessage = event => {
         if (socket !== current) return;
@@ -483,6 +629,12 @@ function connect() {
         clearTimeout(joining);
         if (!joined && !reconnects) return leave("Could not join. Check the Sorotte server and try again.");
         joined = false;
+        clearInterval(phaseTimer);
+        pendingStart = null;
+        playlist = [];
+        selected = null;
+        haveRoster = false;
+        showPlaylist();
         cancelLookup();
         player.suspend();
         members.clear();
@@ -490,7 +642,9 @@ function connect() {
         el("connection").textContent = "Reconnecting…";
         el("connection").classList.add("offline");
         if (player.media) el("status").textContent = "Paused until the room reconnects";
-        retry = setTimeout(connect, Math.min(10000, 500 * 2 ** reconnects++));
+        const delay = call("retry", { attempt: ++reconnects });
+        if (delay == null) return leave("Couldn’t reconnect. Check the server and join again.");
+        retry = setTimeout(connect, delay * 1000);
     };
 }
 
@@ -502,12 +656,17 @@ function leave(error = "") {
     socket = null;
     reconnects = 0;
     joined = false;
+    clearInterval(phaseTimer);
+    pendingStart = null;
+    rememberSession();
+    el("listDialog").close();
     cancelLookup();
     player.suspend();
     player.unload();
     sourcesChanged();
     members.clear();
     copies.clear();
+    receivedPlaylist = false;
     youtubeTitles.clear();
     el("youtubeDialog").close();
     playlist = [];
@@ -582,12 +741,13 @@ el("youtubeForm").onsubmit = event => {
         el("youtubeError").textContent = "Wait for the room to reconnect.";
         return;
     }
-    const { message, error } = call("addYoutube", { url: el("youtubeUrl").value.trim() });
+    const { message, error, added } = call("addYoutube", { url: el("youtubeUrl").value.trim() });
     if (!message) {
         el("youtubeError").textContent = error || "You cannot change this room’s playlist.";
         return;
     }
     el("youtubeDialog").close();
+    if (!playlist.length) pendingStart = added[0][0];
     note("");
     send(message);
 };
@@ -608,12 +768,14 @@ el("position").oninput = () => { dragging = true; };
 el("position").onchange = event => { dragging = false; seek(Number(event.target.value)); };
 el("mute").onclick = () => {
     player.sound.muted = !player.sound.muted;
+    savePreferences();
     if (!player.sound.muted) player.sound.enable();
     el("mute").textContent = player.sound.muted ? "Unmute" : "Mute";
 };
 el("volume").oninput = event => {
     player.sound.volume = Number(event.target.value);
     player.sound.muted = false;
+    savePreferences();
     player.sound.enable();
     el("mute").textContent = "Mute";
 };
@@ -624,7 +786,7 @@ el("full").onclick = async () => {
     } catch { note("Fullscreen is unavailable in this browser."); }
 };
 document.addEventListener("keydown", event => {
-    if (!joined || !player.media || el("library").open || el("sources").open || el("youtubeDialog").open || event.altKey || event.ctrlKey || event.metaKey ||
+    if (!joined || !player.media || document.querySelector("dialog[open]") || event.altKey || event.ctrlKey || event.metaKey ||
         event.target.closest("input,button,select,a")) return;
     if (event.key === " ") toggle();
     else if (event.key === "ArrowLeft") seek(player.video.currentTime - 10);
@@ -664,6 +826,15 @@ if (player) {
     try {
         await loadServerChoice();
         el("connect").disabled = false;
+        if (Number.isFinite(preferences.volume)) player.sound.volume = Math.max(0, Math.min(1, preferences.volume));
+        player.sound.muted = preferences.muted === true;
+        el("volume").value = player.sound.volume;
+        const saved = read("sessionStorage", "sorotte.session");
+        if (preferences.restore !== false && saved?.room === el("room").value &&
+            saved.server === el("roomServer").value && performance.getEntriesByType("navigation")[0]?.type === "reload") {
+            el("name").value = saved.name;
+            el("join").requestSubmit();
+        }
     } catch {
         el("joinError").textContent = "Could not load the Sorotte server. Reload the page and try again.";
     }

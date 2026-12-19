@@ -276,6 +276,15 @@ async function fromPlex(local, account, target) {
     const peer = await join(account, target, "QASecond", false, true);
     mark("automatic Plex to Plex match");
     await loaded(peer, target, "Plex");
+    if (process.env.WEB_QA_TEXT_TRACK === "1") {
+        mark("embedded text over Plex");
+        await peer.waitForFunction(() => document.querySelector("#subtitleTrack").options.length > 1);
+        await peer.selectOption("#subtitleTrack", "1");
+        await peer.waitForFunction(() => Array.from(document.querySelector("video").textTracks)
+            .some(t => t.mode === "showing" && t.cues?.length));
+        await peer.selectOption("#subtitleTrack", "");
+        console.log("Passed private Plex text track");
+    }
     await sync(host, peer);
     console.log("Passed Plex to Plex");
     await peer.close();
@@ -286,7 +295,7 @@ async function fromPlex(local, account, target) {
     try {
         await loaded(guest, target, "Local ·");
     } catch (error) {
-        if ((await guest.textContent("#sourceHint")).startsWith("No local match.")) {
+        if (await guest.isVisible("#retryMatch")) {
             console.error("Playlist arrived but the folder scan found no local match. Same basename",
                 target.match.name === target.name);
         }

@@ -169,3 +169,26 @@ header:has(#roomBar:not([hidden])){height:auto;flex-wrap:wrap;padding:12px 0}
 #volume{display:none}
 #mute{margin-left:auto}
 }
+
+#settings,#listDialog{width:min(510px,94vw);max-height:90dvh;overflow:auto}
+#settings p,#listDialog p{margin-top:10px;font-size:14px}
+#settings fieldset{margin:22px 0 0;border:1px solid var(--line);border-radius:12px;padding:8px 16px 18px}
+#settings label:has([type=checkbox]){display:flex;align-items:center;gap:9px;margin-top:12px;font-weight:400}
+#settings input[type=checkbox]{width:auto;accent-color:var(--mint)}
+#settings .primary{width:100%;margin-top:16px}
+#settings label{margin-top:13px}
+#settings input:not([type=checkbox]),#settings select{padding:8px 12px}
+#settings fieldset{margin-top:14px}
+#settings label:has([type=checkbox]){margin-top:8px}
+#gate{color:var(--mint)}
+#editRows{padding:0;max-height:52vh;overflow:auto;margin:16px 0}
+#editRows li{padding:10px 0;border-bottom:1px solid var(--line);gap:5px}
+#editRows li[aria-current=true]{color:var(--mint)}
+#editRows span{flex:1;overflow-wrap:anywhere}
+#editRows button{padding:6px 9px}
+#tracks{align-items:end;margin-top:12px;flex-wrap:wrap}
+#tracks label{min-width:0;flex:1 1 140px;margin:0;color:var(--soft);font-size:13px}
+#tracks select{padding:9px;color:var(--light);text-overflow:ellipsis}
+#tracks button{font-size:13px}
+.phase{font-size:12px;color:var(--mint)}
+@media(max-width:670px){header{height:auto;padding:12px 0;flex-wrap:wrap;gap:6px}header button{font-size:13px;padding:7px}#roomBar{margin-left:auto}}

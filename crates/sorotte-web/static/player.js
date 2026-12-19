@@ -24,6 +24,7 @@ export async function createPlayer(video, events) {
     let restarts = 0;
     let timer = 0;
     let blocked = false;
+    let reportedBlock = false;
     let loaded = false;
     let waiting = false;
 
@@ -50,7 +51,11 @@ export async function createPlayer(video, events) {
             const captured = epoch;
             try {
                 switch (tag) {
-                    case action.pause: video.pause(); break;
+                    case action.pause:
+                        // Pausing an already cued embed discards the pending
+                        // seek when a blocked viewer enables playback.
+                        if (!video.paused) video.pause();
+                        break;
                     case action.play:
                         video.play().catch(error => reject(id, error, captured));
                         break;
@@ -92,7 +97,13 @@ export async function createPlayer(video, events) {
     }
 
     function observe() {
-        if (!loaded || !target || blocked) return;
+        if (!loaded || !target) return;
+        if (blocked) {
+            if (!reportedBlock) core.sample(now(), video.currentTime, 9, 1, restarts, 0);
+            reportedBlock = true;
+            return;
+        }
+        reportedBlock = false;
         if (media.youtube && watchYouTube()) return;
         let ahead = 0;
         for (let i = 0; i < video.buffered.length; i++) {
@@ -101,8 +112,9 @@ export async function createPlayer(video, events) {
                 break;
             }
         }
-        const buffering = !video.seeking && !video.paused && (waiting || video.readyState < 3);
-        const flags = Number(video.paused) | (video.seeking ? 2 : 0) | (buffering ? 4 : 0);
+        const buffering = !video.seeking && !video.ended && (waiting || video.readyState < 3);
+        const flags = Number(video.paused) | (video.seeking ? 2 : 0) | (buffering ? 4 : 0) |
+            (video.ended ? 16 : 0) | (!media.youtube && !video.seekable.length ? 32 : 0);
         core.sample(now(), video.currentTime, flags, video.playbackRate, restarts, ahead);
         drain();
         if (waiting) sound.stop();
@@ -127,29 +139,30 @@ export async function createPlayer(video, events) {
         observe();
     }
 
-    function reset({ retryBlocked = false } = {}) {
+    function reset({ retryBlocked = false, detach = false } = {}) {
         epoch++;
         core.reset_watch(false);
         restarts = 0;
-        blocked = false;
+        blocked = reportedBlock = false;
         waiting = false;
         sound.stop();
         // A blocked embed may still be cued. Sending pause before retrying
         // can asynchronously replace the new cue with the old position.
         if (!retryBlocked || !video.paused) video.pause();
         video.playbackRate = 1;
-        core.reset(Boolean(media?.plex), Boolean(media?.youtube));
+        if (media && !detach) events.attach(media);
         events.blocked(false);
     }
 
     function suspend() {
         target = null;
-        reset();
+        reset({ detach: true });
         clearInterval(timer);
     }
 
     function unload() {
-        reset();
+        reset({ detach: true });
+        if (media) events.detach();
         sound.close();
         clearInterval(timer);
         loaded = false;

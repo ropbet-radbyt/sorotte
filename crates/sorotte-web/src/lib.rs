@@ -18,30 +18,37 @@ pub extern "C" fn part_page_complete(rows: usize, total: f64, size: f64) -> bool
     sorotte_plex::complete_part_search_page(rows, count(total), count(size))
 }
 
-use sorotte_player_api::{PlayerPlaybackTelemetryUpdate, PlayerTransportPhase};
-use std::{cell::RefCell, collections::VecDeque};
-
+use browser::BROWSER;
 use sorotte_client_core::{
-    CoordinatorCommandId, CoordinatorPlayerCommand as Command, DesiredRoomPlayback,
-    DesiredRoomPlaybackUpdateKind, LogicalMediaId, MediaTransportKind, PlaybackCoordinator,
-    PlaybackCoordinatorAction as Action, PlaybackCoordinatorConfig, PlayerTransportObservation,
-    RecoveryPolicy,
+    CoordinatorCommandId, CoordinatorPlayerCommand as Command, MediaTransportKind,
+    PlaybackCoordinatorAction as Action, PlaybackCoordinatorConfig, RecoveryPolicy,
+    logical_media_id_for_local_file_update,
 };
+use sorotte_player_api::{
+    LocalFileUpdate, PlayerPlaybackTelemetryUpdate, PlayerTimelineKind, PlayerTransportPhase,
+    PlayerTransportTelemetryUpdate,
+};
+use std::collections::VecDeque;
 
-// The IFrame API reports positions intermittently and only offers preset rates.
 const YOUTUBE_DRIFT_SECONDS: f64 = 0.5;
 
+#[derive(Default)]
 struct Viewer {
-    player: PlaybackCoordinator,
     youtube: bool,
-    generation: u64,
-    revision: u64,
-    paused: Option<bool>,
+    attached: bool,
+    now: f64,
     outbox: VecDeque<Action>,
 }
 
-impl Viewer {
-    fn new(streaming: bool, youtube: bool) -> Self {
+impl browser::Browser {
+    fn attach(
+        &mut self,
+        file: matching::Media,
+        streaming: bool,
+        youtube: bool,
+        initiate: bool,
+        now: f64,
+    ) {
         // The browser asks to correct a delayed pause at 180 ms. The default
         // 350 ms desktop tolerance would mark that request complete too early.
         let mut config = PlaybackCoordinatorConfig {
@@ -55,50 +62,53 @@ impl Viewer {
             config.recovery_policy = RecoveryPolicy::StayClosest;
             config.negligible_lag_seconds = YOUTUBE_DRIFT_SECONDS;
         }
-        let mut player = PlaybackCoordinator::new(config);
+        self.runtime.set_playback_coordinator_config(config);
         let kind = if streaming || youtube {
             MediaTransportKind::NetworkVod
         } else {
             MediaTransportKind::LocalFile
         };
-        // Media is scoped by instance reset. Paths and Plex URLs stay in the browser.
-        let generation = player
-            .prepare_media(LogicalMediaId::new("selection").unwrap(), kind, 0.0)
-            .media_generation;
-        Self {
-            player,
+        let logical_id = logical_media_id_for_local_file_update(&LocalFileUpdate {
+            name: file.name,
+            size_bytes: file.size,
+            duration_seconds: file.duration,
+            path: None,
+        });
+        self.viewer = Viewer {
             youtube,
-            generation,
-            revision: 0,
-            paused: None,
-            outbox: VecDeque::new(),
+            attached: true,
+            now,
+            ..Default::default()
+        };
+        self.runtime.reset_playback_transport_adapter_epoch(now);
+        if initiate {
+            self.runtime.prepare_playback_media(logical_id, kind, now);
+        } else {
+            self.runtime
+                .prepare_playback_media_for_room_participation(logical_id, kind, now);
         }
+        self.runtime.observe_direct_player(
+            PlayerTransportTelemetryUpdate {
+                media_generation: Some(1.into()),
+                phase: Some(PlayerTransportPhase::Loading),
+                ..Default::default()
+            },
+            now,
+        );
     }
 
-    fn room(&mut self, now: f64, position: f64, paused: bool, seek: bool) {
-        if !position.is_finite() || position < 0.0 || !now.is_finite() {
+    fn room(&mut self, now: f64, position: f64, seek: bool) {
+        if !self.viewer.attached || !position.is_finite() || position < 0. || !now.is_finite() {
             return;
         }
-        if seek || self.paused != Some(paused) {
-            self.revision += 1;
-            self.paused = Some(paused);
-        }
-        self.outbox
-            .extend(self.player.update_desired_room_state_with_kind(
-                DesiredRoomPlayback {
-                    media_generation: self.generation,
-                    state_revision: self.revision,
-                    paused,
-                    anchor_position_seconds: position,
-                    anchor_observed_at_seconds: now,
-                    force_seek: seek,
-                },
-                if seek {
-                    DesiredRoomPlaybackUpdateKind::ExplicitSeek
-                } else {
-                    DesiredRoomPlaybackUpdateKind::Ordinary
-                },
-            ));
+        self.viewer.now = now;
+        let epoch = self.runtime.playback_transport_adapter_epoch();
+        let mut session = self.runtime.session_mut();
+        session.mark_pending_playlist_index_reset_physical_effect_applied(epoch);
+        session.complete_pending_playlist_index_reset_for_attachment(epoch);
+        self.viewer
+            .outbox
+            .extend(self.runtime.reconcile_direct_player(now, position, seek));
     }
 
     fn sample(
@@ -113,15 +123,23 @@ impl Viewer {
         let paused = flags & 1 != 0;
         let seeking = flags & 2 != 0;
         let waiting = flags & 4 != 0;
-        browser::BROWSER.with_borrow_mut(|app| {
-            app.session.apply_player_playback_telemetry_update(
+        if !self.viewer.attached {
+            return;
+        }
+        self.viewer.now = now;
+        self.runtime
+            .session_mut()
+            .apply_player_playback_telemetry_update(
                 &PlayerPlaybackTelemetryUpdate::default()
                     .with_paused(paused)
                     .with_position_seconds(position)
                     .with_playback_rate(rate),
             );
-        });
-        let phase = if seeking {
+        let phase = if flags & 8 != 0 {
+            PlayerTransportPhase::Failed
+        } else if flags & 16 != 0 {
+            PlayerTransportPhase::Ended
+        } else if seeking {
             PlayerTransportPhase::Seeking
         } else if waiting {
             PlayerTransportPhase::Rebuffering
@@ -130,31 +148,25 @@ impl Viewer {
         } else {
             PlayerTransportPhase::Playing
         };
-        let observation = PlayerTransportObservation::new(self.generation, now)
-            .with_phase(phase)
-            .with_position(position)
-            .with_logical_pause(paused)
-            .with_cache_pause(waiting)
-            .with_seeking(seeking)
-            .with_seekable(true)
-            .with_playback_rate(rate)
-            .with_restart_sequence(restarts.into())
-            .with_buffered_ahead_seconds(buffered);
-        self.outbox.extend(self.player.observe(observation));
-        self.outbox.extend(self.player.tick(now));
+        let observation = PlayerTransportTelemetryUpdate {
+            media_generation: Some(1.into()),
+            phase: Some(phase),
+            position_seconds: Some(position),
+            logical_pause: Some(paused),
+            paused_for_cache: Some(waiting),
+            seeking: Some(seeking),
+            seekable: Some(flags & 32 == 0),
+            playback_rate: Some(rate),
+            playback_restart_sequence: Some(restarts.into()),
+            buffered_ahead_seconds: Some(buffered),
+            timeline_kind: Some(PlayerTimelineKind::Vod),
+            eof_reached: Some(flags & 16 != 0),
+            ..Default::default()
+        };
+        self.viewer
+            .outbox
+            .extend(self.runtime.observe_direct_player(observation, now));
     }
-}
-
-thread_local! {static VIEWER: RefCell<Viewer> = RefCell::new(Viewer::new(false, false));}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn reset(streaming: bool, youtube: bool) {
-    VIEWER.with_borrow_mut(|v| *v = Viewer::new(streaming, youtube))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn room(now: f64, position: f64, paused: bool, seek: bool) {
-    VIEWER.with_borrow_mut(|v| v.room(now, position, paused, seek))
 }
 
 #[unsafe(no_mangle)]
@@ -166,11 +178,15 @@ pub extern "C" fn sample(
     restarts: u32,
     buffered: f64,
 ) {
-    VIEWER.with_borrow_mut(|v| v.sample(now, position, flags, rate, restarts, buffered))
+    BROWSER.with_borrow_mut(|v| v.sample(now, position, flags, rate, restarts, buffered))
 }
 
 fn can_correct() -> bool {
-    VIEWER.with_borrow(|v| !v.player.ordinary_correction_blocked())
+    BROWSER.with_borrow(|v| {
+        !v.runtime
+            .playback_coordination_snapshot()
+            .ordinary_correction_blocked
+    })
 }
 
 /// Use the desktop desync policy between explicit seeks. During a media
@@ -188,25 +204,30 @@ pub extern "C" fn align(
     let mut position = desired;
     let mut rate = 0.0;
     if !seek && can_correct() {
-        let youtube = VIEWER.with_borrow(|v| v.youtube);
+        let youtube = BROWSER.with_borrow(|v| v.viewer.youtube);
         let drift = (current - desired).abs();
         if (settle && drift > 0.18) || (youtube && playing && drift > YOUTUBE_DRIFT_SECONDS) {
             seek = true;
         } else if !paused {
             browser::BROWSER.with_borrow_mut(|app| {
-                let session = &mut app.session;
+                let session = app.runtime.session();
                 let Some(mut state) = session.current_room_playstate().cloned() else {
                     return;
                 };
                 state.position = Some(desired);
-                for action in session.runtime_actions_for_desync_correction_against_room_playstate(
-                    state,
-                    now,
-                    current,
-                    session.local_can_control().unwrap_or(false),
-                    false,
-                    !youtube,
-                ) {
+                let can_control = session.local_can_control().unwrap_or(false);
+                for action in app
+                    .runtime
+                    .session_mut()
+                    .runtime_actions_for_desync_correction_against_room_playstate(
+                        state,
+                        now,
+                        current,
+                        can_control,
+                        false,
+                        !youtube,
+                    )
+                {
                     match action {
                         sorotte_client_core::ClientRuntimeAction::SetPosition(p) => {
                             position = p;
@@ -219,14 +240,14 @@ pub extern "C" fn align(
             });
         }
     }
-    room(now, position, paused, seek);
+    BROWSER.with_borrow_mut(|app| app.room(now, position, seek));
     rate
 }
 
 // Action tags correspond to the dispatch loop in player.js.
 #[unsafe(no_mangle)]
 pub extern "C" fn action() -> u32 {
-    VIEWER.with_borrow(|v| match v.outbox.front() {
+    BROWSER.with_borrow(|v| match v.viewer.outbox.front() {
         None => 0,
         Some(Action::Execute { command, .. }) => match command {
             Command::SetPaused(true) => 1,
@@ -241,7 +262,7 @@ pub extern "C" fn action() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn argument() -> f64 {
-    VIEWER.with_borrow(|v| match v.outbox.front() {
+    BROWSER.with_borrow(|v| match v.viewer.outbox.front() {
         Some(Action::Execute {
             command: Command::SetPosition(p) | Command::SetPlaybackRate(p),
             ..
@@ -252,9 +273,13 @@ pub extern "C" fn argument() -> f64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dispatch() -> u64 {
-    VIEWER.with_borrow_mut(|v| match v.outbox.pop_front() {
+    BROWSER.with_borrow_mut(|v| match v.viewer.outbox.pop_front() {
         Some(Action::Execute { command_id, .. }) => {
-            v.player.command_accepted(command_id);
+            v.runtime.report_external_coordinator_command_dispatch(
+                command_id,
+                Ok(()),
+                v.viewer.now,
+            );
             command_id.get()
         }
         _ => 0,
@@ -263,14 +288,57 @@ pub extern "C" fn dispatch() -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn failed(id: u64, now: f64) {
-    VIEWER.with_borrow_mut(|v| {
-        v.player.command_failed(CoordinatorCommandId::new(id), now);
+    BROWSER.with_borrow_mut(|v| {
+        v.runtime.report_external_coordinator_command_dispatch(
+            CoordinatorCommandId::new(id),
+            Err(sorotte_player_api::PlayerError::Unsupported("playback")),
+            now,
+        );
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn reset(streaming: bool, youtube: bool) {
+        BROWSER.with_borrow_mut(|app| {
+            *app = browser::Browser::default();
+            app.runtime
+                .session_mut()
+                .initialize_local_identity("A".into(), "Room".into());
+            app.runtime.session_mut().mark_awaiting_hello();
+            app.runtime
+                .session_mut()
+                .apply_protocol_message_at(
+                    sorotte_protocol::ProtocolMessage::hello(sorotte_protocol::HelloPayload::new(
+                        "A", "Room", "1.7.5",
+                    )),
+                    0.,
+                )
+                .unwrap();
+            app.attach(
+                serde_json::from_str(r#"{"name":"video"}"#).unwrap(),
+                streaming,
+                youtube,
+                false,
+                0.,
+            );
+        });
+    }
+    fn room(now: f64, position: f64, paused: bool, seek: bool) {
+        BROWSER.with_borrow_mut(|app| {
+            app.runtime.receive_direct_state(
+                sorotte_protocol::StatePayload::new().with_playstate(
+                    sorotte_protocol::PlaystatePayload::new()
+                        .with_position(position)
+                        .with_paused(paused)
+                        .with_do_seek(seek),
+                ),
+                now,
+            );
+            app.room(now, position, seek);
+        });
+    }
     fn drain() -> Vec<(u32, f64)> {
         let mut result = Vec::new();
         while action() != 0 {

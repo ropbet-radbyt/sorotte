@@ -117,7 +117,14 @@ pub fn browser_hello(line: &str) -> Option<HelloPayload> {
     let ProtocolMessage::Hello(message) = messages.pop()? else {
         return None;
     };
-    if !messages.is_empty() || !message.hello.extra.is_empty() {
+    // Only the gateway may supply a server password. The browser may
+    // return its own server-issued readiness token on a replacement socket.
+    if !messages.is_empty()
+        || message.hello.extra.iter().any(|(key, value)| {
+            key != sorotte_protocol::SOROTTE_READINESS_RECONNECT_TOKEN
+                || !value.as_str().is_some_and(|token| !token.is_empty())
+        })
+    {
         return None;
     }
     Some(message.hello)
@@ -216,6 +223,12 @@ mod tests {
             r#""username":"Web""#,
             r#""username":"Web","password":"token""#,
         );
+        let reconnect = with_password.replace(
+            "password",
+            sorotte_protocol::SOROTTE_READINESS_RECONNECT_TOKEN,
+        );
+        assert!(browser_hello(&reconnect).is_some());
+        assert!(browser_hello(&reconnect.replace(r#""token""#, "true")).is_none());
         assert!(browser_hello(&with_password).is_none());
         assert!(login_response(&with_password).is_err());
         assert!(

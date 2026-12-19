@@ -70,18 +70,19 @@ async function sameSize(target, roots, signal) {
     }
     await Promise.all(Array.from({ length: 12 }, worker));
     signal?.throwIfAborted();
-    return incomplete ? [] : hits;
+    return incomplete ? null : hits;
 }
 
 export async function localMatch(target, roots, signal, probe = durationMillis) {
     const copies = [], files = [];
+    let unreadable = false;
     const names = new Set((target.aliases?.length ? target.aliases : [target.name]).map(fold));
     for (const [order, root] of roots.entries()) {
         for (const key of names) {
             for (const { entry, depth } of root.index.get(key) || []) {
                 let file;
                 try { file = entry.getFile ? await entry.getFile() : entry; }
-                catch { continue; }
+                catch { unreadable = true; continue; }
                 const { name, size } = file;
                 files.push({ name, size, root: order, depth });
                 copies.push({ file, name, size, folder: root.name });
@@ -90,15 +91,21 @@ export async function localMatch(target, roots, signal, probe = durationMillis) 
     }
     const match = call("local", { target, files });
     if (match.index != null) return { copy: copies[match.index] };
-    if (!match.trySize) return match;
+    if (match.ambiguous || target.conflict) return match;
+    const miss = unreadable ? { message: "A matching file couldn’t be opened. Rescan its folder." } :
+        files.length ?
+            { message: "The filename matches, but the file size differs." } : match;
+    if (!match.trySize) return miss;
     const hits = await sameSize(target, roots, signal);
-    if (!hits.length) return {};
+    if (!hits) return { message: "Some files couldn’t be checked. Rescan the folder before matching by size." };
+    if (!hits.length) return miss;
     const duration = hits.length === 1 ? await probe(hits[0].file, signal) : 0;
     signal?.throwIfAborted();
     const fallback = call("local", { target, files: hits.map(({ file, depth, order }) => ({
         name: file.name, size: file.size, root: order, depth, duration,
     })) });
-    if (fallback.index == null) return fallback;
+    if (fallback.index == null) return fallback.ambiguous ? fallback :
+        { message: duration ? "The file size matches, but the duration differs." : "Couldn’t verify the duration of a possible match." };
     const { file, order } = hits[fallback.index];
     return { copy: { file, name: file.name, size: file.size, folder: roots[order].name } };
 }
@@ -352,6 +359,7 @@ export function createFolders(changed) {
 
     return {
         get busy() { return restoring || adding > 0 || roots.some(root => root.busy || root.removing); },
+        get count() { return roots.length; },
         get needsAccess() { return roots.some(root => root.needsAccess); },
         match: (target, signal) => localMatch(target, roots, signal),
     };

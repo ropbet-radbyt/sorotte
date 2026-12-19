@@ -12,6 +12,7 @@
   <header>
     <div class="brand"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M3 4Q3 1 6 3L26 14Q30 16 26 18L6 29Q3 31 3 28Z"/><path d="M13 4Q13 1 16 3L33 14Q37 16 33 18L16 29Q13 31 13 28Z"/></svg>Sorotte</div>
     <button id="manageSources">Media sources</button>
+    <button id="settingsButton" class="quiet">Settings</button>
     <div id="roomBar" hidden>
       <span id="connection" role="status"></span>
       <button id="leave" class="quiet">Leave room</button>
@@ -45,6 +46,7 @@
               <h2 id="waiting">Choose what to watch</h2>
               <p id="sourceHint">Open one or more videos to start the room playlist. Everyone plays their own copy. File names, sizes and durations are shared.</p>
               <div class="actions">
+                <button id="retryMatch" hidden>Retry match</button>
                 <button class="primary" id="choose">Open videos</button>
                 <button class="plex">Browse Plex</button>
                 <button class="youtube">Add YouTube</button>
@@ -69,6 +71,7 @@
           </div>
           <div class="heading">
             <div class="media"><h2 id="title">No video selected</h2><p id="status" role="status"></p></div>
+            <small id="gate" role="status"></small>
             <button id="ready" aria-pressed="false" disabled>Ready</button>
           </div>
           <div class="actions" id="sourceBar" hidden>
@@ -80,6 +83,12 @@
           </div>
           <input id="file" type="file" multiple accept="video/*,.mp4,.mkv,.m4v,.webm,.mov,.ogv" hidden>
           <input id="moreFiles" type="file" multiple accept="video/*,.mp4,.mkv,.m4v,.webm,.mov,.ogv" hidden>
+          <div class="actions" id="tracks" hidden>
+            <label>Audio<select id="audioTrack"></select></label>
+            <label>Subtitles<select id="subtitleTrack"></select></label>
+            <button id="addSubtitle">Open subtitles</button>
+            <input type="file" id="subtitleFile" accept=".srt,.vtt,.ass,.ssa" hidden>
+          </div>
           <p id="notice" role="alert"></p>
         </div>
         <aside>
@@ -87,6 +96,7 @@
             <div class="section-title"><h2>Room playlist</h2><span id="itemCount"></span></div>
             <ol id="items" aria-label="Room playlist"></ol>
             <div class="actions">
+              <button id="manageList">Edit</button>
               <button id="addFiles">Add videos</button>
               <button id="addPlex">Add from Plex</button>
               <button class="youtube">Add YouTube</button>
@@ -104,6 +114,35 @@
       </div>
     </section>
   </main>
+  <dialog id="listDialog" aria-labelledby="listTitle">
+    <div class="heading"><h2 id="listTitle">Edit room playlist</h2><button id="closeList">Done</button></div>
+    <p>Changes apply to everyone in the room.</p>
+    <ol id="editRows"></ol>
+    <div class="actions"><button id="undoList">Undo edit</button><button id="clearList">Clear playlist</button></div>
+    <p id="editMessage" role="status"></p>
+  </dialog>
+  <dialog id="settings" aria-labelledby="settingsTitle">
+    <form id="preferences">
+      <div class="heading"><h2 id="settingsTitle">Playback settings</h2><button type="button" class="quiet" id="closeSettings">Cancel</button></div>
+      <p>Saved in this browser. Room policies apply to videos you start.</p>
+      <label>Coordinated start<select id="start">
+        <option value="">Manual playback</option><option value="allEligible">Wait for everyone eligible</option>
+        <option value="quorum">Wait for 75% of eligible viewers</option><option value="controller">Wait for the controller</option>
+      </select></label>
+      <label>When someone buffers<select id="buffering">
+        <option value="independent">Keep the room playing</option><option value="pauseAnyEligible">Pause for any eligible viewer</option>
+        <option value="pauseController">Pause for the controller</option><option value="quorum">Require 75% ready</option>
+      </select></label>
+      <fieldset><legend>Keep my player in sync</legend>
+        <label><input type="checkbox" id="rewind" checked> Rewind when too far ahead</label>
+        <label><input type="checkbox" id="forward" checked> Skip ahead when too far behind</label>
+        <label><input type="checkbox" id="slow" checked> Slow down to correct small differences</label>
+        <label>Slow down when ahead by (seconds)<input type="number" min="0.2" max="5" step="0.05" id="threshold" required value="0.75"></label>
+      </fieldset>
+      <label class="check"><input type="checkbox" id="restore" checked> Rejoin this room when I reload the tab</label>
+      <button class="primary">Save settings</button>
+    </form>
+  </dialog>
   <dialog id="youtubeDialog" aria-labelledby="youtubeTitle">
     <div class="heading"><h2 id="youtubeTitle">Add a YouTube video</h2><button class="quiet" id="closeYoutube">Cancel</button></div>
     <form id="youtubeForm">
