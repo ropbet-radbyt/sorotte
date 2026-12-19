@@ -88,8 +88,8 @@ class WebVerificationTests(unittest.TestCase):
         public = self.simulate(["--live"], None)
         self.assertFalse(set(public["scenarios"]).intersection(runner.PRIVATE))
         with mock.patch.dict(os.environ, {"BRAVE": "browser"}):
-            report = self.simulate(["--only", "live-server", "live-plex"], "live-plex")
-        self.assertEqual([r["name"] for r in report["results"]], ["live-server", "live-plex"])
+            report = self.simulate(["--only", "live-server", "live-plex", "live-hosted"], "live-plex")
+        self.assertEqual([r["name"] for r in report["results"]], ["live-server", "live-plex", "live-hosted"])
         self.assertEqual(report["live_failures"], ["live-plex"])
         self.assertEqual(report["local_failures"], [])
 

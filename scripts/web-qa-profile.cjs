@@ -20,16 +20,39 @@ async function checkGateway(server) {
     }
 }
 
+// Hosted tests are a separate opt-in. Pin the site and reject redirects
+// before opening any saved profile or selecting media from disk.
+async function checkHosted(site) {
+    const url = new URL(site);
+    if (url.protocol !== "https:" || url.origin !== site) throw Error("Expected a canonical HTTPS origin");
+    const response = await fetch(site + "/", { redirect: "error", signal: AbortSignal.timeout(10000) });
+    if (!response.ok || !response.headers.get("content-security-policy")?.includes("wss://" + url.host) ||
+        !(await response.text()).includes('name="sorotte-player"')) throw Error("Unexpected hosted gateway");
+}
+
 async function profile(headless = true) {
     return chromium.launchPersistentContext(path.join(base, "Brave"), options(headless));
 }
 
 async function setup(server, folder) {
-    if (!server && !folder) ({ server, folder } = JSON.parse(fs.readFileSync(settings)));
-    await checkGateway(server);
-    if (!path.isAbsolute(folder) || !fs.statSync(folder).isDirectory()) throw Error("Invalid folder");
+    const saved = fs.existsSync(settings) ? JSON.parse(fs.readFileSync(settings)) : {};
+    // A new destination must be given its own approved folder explicitly.
+    if (server === "--hosted") {
+        server = saved.hosted;
+        folder = saved.hostedFolder;
+    } else if (!server && !folder) {
+        server = saved.server;
+        folder = saved.folder;
+    }
+    const hosted = server?.startsWith("https://");
+    const site = hosted ? server : origin;
+    if (!server || !folder || !path.isAbsolute(folder) || !fs.statSync(folder).isDirectory()) throw Error("Invalid target");
+    if (hosted) await checkHosted(site);
+    else await checkGateway(server);
     fs.mkdirSync(base, { recursive: true });
-    fs.writeFileSync(settings, JSON.stringify({ server, folder }), { mode: 0o600 });
+    if (hosted) Object.assign(saved, { hosted: site, hostedFolder: folder });
+    else Object.assign(saved, { server, folder });
+    fs.writeFileSync(settings, JSON.stringify(saved), { mode: 0o600 });
     console.log("Saved QA target. Opening dedicated Brave profile.");
     const context = await profile(false);
     try {
@@ -46,7 +69,8 @@ async function setup(server, folder) {
                 if (match && resources.filter(s => s.name === match.name).length === 1) return match.name;
             }).catch(() => undefined);
         });
-        await page.goto(origin);
+        await page.goto(site);
+        if (new URL(page.url()).origin !== site) throw Error("Unexpected site");
         await page.click("#manageSources");
         await page.click("#configurePlex");
         await page.waitForSelector("#linkPlex:visible, #servers:visible, #retryPlex:visible");
@@ -92,10 +116,10 @@ async function setup(server, folder) {
     } finally { await context.close(); }
 }
 
-module.exports = { origin, options, checkGateway, profile, settings };
+module.exports = { origin, options, checkGateway, checkHosted, profile, settings };
 if (require.main === module) {
     setup(...process.argv.slice(2)).catch(() => {
-        console.error("Setup incomplete. Check the preview, target, folder, Brave and Plex authorization.");
+        console.error("Setup incomplete. Check the site, target, folder, Brave and Plex authorization.");
         process.exitCode = 1;
     });
 }

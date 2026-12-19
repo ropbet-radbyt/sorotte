@@ -5,7 +5,7 @@ const { randomBytes } = require("node:crypto");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { chromium } = require("../crates/sorotte-web/node_modules/playwright");
 const { dropFolder } = require("./web-sources.cjs");
-const { origin, checkGateway, profile, options, settings } = require("./web-qa-profile.cjs");
+const { origin, checkGateway, checkHosted, profile, options, settings } = require("./web-qa-profile.cjs");
 
 let stage = "configuration";
 function mark(label) {
@@ -42,7 +42,10 @@ async function join(context, target, name, scan = false, plex = false) {
     const page = await context.newPage();
     page.setDefaultTimeout(25000);
     if (plex) await guardMedia(page, target);
-    await page.goto(origin + "/#" + new URLSearchParams({ room: target.room, server: target.server }));
+    const invite = new URLSearchParams({ room: target.room });
+    if (target.server !== "hosted") invite.set("server", target.server);
+    await page.goto(target.site + "/#" + invite);
+    requireTrue(new URL(page.url()).origin === target.site);
     await page.waitForSelector("#connect:enabled");
     requireTrue(await page.inputValue("#roomServer") === target.server);
     requireTrue(await page.inputValue("#room") === target.room);
@@ -62,7 +65,8 @@ async function join(context, target, name, scan = false, plex = false) {
     await page.click("#connect");
     await page.waitForSelector("#session", { timeout: 48000 });
     requireTrue(await page.innerText("#roomTitle") === target.room);
-    requireTrue(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("server") === target.server);
+    const joined = new URL(page.url());
+    requireTrue(joined.origin === target.site && joined.hash === "#" + invite);
     return page;
 }
 
@@ -215,7 +219,8 @@ async function guardMedia(page, target) {
     await page.route("https://**/*", async route => {
         const req = route.request();
         const url = new URL(req.url());
-        let ok = url.hostname === "plex.tv" && url.pathname === "/api/v2/resources";
+        let ok = url.origin === target.site ||
+            (url.hostname === "plex.tv" && url.pathname === "/api/v2/resources");
         if (url.hostname.endsWith(".plex.direct")) {
             ok = /^\/(library\/(sections(\/\d+\/all)?|metadata\/\d+(\/children)?)|hubs\/search)$/.test(url.pathname);
             if (url.pathname.startsWith("/library/parts/")) {
@@ -415,12 +420,17 @@ function room() {
 }
 
 async function run(mode) {
-    requireTrue(["live-server", "live-plex", "live-integration", "live-desktop"].includes(mode));
-    const { folder, server } = JSON.parse(fs.readFileSync(settings));
-    mark("pinned preview and server");
-    await checkGateway(server);
+    requireTrue(["live-server", "live-plex", "live-integration", "live-desktop", "live-hosted"].includes(mode));
+    const saved = JSON.parse(fs.readFileSync(settings));
+    const hosted = mode === "live-hosted";
+    const site = hosted ? saved.hosted : origin;
+    mark(hosted ? "pinned hosted site" : "pinned preview and server");
+    if (hosted) await checkHosted(site);
+    else await checkGateway(saved.server);
     mark("approved episode folder");
-    const target = { ...episode(folder), room: room(), server: ["live-plex", "live-desktop"].includes(mode) ? "local" : server };
+    const previewRoom = mode === "live-plex" || mode === "live-desktop";
+    const server = hosted ? "hosted" : previewRoom ? "local" : saved.server;
+    const target = { ...episode(hosted ? saved.hostedFolder : saved.folder), room: room(), server, site };
     mark("isolated Brave viewers");
     const browser = await chromium.launch(options());
     let account;
@@ -432,7 +442,7 @@ async function run(mode) {
             await fromFile(local, null, target);
         } else {
             account = await profile();
-            await account.grantPermissions(["local-network-access"], { origin });
+            await account.grantPermissions(["local-network-access"], { origin: site });
             await fromFile(local, account, target);
             await fromPlex(local, account, { ...target, room: room() });
         }

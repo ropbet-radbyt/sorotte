@@ -18,7 +18,7 @@ WASM = "wasm32-unknown-unknown"
 LOCAL = ("auth", "folders", "plex-login", "playlist", "audio", "local-plex", "legacy",
          "plex", "cross-plex", "room", "youtube", "youtube-web", "ac3")
 LIVE = ("live-browser", "live-mpv")
-PRIVATE = ("live-server", "live-plex", "live-integration", "live-desktop")
+PRIVATE = ("live-server", "live-plex", "live-integration", "live-desktop", "live-hosted")
 WINDOWS = sys.platform == "win32"
 
 
@@ -162,7 +162,7 @@ def run_suite(args, snapshot):
         packages = ["--workspace"] if args.full else ["-p", "sorotte-web", "-p", "sorotte-client-core", "-p", "sorotte-player-mpv"]
         step("rust", ["cargo", "test", "--locked", *packages], timeout=1800)
 
-    # Live personal checks exercise the running preview without rebuilding or restarting it.
+    # Live personal checks exercise the configured site without rebuilding or restarting it.
     private_only = all(name in PRIVATE for name in selected) and not args.full
     build_error = None if private_only else build_snapshot(step, env, snapshot)
     for number in range(1, args.repeat + 1):

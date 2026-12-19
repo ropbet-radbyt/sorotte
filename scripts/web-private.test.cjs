@@ -2,6 +2,14 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { candidateParts, sameContent, room } = require("./web-private.cjs");
 
+test("hosted verification rejects insecure or ambiguous origins before connecting", async () => {
+    const { checkHosted } = require("./web-qa-profile.cjs");
+    for (const site of ["http://watch.example", "https://watch.example/room", "https://user@watch.example",
+        "https://watch.example?destination=other", "https://watch.example#room=other"]) {
+        await assert.rejects(checkHosted(site), /canonical HTTPS origin/);
+    }
+});
+
 test("every private scenario uses a fresh bounded QA room", () => {
     const rooms = new Set(Array.from({ length: 100 }, room));
     assert.equal(rooms.size, 100);

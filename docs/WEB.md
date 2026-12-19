@@ -234,17 +234,25 @@ The local tests intercept Plex and YouTube requests and simulate the native fold
 
 ### Personal services on Windows
 
-Use the trusted local preview in desktop-server mode at `http://127.0.0.1:8090/`. Run the normal setup once to install Playwright and build the CLI. Install Brave and mpv, or set `BRAVE` and `MPV` to their executable paths. Use a folder containing only approved episodes. The first top-level MKV, MP4 or WebM in filename order is used for playback. The folder scan includes subdirectories.
+For a trusted hosted deployment, install the Playwright dependencies in `crates/sorotte-web` and use the public origin without a trailing slash. The hosted check runs independently of the local preview and mpv. Use a folder containing only approved episodes. The first top-level MKV, MP4 or WebM in filename order is used for playback. The folder scan includes subdirectories.
+
+```powershell
+node scripts/web-qa-profile.cjs "https://watch.example.com" "D:\QA\Approved episodes"
+python scripts/verify_web.py --only live-hosted
+```
+
+To verify the local preview instead, use desktop-server mode at `http://127.0.0.1:8090/`. Run the normal setup once to install Playwright and build the CLI. Install Brave and mpv, or set `BRAVE` and `MPV` to their executable paths.
 
 ```powershell
 node scripts/web-qa-profile.cjs "server.example:8999" "D:\QA\Approved episodes"
 python scripts/verify_web.py --only live-server live-plex live-integration live-desktop
 ```
 
-Replace both example arguments. Approve Plex in the separate Brave window and select the matching server in Sorotte. The window closes after a reload verifies the saved selection. To resume setup or renew an expired login, run `node scripts/web-qa-profile.cjs` again. An optional `WEB_QA_PLEX_MACHINE` environment variable selects a matching desktop Plex machine ID when there is no saved selection and the name is unique. The destination and folder are in `%LOCALAPPDATA%\Sorotte\WebQA\target.json`. The adjacent Brave profile holds the saved account. Treat the whole directory as private. Only use the profile with trusted builds on this origin.
+Replace both example arguments. Approve Plex in the separate Brave window and select the matching server in Sorotte. The window closes after a reload verifies the saved selection. To resume setup or renew an expired login, run `node scripts/web-qa-profile.cjs --hosted` for the hosted site or omit `--hosted` for the local preview. The two sites keep separate target and folder settings. An optional `WEB_QA_PLEX_MACHINE` environment variable selects a matching desktop Plex machine ID when there is no saved selection and the name is unique. The destination and folder are in `%LOCALAPPDATA%\Sorotte\WebQA\target.json`. The adjacent Brave profile holds the saved account. Treat the whole directory as private. Only use the profile with trusted builds on this origin.
 
 | Explicit selection | Viewers and room |
 | --- | --- |
+| `live-hosted` | Local file to Plex, rejoin, Plex to Plex and Plex to a scanned folder in temporary rooms on the configured HTTPS site. |
 | `live-server` | Two Brave tabs using local media on the configured desktop server. Exercises folder scanning, a late join, ready, play, seek, pause and rejoining at the paused position. |
 | `live-plex` | Local preview room with real Plex. Adds a local episode and checks automatic Plex resolution. Uses the matching Plex metadata to browse to the episode in a fresh room, then checks local folder and same-account Plex viewers. |
 | `live-integration` | Runs the Plex scenarios on the configured desktop server. |
@@ -252,7 +260,7 @@ Replace both example arguments. Approve Plex in the separate Brave window and se
 
 Set `WEB_QA_TEXT_TRACK=1` for a Plex integration run when the chosen episode has embedded text near the beginning. The check selects the first embedded text track, verifies that the browser reads cues and switches captions off.
 
-These cases require explicit `--only` selection. Neither the default suite nor `--live` enables them. A personal-only run uses the running preview and existing CLI build. The report revision identifies the harness. Update the preview separately when testing a new build.
+These cases require explicit `--only` selection. Neither the default suite nor `--live` enables them. A personal-only run uses the deployed site or running preview. Only `live-desktop` needs the existing CLI build. The report revision identifies the harness. Update the preview separately when testing a new build.
 
 Rooms use random `Sorotte-QA-` names. Closing clients leaves the rooms. Participants and media metadata may remain visible in server logs or history. Plex playback requires a single-file episode of the same size. The harness compares the first and last 64 KiB against the local file before allowing playback, including when Plex uses a different filename. These samples cannot establish equality of the entire file. This test restriction does not limit the account's underlying access. The harness records step labels and clock measurements, omitting screenshots, provider responses, raw exceptions and signed URLs. Audio counters verify browser decoding only. No physical speakers are tested.
 
