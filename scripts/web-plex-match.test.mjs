@@ -253,6 +253,22 @@ test("the session projects the running room clock and holds a pause during a med
     assert.equal(core.room_position(12), 15);
 });
 
+test("a revised running clock realigns an embed even without a wire seek flag", () => {
+    call("join", { name: "Viewer", room: "Movies" });
+    receive({ Hello: hello });
+    call("attach", { file, streaming: false, youtube: true, initiate: false, now: 1 });
+    const clock = (now, position, revision = 3) => receive({ State: { playstate: {
+        paused: false, position, sorotteTransportRevision: revision, setBy: "Desktop",
+    } } }, now).playback;
+    clock(1, 0);
+    assert(!clock(15, 14.1).doSeek); // Elapsed time is not a seek.
+    assert.equal(clock(16, 320, 2), undefined);
+    assert.equal(clock(16, 320).doSeek, true);
+    assert(!clock(17, 321).doSeek);
+    assert.equal(clock(18, 120).doSeek, true);
+    assert(!clock(19, 121).doSeek);
+});
+
 test("pause then seek keeps the latest intent until acknowledged, even with stale player samples", () => {
     call("join", { name: "Viewer", room: "Movies" });
     receive({ Hello: hello });

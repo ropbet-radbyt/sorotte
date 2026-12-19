@@ -87,7 +87,7 @@ def main():
     parser.add_argument("--setup", action="store_true", help="Install Wasm target, locked npm packages and Chromium")
     parser.add_argument("--full", action="store_true", help="Include formatting, strict Clippy and workspace tests")
     parser.add_argument("--live", action="store_true", help="Also stream a public YouTube sample in browser and mpv")
-    parser.add_argument("--only", nargs="+", choices=(*LOCAL, "brave", *LIVE, *PRIVATE), help="Select browser scenarios")
+    parser.add_argument("--only", nargs="+", choices=(*LOCAL, "brave", "live-stock", *LIVE, *PRIVATE), help="Select browser scenarios")
     parser.add_argument("--repeat", type=int, default=1, help="Repeat each selected scenario with fresh processes")
     parser.add_argument("--yt-dlp", type=Path, help="Test live-mpv with a specific yt-dlp executable")
     parser.add_argument("--long-seek", action="store_true", help="Also exercise an uncached YouTube seek in live-mpv")
@@ -180,7 +180,7 @@ def run_suite(args, snapshot):
                 reason = build_error
             elif not (WEB / "node_modules/playwright").is_dir():
                 reason = "Playwright missing. Run with --setup."
-            elif name == "brave" and not env.get("BRAVE"):
+            elif name in ("brave", "live-stock") and not env.get("BRAVE"):
                 if args.only:
                     reason = "Set BRAVE to the Brave executable."
                 else:
@@ -193,11 +193,11 @@ def run_suite(args, snapshot):
                 child["WEB_TEST_LONG_SEEK"] = "1"
             if name == "live-mpv" and args.yt_dlp:
                 child["WEB_TEST_YTDLP"] = str(args.yt_dlp.resolve())
-            if name == "live-mpv" and WINDOWS:
+            if name in ("live-mpv", "live-stock") and WINDOWS:
                 helper = Path(env["APPDATA"]) / "Sorotte/tools/stream-helper/bin"
                 if helper.is_dir():
                     child["PATH"] = str(helper) + os.pathsep + env["PATH"]
-            step(label, ["node", "scripts/web-smoke.cjs", name], 150 if name in LIVE else 100,
+            step(label, ["node", "scripts/web-smoke.cjs", name], 150 if name in (*LIVE, "live-stock") else 100,
                  child_env=child, blocked=reason)
 
     failed = [r["name"] for r in report["results"] if r["status"] != "passed"]

@@ -442,7 +442,19 @@ impl Browser {
             _ => None,
         };
         let mut event = json!({});
+        // A periodic server refresh can adopt mpv's clock without doSeek.
+        // Compare accepted room clocks at the same instant, never the local
+        // player's lag. A new target must supersede an old embed recovery.
+        let mut previous_position = None;
         if let Message::State(msg) = &frame {
+            if self.viewer.youtube {
+                previous_position = self
+                    .runtime
+                    .session()
+                    .current_room_playstate_at(now)
+                    .filter(|state| state.paused == Some(false))
+                    .and_then(|state| state.position);
+            }
             let reply = self.runtime.receive_direct_state(msg.state.clone(), now);
             if !reply.is_empty() {
                 event["reply"] = json!(reply);
@@ -553,10 +565,16 @@ impl Browser {
                     } else {
                         self.runtime.player().forward_delay_seconds()
                     };
+                    let jump = !paused
+                        && previous_position.is_some_and(|previous| {
+                            (position - previous).abs()
+                                >= sorotte_client_core::PlaybackCoordinatorConfig::default()
+                                    .hard_seek_threshold_seconds
+                        });
                     event["playback"] = json!({
                         "paused": paused,
                         "position": position + self.forward_delay,
-                        "doSeek": p.do_seek,
+                        "doSeek": p.do_seek == Some(true) || jump,
                     });
                 }
             }

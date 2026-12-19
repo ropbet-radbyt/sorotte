@@ -14,7 +14,7 @@ const path = require("node:path");
 const net = require("node:net");
 
 const scenario = process.argv[2] || "all";
-const live = ["live-browser", "live-mpv"].includes(scenario);
+const live = ["live-browser", "live-mpv", "live-stock"].includes(scenario);
 const runs = name => scenario === name || scenario === "all";
 const root = path.resolve(__dirname, "..");
 const build = process.env.WEB_TEST_BUILD || path.join(root, "target", "debug");
@@ -910,6 +910,12 @@ async function run() {
     }
     const tcp = await port();
     start(bin("sorotte-server"), ["--ipv4-only", "--interface-ipv4", "127.0.0.1", "--port", String(tcp)]);
+    if (scenario === "live-stock") {
+        mark(scenario);
+        profile = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "sorotte-stock-"));
+        return require("./web-stock.cjs").check({ port, start, bin, tcp, until, output, profile,
+            attachDesktop: () => startDesktop(tcp, true, "Screening") });
+    }
     const web = start(bin("sorotte-web"), [], {
         SOROTTE_WEB_LISTEN: "127.0.0.1:0", SOROTTE_WEB_SERVER: "127.0.0.1:" + tcp,
     });
@@ -1000,12 +1006,17 @@ async function run() {
     }
 }
 
-async function attachDesktop(alice, tcp, external = false, roomName = "Screening") {
+async function startDesktop(tcp, external, roomName) {
     const pipe = process.platform === "win32" ? "\\\\.\\pipe\\sorotte-web-" + process.pid + roomName : path.join(output, roomName + ".sock");
     const command = await mpv(pipe, external);
     const desktop = start(bin("sorotte-cli"), ["--no-gui", "--no-store", "--config-root", output, "-a", "127.0.0.1:" + tcp,
         "-n", "Desktop", "-r", roomName], { SOROTTE_CLIENT_MPV_IPC_PATH: pipe, SOROTTE_CLIENT_STDIN: "1",
             SOROTTE_CLIENT_MAX_CONNECTED_RUNTIME_SECONDS: external ? "150" : "90", SOROTTE_CLIENT_READY_AT_START: "1" });
+    return { command, desktop };
+}
+
+async function attachDesktop(alice, tcp, external = false, roomName = "Screening") {
+    const { command, desktop } = await startDesktop(tcp, external, roomName);
     await until("desktop participant", async () => (await alice.innerText("#people")).includes("Desktop"));
     // mpv must find the shared basename in its own directory. There is no
     // startup file argument to bypass the playlist.

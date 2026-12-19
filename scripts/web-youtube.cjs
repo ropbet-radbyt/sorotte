@@ -178,6 +178,10 @@ async function youtubeFixture(page, desktop, command, until) {
     await until("YouTube playing with mpv", async () =>
         (await page.innerText("#status")) === "Playing" && !(await command("get_property", "pause")) &&
         await current() > 1.5 && Math.abs(await current() - await command("get_property", "time-pos")) < 0.7);
+    await command("seek", 20, "absolute+exact");
+    await until("playing mpv seek reaches the embed", async () =>
+        await current() >= 19 && await page.innerText("#status") === "Playing" &&
+        Math.abs(await current() - await command("get_property", "time-pos")) < 0.65);
     await command("set_property", "pause", true);
     let pausedSince;
     await until("desktop paused YouTube", async () => {

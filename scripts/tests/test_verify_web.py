@@ -77,6 +77,13 @@ class WebVerificationTests(unittest.TestCase):
             self.assertEqual(result["status"], "passed")
             self.assertEqual(result["startup"], {"earlyEof": True, "recovered": True})
 
+    def test_stock_browser_requires_explicit_selection_and_disposable_build(self):
+        self.assertNotIn("live-stock", self.simulate(["--live"], None)["scenarios"])
+        with mock.patch.dict(os.environ, {"BRAVE": "browser"}):
+            report = self.simulate(["--only", "live-stock"], "live-stock")
+        self.assertEqual(report["live_failures"], ["live-stock"])
+        self.assertEqual(report["local_failures"], [])
+
     def test_personal_services_require_explicit_selection(self):
         public = self.simulate(["--live"], None)
         self.assertFalse(set(public["scenarios"]).intersection(runner.PRIVATE))
