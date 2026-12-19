@@ -1,4 +1,4 @@
-//! Opt-in, loopback-only access to the desktop client's saved Sorotte server.
+//! Shared STARTTLS and login for hosted guests and opt-in local desktop access.
 //! The browser chooses a room and identity. It cannot choose the credential's destination.
 use anyhow::{Context, ensure};
 use sorotte_client_app::app_boundary::{
@@ -30,6 +30,29 @@ pub fn check_listener(listen: SocketAddr, origin: &str) -> anyhow::Result<()> {
 }
 
 impl DesktopServer {
+    /// Hosted guests never inherit the operator's saved credentials or TLS policy.
+    pub fn hosted(endpoint: String, tls_name: String) -> anyhow::Result<Self> {
+        let (name, port) = endpoint
+            .rsplit_once(':')
+            .context("Expected a Sorotte host and port")?;
+        ensure!(
+            url::Host::parse(name).is_ok() && port.parse::<u16>().is_ok_and(|port| port > 0),
+            "Invalid Sorotte endpoint"
+        );
+        ensure!(
+            matches!(url::Host::parse(&tls_name), Ok(url::Host::Domain(name)) if name == tls_name),
+            "Use the DNS name on the Sorotte server certificate"
+        );
+        Ok(Self {
+            endpoint,
+            host: tls_name,
+            connection: ConnectionConfig {
+                tls_policy: TlsPolicy::RequireTls,
+                ..Default::default()
+            },
+        })
+    }
+
     pub fn load() -> anyhow::Result<Self> {
         let paths = try_resolve_sorotte_client_storage_paths(None, None)?
             .context("Could not locate the desktop Sorotte settings")?;
@@ -91,7 +114,7 @@ impl DesktopServer {
             DEFAULT_TLS_HANDSHAKE_TIMEOUT,
         )
         .await
-        .map_err(|_| "Could not establish TLS with the desktop server. Check its certificate and TLS settings.")?;
+        .map_err(|_| "Could not establish TLS with the Sorotte server. Check its certificate and TLS settings.")?;
         set_server_password(&mut hello, self.connection.server_password.as_ref());
         let login = encode_message_line(&ProtocolMessage::hello(hello))
             .map_err(|_| "Could not prepare the Sorotte login.")?;
@@ -135,7 +158,7 @@ pub fn browser_hello(line: &str) -> Option<HelloPayload> {
 pub fn login_response(line: &str) -> Result<bool, &'static str> {
     let mut accepted = false;
     for message in
-        decode_message_lines(line).map_err(|_| "Invalid response from the desktop server.")?
+        decode_message_lines(line).map_err(|_| "Invalid response from the Sorotte server.")?
     {
         match message {
             ProtocolMessage::Hello(message) => {
@@ -150,14 +173,10 @@ pub fn login_response(line: &str) -> Result<bool, &'static str> {
                     "Password required" | "Wrong password supplied"
                 ) =>
             {
-                return Err(
-                    "The server rejected the password. Save the correct password in Sorotte desktop and restart the gateway.",
-                );
+                return Err("The server requires a valid password. Contact the Sorotte host.");
             }
             ProtocolMessage::Error(_) => {
-                return Err(
-                    "The server declined the login. Check the saved server password, display name and room.",
-                );
+                return Err("The server declined the login. Check the display name and room.");
             }
             _ => {}
         }
@@ -240,6 +259,15 @@ mod tests {
             !login_response(r#"{"Set":{"playlistChange":{"files":["episode.mkv"]}}}"#).unwrap()
         );
         assert!(login_response(HELLO).unwrap());
+    }
+
+    #[test]
+    fn hosted_guests_require_tls_without_saved_credentials() {
+        let server = DesktopServer::hosted("backend:8999".into(), "rooms.example".into()).unwrap();
+        assert_eq!(server.host, "rooms.example");
+        assert_eq!(server.connection.tls_policy, TlsPolicy::RequireTls);
+        assert!(server.connection.server_password.is_none());
+        assert!(server.connection.controlled_room_password.is_none());
     }
 
     #[tokio::test]

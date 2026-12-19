@@ -3,7 +3,7 @@
 `sorotte` is a Rust implementation of Syncplay with:
 
 - `sorotte-gui`: desktop client for watching together with `mpv`
-- `sorotte-web`: [experimental browser client and local WebSocket gateway](docs/WEB.md)
+- `sorotte-web`: [browser client and hosted or local WebSocket gateway](docs/WEB.md)
 - `sorotte-cli`: headless client for `mpv` automation and terminal workflows
 - `sorotte-server`: Syncplay-compatible server with persistence, TLS, MOTD, Docker, and release packaging support
 

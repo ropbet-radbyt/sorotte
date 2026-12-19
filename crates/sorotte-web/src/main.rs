@@ -27,11 +27,57 @@ use tokio::{io::BufReader, net::TcpListener, sync::Semaphore, time::timeout};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+enum Destination {
+    Preview(SocketAddr, Option<DesktopServer>),
+    Hosted(DesktopServer),
+}
+
+impl Destination {
+    fn select(
+        &self,
+        query: Option<&str>,
+    ) -> Result<(String, Option<&DesktopServer>), &'static str> {
+        match (self, query) {
+            (Self::Preview(addr, _), None) => Ok((addr.to_string(), None)),
+            (Self::Hosted(server), None) => Ok((server.endpoint.clone(), Some(server))),
+            (Self::Preview(_, Some(server)), Some(query)) if server.matches(query) => {
+                Ok((server.endpoint.clone(), Some(server)))
+            }
+            _ => Err("The desktop server changed. Reload Sorotte and join again."),
+        }
+    }
+}
+
+fn player_origin(app: &url::Url, configured: Option<&str>) -> anyhow::Result<String> {
+    if app.scheme() == "http" {
+        ensure!(
+            configured.is_none(),
+            "The local player uses its own loopback address"
+        );
+        let mut player = app.clone();
+        player.set_host(Some("sorotte-player.localhost"))?;
+        return Ok(player.origin().ascii_serialization());
+    }
+    let origin = configured.context("Set SOROTTE_WEB_PLAYER_ORIGIN to an isolated HTTPS origin")?;
+    let player = url::Url::parse(origin)?;
+    ensure!(
+        player.scheme() == "https"
+            && player.origin().ascii_serialization() == origin
+            && player.host() != app.host()
+            && player.domain().is_some_and(|host| host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))),
+        "Use a separate HTTPS hostname for the YouTube player"
+    );
+    Ok(origin.into())
+}
+
 #[derive(Clone)]
 struct Site {
-    upstream: SocketAddr,
-    desktop: Option<Arc<DesktopServer>>,
+    destination: Arc<Destination>,
     origin: HeaderValue,
+    player: String,
+    policy: HeaderValue,
     wasm: Bytes,
     permits: Arc<Semaphore>,
 }
@@ -53,9 +99,7 @@ async fn main() -> anyhow::Result<()> {
     let listen: SocketAddr = env::var("SOROTTE_WEB_LISTEN")
         .unwrap_or_else(|_| "127.0.0.1:8090".into())
         .parse()?;
-    let upstream: SocketAddr = env::var("SOROTTE_WEB_SERVER")
-        .unwrap_or_else(|_| "127.0.0.1:8999".into())
-        .parse()?;
+    let upstream = env::var("SOROTTE_WEB_SERVER").unwrap_or_else(|_| "127.0.0.1:8999".into());
     let listener = TcpListener::bind(listen).await?;
     let origin = env::var("SOROTTE_WEB_ORIGIN")
         .unwrap_or_else(|_| format!("http://{}", listener.local_addr().unwrap_or(listen)));
@@ -70,19 +114,26 @@ async fn main() -> anyhow::Result<()> {
                         .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "[::1]")))),
         "Use a canonical HTTPS origin behind a reverse proxy or a local HTTP loopback origin"
     );
+    let player = player_origin(&url, env::var("SOROTTE_WEB_PLAYER_ORIGIN").ok().as_deref())?;
     let desktop = match env::var("SOROTTE_WEB_DESKTOP_SERVER").as_deref() {
         Ok("1") => {
             desktop::check_listener(listener.local_addr()?, &origin)?;
-            ensure!(
-                upstream.ip().is_loopback(),
-                "The local preview server must be on loopback when desktop access is enabled"
-            );
-            Some(Arc::new(DesktopServer::load()?))
+            Some(DesktopServer::load()?)
         }
         Ok("0") | Err(env::VarError::NotPresent) => None,
-        _ => anyhow::bail!(
-            "Set SOROTTE_WEB_DESKTOP_SERVER to 1 to enable the desktop server or 0 to disable it"
-        ),
+        _ => anyhow::bail!("Set SOROTTE_WEB_DESKTOP_SERVER to 1 or 0"),
+    };
+    let destination = if url.scheme() == "https" {
+        let name = env::var("SOROTTE_WEB_TLS_NAME")
+            .context("Set SOROTTE_WEB_TLS_NAME to the Sorotte certificate hostname")?;
+        Destination::Hosted(DesktopServer::hosted(upstream.clone(), name)?)
+    } else {
+        let addr: SocketAddr = upstream.parse()?;
+        ensure!(
+            desktop.is_none() || addr.ip().is_loopback(),
+            "The local preview server must be on loopback when desktop access is enabled"
+        );
+        Destination::Preview(addr, desktop)
     };
     let path = player_path()?;
     let wasm = std::fs::read(&path).with_context(|| {
@@ -93,9 +144,10 @@ async fn main() -> anyhow::Result<()> {
     })?;
     ensure!(wasm.starts_with(b"\0asm"), "Invalid browser player");
     let site = Site {
-        upstream,
-        desktop,
+        destination: Arc::new(destination),
         origin: origin.parse()?,
+        policy: browser_policy(&player, &origin)?,
+        player,
         wasm: wasm.into(),
         permits: Arc::new(Semaphore::new(64)),
     };
@@ -108,7 +160,18 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn browser_headers(mut response: Response) -> Response {
+fn browser_policy(player: &str, origin: &str) -> anyhow::Result<HeaderValue> {
+    let socket = origin.replacen("http", "ws", 1);
+    Ok(format!(
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
+         style-src 'self'; img-src 'self'; media-src blob: https://*.plex.direct:*; \
+         connect-src 'self' {socket} https://plex.tv https://*.plex.direct:*; \
+         frame-src {player}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+    .parse()?)
+}
+
+async fn browser_headers(State(site): State<Site>, mut response: Response) -> Response {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
@@ -119,16 +182,7 @@ async fn browser_headers(mut response: Response) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(concat!(
-            "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; ",
-            "style-src 'self'; img-src 'self'; media-src blob: https://*.plex.direct:*; ",
-            "connect-src 'self' https://plex.tv https://*.plex.direct:*; ",
-            "frame-src http://sorotte-player.localhost:*; ",
-            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-        )),
-    );
+    headers.insert(header::CONTENT_SECURITY_POLICY, site.policy);
     response
 }
 
@@ -137,23 +191,11 @@ async fn wasm(State(site): State<Site>) -> impl IntoResponse {
 }
 
 // The IFrame API executes JavaScript in its caller. Give the player its own
-// loopback origin, with no access to the app's IndexedDB or authenticated socket.
-async fn youtube_player(State(site): State<Site>, headers: HeaderMap) -> Response {
+// origin, with no access to the app's IndexedDB or authenticated socket.
+async fn youtube_player(State(site): State<Site>) -> Response {
     let Ok(origin) = site.origin.to_str() else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let Ok(url) = url::Url::parse(origin) else {
-        return StatusCode::FORBIDDEN.into_response();
-    };
-    let host = url.port().map_or_else(
-        || "sorotte-player.localhost".to_owned(),
-        |port| format!("sorotte-player.localhost:{port}"),
-    );
-    if url.scheme() != "http"
-        || headers.get(header::HOST).and_then(|h| h.to_str().ok()) != Some(&host)
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     let policy = format!(
         "default-src 'none'; frame-ancestors {origin}; base-uri 'none'; form-action 'none'; \
          script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; \
@@ -169,6 +211,33 @@ async fn youtube_player(State(site): State<Site>, headers: HeaderMap) -> Respons
         Html(include_str!("../static/youtube-frame.html")),
     )
         .into_response()
+}
+
+async fn check_host(
+    State(site): State<Site>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(host) = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+    else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let player_asset = matches!(
+        request.uri().path(),
+        "/youtube-player" | "/youtube-frame.js"
+    );
+    let expected = if player_asset {
+        &site.player[..]
+    } else {
+        site.origin.to_str().unwrap_or_default()
+    };
+    if expected.split_once("://").map(|(_, authority)| authority) != Some(host) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
 }
 
 fn router(site: Site) -> Router {
@@ -215,7 +284,9 @@ fn router(site: Site) -> Router {
     router
         .route(
             "/",
-            get(|| async { Html(include_str!("../static/index.html")) }),
+            get(|State(site): State<Site>| async move {
+                Html(include_str!("../static/index.html").replace("PLAYER_ORIGIN", &site.player))
+            }),
         )
         .route("/app.css", asset!("app.css", "text/css; charset=utf-8"))
         .route("/still.svg", asset!("still.svg", "image/svg+xml"))
@@ -270,24 +341,22 @@ fn router(site: Site) -> Router {
         )
         .route("/desktop-server", get(desktop_server))
         .route("/session", get(upgrade))
-        .layer(axum::middleware::map_response(browser_headers))
+        .layer(axum::middleware::map_response_with_state(
+            site.clone(),
+            browser_headers,
+        ))
         .route("/youtube-player", get(youtube_player))
+        .layer(axum::middleware::from_fn_with_state(
+            site.clone(),
+            check_host,
+        ))
         .with_state(site)
 }
 
-async fn desktop_server(State(site): State<Site>, headers: HeaderMap) -> Response {
-    match &site.desktop {
-        None => "".into_response(),
-        Some(server) if site.is_local_host(&headers) => server.endpoint.clone().into_response(),
-        Some(_) => StatusCode::FORBIDDEN.into_response(),
-    }
-}
-
-impl Site {
-    fn is_local_host(&self, headers: &HeaderMap) -> bool {
-        headers.get(header::HOST).is_some_and(|host| {
-            self.origin.as_bytes().strip_prefix(b"http://") == Some(host.as_bytes())
-        })
+async fn desktop_server(State(site): State<Site>) -> Response {
+    match site.destination.as_ref() {
+        Destination::Preview(_, Some(server)) => server.endpoint.clone().into_response(),
+        _ => "".into_response(),
     }
 }
 
@@ -297,9 +366,7 @@ async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if headers.get(header::ORIGIN) != Some(&site.origin)
-        || (site.desktop.is_some() && !site.is_local_host(&headers))
-    {
+    if headers.get(header::ORIGIN) != Some(&site.origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(permit) = site.permits.clone().try_acquire_owned() else {
@@ -323,20 +390,15 @@ async fn serve_session(
     site: &Site,
     query: Option<&str>,
 ) -> Result<(), &'static str> {
-    let (endpoint, login) = if let Some(query) = query {
-        let desktop = site
-            .desktop
-            .as_ref()
-            .filter(|server| server.matches(query))
-            .ok_or("The desktop server changed. Reload Sorotte and join again.")?;
+    let (endpoint, server) = site.destination.select(query)?;
+    let login = if let Some(server) = server {
         let Ok(Some(Ok(Message::Text(line)))) = timeout(TIMEOUT, ws.recv()).await else {
             return Err("Expected a Sorotte login.");
         };
         let hello = desktop::browser_hello(&line).ok_or("Invalid Sorotte login.")?;
-        (desktop.endpoint.clone(), Some((desktop, hello)))
+        Some((server, hello))
     } else {
-        // Existing tabs and the isolated preview never opt into desktop access.
-        (site.upstream.to_string(), None)
+        None
     };
     let Ok(tcp) = connect_tcp(&endpoint, DEFAULT_CONNECT_TIMEOUT).await else {
         // A closed connection is retryable. Sending a protocol Error here
@@ -371,7 +433,7 @@ async fn bridge(
     let deadline = tokio::time::Instant::now() + DEFAULT_INITIAL_HELLO_TIMEOUT;
     loop {
         tokio::select! {
-            _ = tokio::time::sleep_until(deadline), if awaiting_hello => return Err("The desktop server did not finish logging in."),
+            _ = tokio::time::sleep_until(deadline), if awaiting_hello => return Err("The Sorotte server did not finish logging in."),
             packet = ws.recv() => match packet {
                 Some(Ok(Message::Text(text))) if !awaiting_hello && client_line(&text) => {
                     let result = timeout(TIMEOUT, write_protocol_line(&mut write, &text)).await;
@@ -382,7 +444,7 @@ async fn bridge(
             },
             result = read_inbound_or_prefetched_protocol_line(&mut reader, &mut prefetched, &mut lines) => {
                 let Ok(Some(text)) = result else {
-                    if awaiting_hello { return Err("The desktop server closed the connection during login."); }
+                    if awaiting_hello { return Err("The Sorotte server closed the connection during login."); }
                     break;
                 };
                 if awaiting_hello && desktop::login_response(&text)? {
@@ -399,6 +461,47 @@ async fn bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hosted_sessions_always_use_the_pinned_tls_destination() {
+        let server = DesktopServer::hosted("backend:8999".into(), "rooms.example".into()).unwrap();
+        let site = Destination::Hosted(server);
+        let (endpoint, login) = site.select(None).unwrap();
+        assert_eq!(endpoint, "backend:8999");
+        assert!(login.is_some());
+        for query in ["", "desktop=backend:8999", "server=local", "host=elsewhere"] {
+            assert!(site.select(Some(query)).is_err());
+        }
+        assert!(DesktopServer::hosted("bad".into(), "rooms.example".into()).is_err());
+        assert!(DesktopServer::hosted("backend:8999".into(), "".into()).is_err());
+    }
+
+    #[test]
+    fn only_an_isolated_player_origin_is_allowed() {
+        let local = url::Url::parse("http://127.0.0.1:8090").unwrap();
+        assert_eq!(
+            player_origin(&local, None).unwrap(),
+            "http://sorotte-player.localhost:8090"
+        );
+        let app = url::Url::parse("https://watch.example").unwrap();
+        assert!(player_origin(&app, None).is_err());
+        for invalid in [
+            "https://watch.example",
+            "https://watch.example:9443",
+            "http://video.example",
+            "https://video.example/path",
+            "https://user@video.example",
+            "https://video.example?x",
+        ] {
+            assert!(player_origin(&app, Some(invalid)).is_err(), "{invalid}");
+        }
+        let player = player_origin(&app, Some("https://video.example")).unwrap();
+        let csp = browser_policy(&player, "https://watch.example").unwrap();
+        let policy = csp.to_str().unwrap();
+        assert!(policy.contains("frame-src https://video.example;"));
+        assert!(policy.contains("wss://watch.example"));
+        assert!(!policy.contains("localhost"));
+    }
+
     #[test]
     fn browser_frames_are_one_bounded_line() {
         assert!(client_line(r#"{"Chat":"one\ntwo"}"#));

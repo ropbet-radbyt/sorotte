@@ -607,7 +607,7 @@ function handle(message) {
 
 function connect() {
     const address = new URL("/session", location.href);
-    if (roomServer !== "local") address.searchParams.set("desktop", roomServer);
+    if (roomServer !== "local" && roomServer !== "hosted") address.searchParams.set("desktop", roomServer);
     const current = new WebSocket(address);
     socket = current;
     // Allow the native TCP, STARTTLS, certificate and login deadlines to run.
@@ -796,6 +796,11 @@ document.addEventListener("keydown", event => {
 });
 
 async function loadServerChoice() {
+    if (location.protocol === "https:") {
+        // A hosted invite can only refer to the server behind this origin.
+        el("roomServer").replaceChildren(new Option(location.hostname, "hosted", true, true));
+        return;
+    }
     const response = await fetch("/desktop-server");
     if (!response.ok) throw Error();
     const desktop = await response.text();

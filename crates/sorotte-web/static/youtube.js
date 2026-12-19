@@ -14,7 +14,7 @@ function explain(code) {
 
 export function createYouTube(videoId, events) {
     const frame = document.createElement("iframe");
-    const origin = "http://sorotte-player.localhost" + (location.port ? ":" + location.port : "");
+    const origin = document.querySelector('meta[name="sorotte-player"]').content;
     frame.title = "YouTube video";
     frame.id = "youtubePlayer";
     frame.allow = "autoplay; encrypted-media; fullscreen";

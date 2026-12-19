@@ -2,6 +2,31 @@
 
 Sorotte Web lets a guest use a browser in the same room as a Sorotte desktop client. The host runs the existing server and a separate HTTP/WebSocket gateway. Viewers need a browser and access to the video. No Sorotte installation or permanent account is needed in the browser.
 
+## Join from a hosted link
+
+Open the host’s HTTPS address, enter a display name and the room name, and choose **Join room**. **Copy invite link** includes the room name so the next guest only needs a display name. A desktop viewer can join the same room using the usual Sorotte server address. The guest needs no local gateway, mpv or Sorotte account.
+
+The site is for a guest-enabled server. Anyone with access to the site can join as a guest under the server’s normal rules. Room names and invite links are not passwords. The gateway does not grant controller rights. Each participant needs a playable copy, their own Plex access or access to the shared YouTube video. To match files automatically, add folders or sign in to Plex in **Media sources**. The HTTPS site has separate storage from the local preview. Saved permissions and logins cannot migrate from 8090.
+
+## Host the web client
+
+The [Compose example](../deploy/web/compose.yaml) adds one gateway to an existing Docker network with SWAG and a Sorotte server accepting STARTTLS on TCP 8999. The [SWAG example](../deploy/web/sorotte.subdomain.conf) adds two HTTPS virtual hosts. It leaves the native TCP listener alone.
+
+1. Set up two DNS names with valid certificates on SWAG. Replace `watch.example.com` and `player.example.com` throughout **both** files. Use a dedicated player hostname without other apps or credentials. YouTube scripts run there, outside the main site’s storage.
+2. Adjust the external network name, internal Sorotte destination and TLS name in Compose. The TLS name must match the **room server’s** certificate even when its internal Docker name differs. Keep the gateway port private. Only the proxy needs to reach it.
+3. From the repository root, build the gateway, Wasm player and audio libraries. Use a unique tag for each release.
+
+```sh
+docker build -f Dockerfile.web -t sorotte-web:release1 .
+printf 'SOROTTE_WEB_TAG=release1\n' > deploy/web/.env
+docker compose -f deploy/web/compose.yaml up -d --pull never
+```
+
+4. Install the customized `sorotte.subdomain.conf` in SWAG’s `/config/nginx/proxy-confs/`. Check for competing virtual hosts first. Run `docker exec swag nginx -t` and, on success, `docker exec swag nginx -s reload`. The sample uses Docker DNS and limits joins and concurrent room sockets by client address. If you run another proxy in front of SWAG, ensure these limits see the correct client address.
+5. Open the HTTPS site from a fresh browser. For an automated check, install the web development dependencies as in the manual build below and run `node scripts/web-hosted.cjs https://watch.example.com` with the real origin and no trailing slash. Set `BRAVE` to your browser executable if needed. Two temporary Brave profiles join a random test room, exchange chat, load a public YouTube video, play, pause and rejoin. An optional second argument such as `watch.example.com:8999` also checks the saved desktop route through the local preview. Test names and playlist entries can appear in server history.
+
+To update, build a new tag, change `SOROTTE_WEB_TAG` in the deployment’s `.env` and repeat the Compose command. To roll back, select the previous tag. Only the web gateway is replaced. To withdraw web access, disable the new SWAG file, validate and reload SWAG, then stop the web Compose service.
+
 ## Shared client behaviour
 
 The browser compiles the Rust client session and playback coordinator to WebAssembly. Both clients use the same command dispatcher for file publication, roster refreshes, readiness and chat. A seek keeps any pending Play or Pause request until the room acknowledges it. If you press Play or Pause before a seek finishes, the browser waits for the room to confirm that seek before sending the follow-up. A competing room change cancels the pending action. Desktop also interprets controls used directly in mpv.
@@ -74,12 +99,14 @@ The gateway supports the following environment variables.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SOROTTE_WEB_LISTEN` | `127.0.0.1:8090` | HTTP socket address |
-| `SOROTTE_WEB_SERVER` | `127.0.0.1:8999` | Fixed, passwordless TCP destination for the isolated preview |
+| `SOROTTE_WEB_SERVER` | `127.0.0.1:8999` | Fixed host and port. Hosted mode requires verified STARTTLS |
 | `SOROTTE_WEB_DESKTOP_SERVER` | `0` | Set to `1` to offer the saved desktop connection as a second destination on loopback |
-| `SOROTTE_WEB_ORIGIN` | HTTP origin of the loopback listener | Exact browser origin allowed to upgrade, without a trailing slash |
+| `SOROTTE_WEB_ORIGIN` | HTTP origin of the loopback listener | Exact browser origin without a trailing slash. HTTPS selects hosted mode |
+| `SOROTTE_WEB_PLAYER_ORIGIN` | Dedicated loopback player in local mode | Required separate HTTPS origin in hosted mode |
+| `SOROTTE_WEB_TLS_NAME` | None | Required DNS name on the Sorotte server certificate in hosted mode |
 | `SOROTTE_WEB_WASM` | `target/wasm32-unknown-unknown/release/sorotte_web_player.wasm` | Player binary located relative to Cargo's target directory by default |
 
-The isolated preview uses plain TCP. Use a dedicated, trusted test server without sensitive rooms for that connection. A remote trial would require an access-controlled HTTPS reverse proxy with WebSocket upgrades at `/session`, a matching HTTPS origin and a private upstream connection. Disable desktop server access for that setup. Browser origin checks alone do not authenticate visitors.
+The isolated local preview uses plain TCP. Keep that connection on a trusted test network. Hosted mode uses a single fixed server, requires verified TLS, and refuses the desktop credential option. The proxy forwards the original Host and Origin and upgrades WebSocket requests at `/session`. Origin checks do not authenticate visitors. Use this configuration only for a server that permits guest access.
 
 ## Playback settings
 
@@ -109,7 +136,7 @@ Choose **Add YouTube**, paste a link to one video and select **Add to playlist**
 
 Both clients recognize watch, youtu.be, Shorts and embed links using the same Rust parser. The browser shares a standard watch link with just the video ID. The room clock determines where to start. Whole YouTube playlists and live streams are outside this preview.
 
-Desktop playback uses mpv and its usual stream helper. If a paused YouTube video immediately reports the end of the file before playback, Sorotte can reopen it up to twice without moving the room playlist. During recovery, Sorotte asks yt-dlp to [check format availability](https://github.com/yt-dlp/yt-dlp#video-format-options) before selecting tracks. On the web, selecting a video connects each viewer directly to [YouTube’s embedded player](https://developers.google.com/youtube/iframe_api_reference). The preview loads it on a separate loopback origin, `http://sorotte-player.localhost:8090`, to keep third-party scripts separate from saved folder and Plex access. Keep opening Sorotte at [the usual address](http://127.0.0.1:8090/).
+Desktop playback uses mpv and its usual stream helper. If a paused YouTube video immediately reports the end of the file before playback, Sorotte can reopen it up to twice without moving the room playlist. During recovery, Sorotte asks yt-dlp to [check format availability](https://github.com/yt-dlp/yt-dlp#video-format-options) before selecting tracks. On the web, selecting a video connects each viewer directly to [YouTube’s embedded player](https://developers.google.com/youtube/iframe_api_reference). The local preview loads it on a separate loopback origin, `http://sorotte-player.localhost:8090`, to keep third-party scripts separate from saved folder and Plex access. Keep opening Sorotte at [the usual address](http://127.0.0.1:8090/).
 
 When you seek back beyond the desktop player’s cache, mpv may show the requested time without loading any frames. If that seek is still stuck after two seconds, Sorotte can reopen the same YouTube video once at the requested time. mpv can reuse the streams it already resolved until 15 seconds before the first media URL expires. If an expiry is missing or too close, Sorotte asks yt-dlp for fresh streams on the next recovery. Expiry alone never interrupts playback. Other viewers keep playing. With Balanced recovery, the desktop can jump to the current room time once it is safely buffered.
 
