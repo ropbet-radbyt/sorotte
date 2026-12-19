@@ -119,32 +119,22 @@ impl GuiPersistedConfigRuntimeOwner {
         };
         let contents = std::fs::read_to_string(path)
             .map_err(|error| format!("Shared playlist import failed reading '{path}': {error}"))?;
+        let Some(lines) = sorotte_client_core::playlist_import_lines(
+            &contents,
+            format != SharedPlaylistImportFormat::Text,
+            format == SharedPlaylistImportFormat::M3u8,
+        ) else {
+            return Ok(None);
+        };
         let playlist_items = if format == SharedPlaylistImportFormat::Text {
-            contents
-                .trim_start_matches('\u{feff}')
-                .lines()
-                .filter_map(normalized_editable_text)
+            lines
+                .into_iter()
                 .map(SharedPlaylistImportItem::RawSharedEntry)
                 .collect::<Vec<_>>()
         } else {
-            let lines = contents
-                .lines()
-                .filter_map(|line| {
-                    let line = line.trim();
-                    normalized_editable_text(line.trim_start_matches('\u{feff}'))
-                })
-                .collect::<Vec<_>>();
-            if format == SharedPlaylistImportFormat::M3u8
-                && lines
-                    .iter()
-                    .any(|line| line.to_ascii_uppercase().starts_with("#EXT-X-"))
-            {
-                return Ok(None);
-            }
             let playlist_parent = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
             lines
                 .into_iter()
-                .filter(|line| !line.starts_with('#'))
                 .filter_map(|entry| Self::shared_playlist_m3u_import_item(playlist_parent, entry))
                 .collect()
         };

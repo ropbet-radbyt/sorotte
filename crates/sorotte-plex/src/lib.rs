@@ -54,6 +54,57 @@ pub struct PlexTimelineReport {
 
 const DEFAULT_TIMELINE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// A successful delivery, scoped by the host to a Plex account and server.
+/// Never replace this receipt on a failed request. Native and Wasm callers
+/// use different clocks, but use the same report and retry policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlexTimelineReceipt {
+    key: String,
+    state: PlexTimelineState,
+    position: u64,
+    at: std::time::Duration,
+}
+
+impl PlexTimelineReport {
+    pub fn pending_receipt(
+        &self,
+        previous: Option<&PlexTimelineReceipt>,
+        now: std::time::Duration,
+    ) -> Option<PlexTimelineReceipt> {
+        if let Some(last) = previous
+            && !self.state.should_report(
+                last.state,
+                self.rating_key != last.key,
+                self.time_millis.abs_diff(last.position),
+                now.checked_sub(last.at),
+            )
+        {
+            return None;
+        }
+        Some(PlexTimelineReceipt {
+            key: self.rating_key.clone(),
+            state: self.state,
+            position: self.time_millis,
+            at: now,
+        })
+    }
+
+    pub fn stopped(&self) -> Self {
+        Self {
+            state: PlexTimelineState::Stopped,
+            ..self.clone()
+        }
+    }
+
+    pub fn retry_interval(&self) -> std::time::Duration {
+        if self.state == PlexTimelineState::Stopped {
+            DEFAULT_TIMELINE_INTERVAL
+        } else {
+            std::time::Duration::from_secs(1)
+        }
+    }
+}
+
 impl PlexTimelineState {
     pub fn should_report(
         self,

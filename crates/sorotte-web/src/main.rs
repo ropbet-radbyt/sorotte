@@ -1,6 +1,8 @@
 //! HTTP assets and a bounded, one-connection-per-viewer Syncplay bridge.
 //! The bridge neither interprets playback nor accepts an upstream from the browser.
 mod desktop;
+#[cfg(test)]
+mod gateway_tests;
 use anyhow::{Context, ensure};
 use axum::{
     Router,
@@ -136,12 +138,10 @@ async fn main() -> anyhow::Result<()> {
         Destination::Preview(addr, desktop)
     };
     let path = player_path()?;
-    let wasm = std::fs::read(&path).with_context(|| {
-        format!(
+    let wasm = std::fs::read(&path).context(format!(
             "Missing player at {}. Run cargo build --locked --release -p sorotte-web --lib --target wasm32-unknown-unknown",
             path.display()
-        )
-    })?;
+    ))?;
     ensure!(wasm.starts_with(b"\0asm"), "Invalid browser player");
     let site = Site {
         destination: Arc::new(destination),
@@ -241,16 +241,6 @@ async fn check_host(
 }
 
 fn router(site: Site) -> Router {
-    macro_rules! asset {
-        ($name:literal, $mime:literal) => {
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, $mime)],
-                    include_str!(concat!("../static/", $name)),
-                )
-            })
-        };
-    }
     let mut router = Router::new();
     // Only publish the pinned browser bundles. The rest of node_modules
     // and files named by a viewer are never addressable via the gateway.
@@ -309,68 +299,43 @@ fn router(site: Site) -> Router {
             get(move || async move { ([(header::CONTENT_TYPE, mime)], bytes) }),
         );
     }
-    router
-        .route(
-            "/",
-            get(|State(site): State<Site>| async move {
-                Html(include_str!("../static/index.html").replace("PLAYER_ORIGIN", &site.player))
-            }),
-        )
-        .route("/app.css", asset!("app.css", "text/css; charset=utf-8"))
-        .route("/still.svg", asset!("still.svg", "image/svg+xml"))
-        .route(
-            "/app.js",
-            asset!("app.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
-            "/core.js",
-            asset!("core.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
-            "/folders.js",
-            asset!("folders.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
-            "/storage.js",
-            asset!("storage.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
-            "/player.js",
-            asset!("player.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
-            "/tracks.js",
-            asset!("tracks.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
-            "/matroska.js",
-            asset!("matroska.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
-            "/sound.js",
-            asset!("sound.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
-            "/plex.js",
-            asset!("plex.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
-            "/plex-match.js",
-            asset!("plex-match.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
+    for (path, content) in [
+        ("/app.css", include_str!("../static/app.css")),
+        ("/still.svg", include_str!("../static/still.svg")),
+        ("/app.js", include_str!("../static/app.js")),
+        ("/core.js", include_str!("../static/core.js")),
+        ("/folders.js", include_str!("../static/folders.js")),
+        ("/storage.js", include_str!("../static/storage.js")),
+        ("/player.js", include_str!("../static/player.js")),
+        ("/tracks.js", include_str!("../static/tracks.js")),
+        ("/matroska.js", include_str!("../static/matroska.js")),
+        ("/sound.js", include_str!("../static/sound.js")),
+        ("/plex.js", include_str!("../static/plex.js")),
+        ("/plex-match.js", include_str!("../static/plex-match.js")),
+        (
             "/plex-playback.js",
-            asset!("plex-playback.js", "text/javascript; charset=utf-8"),
-        )
-        .route("/player.wasm", get(wasm))
-        .route(
-            "/youtube.js",
-            asset!("youtube.js", "text/javascript; charset=utf-8"),
-        )
-        .route(
+            include_str!("../static/plex-playback.js"),
+        ),
+        ("/youtube.js", include_str!("../static/youtube.js")),
+        (
             "/youtube-frame.js",
-            asset!("youtube-frame.js", "text/javascript; charset=utf-8"),
-        )
+            include_str!("../static/youtube-frame.js"),
+        ),
+    ] {
+        let mime = match path {
+            "/app.css" => "text/css; charset=utf-8",
+            "/still.svg" => "image/svg+xml",
+            _ => "text/javascript; charset=utf-8",
+        };
+        let serve = get(move || async move { ([(header::CONTENT_TYPE, mime)], content) });
+        router = router.route(path, serve);
+    }
+    let home = get(|State(site): State<Site>| async move {
+        Html(include_str!("../static/index.html").replace("PLAYER_ORIGIN", &site.player))
+    });
+    router
+        .route("/", home)
+        .route("/player.wasm", get(wasm))
         .route("/desktop-server", get(desktop_server))
         .route("/session", get(upgrade))
         .layer(axum::middleware::map_response_with_state(

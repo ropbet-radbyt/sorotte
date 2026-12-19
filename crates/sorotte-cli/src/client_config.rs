@@ -1,4 +1,4 @@
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sorotte_client_app::app_boundary::application::ClientApplication;
 use sorotte_client_app::app_boundary::state::{
     AutoplayThresholdOverride, parse_autoplay_min_users_override, parse_unpause_action_mode,

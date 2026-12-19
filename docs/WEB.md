@@ -110,15 +110,21 @@ The gateway supports the following environment variables.
 
 The isolated local preview uses plain TCP. Keep that connection on a trusted test network. Hosted mode uses a single fixed server, requires verified TLS, and refuses the desktop credential option. The proxy forwards the original Host and Origin and upgrades WebSocket requests at `/session`. Origin checks do not authenticate visitors. Use this configuration only for a server that permits guest access.
 
+## Using a phone
+
+Join with a name and room. In portrait, switch between **Playlist**, **People** and **Chat** below the player. Chat shows unread messages when another panel is open. In landscape on wide phones the panels sit beside the video. Track selection and settings can scroll independently of the player. If a mobile browser blocks playback, tap **Enable playback**. You can use Plex without granting access to any folders.
+
+Enter `/help` in chat for local commands. The web client uses the desktop command parser. Commands that need desktop features stay local and return an explanation.
+
 ## Rooms and controllers
 
-After joining, open **Rooms** to see the rooms and viewer counts your server shares. Select a room or enter a name to switch. For a controlled room, use a controller password in the desktop format, for example `AB-123-456`. Creating a controlled room gives it a new name. Share that room name with viewers. Only people who should be able to control playback need the password. Enter it in the controller field, outside the room name. The tab can reuse it during a network reconnect. It is omitted from invites and saved sessions.
+After joining, open **Rooms** to see the rooms and viewer counts your server shares. Select a room or enter a name to switch on the same connection. Switching rooms clears the previous chat. For a controlled room, use a controller password in the desktop format, for example `AB-123-456`. Creating a controlled room gives it a new name. Share that room name with viewers. Only people who should be able to control playback need the password. Enter it in the controller field, outside the room name. The tab can reuse it during a network reconnect. It is omitted from invites and saved sessions.
 
 ## Playback settings
 
-**Settings** saves preferences for this browser origin. The default is manual playback with independent buffering. For a coordinated start, choose **Wait for everyone eligible**, **Wait for 75% of eligible viewers** or **Wait for the controller** before starting a new selection. Each viewer chooses **Ready**. The server decides when the required viewers and players are ready and applies its timeout policy. Compatible clients show individual playback status in the roster, separately from the viewer’s Ready choice. Older servers retain their normal Ready button and playback controls.
+**Settings** saves preferences for this browser origin. The default is manual playback with independent buffering. For a coordinated start, choose **Wait for everyone eligible**, **Wait for a quorum** or **Wait for the controller** before starting a new selection. Each viewer chooses **Ready**. The server decides when the required viewers and players are ready and applies its timeout policy. Compatible clients show individual playback status in the roster, separately from the viewer’s Ready choice. Set the quorum percentage, timeout, timeout action and maximum buffering pause in Settings. You can also join ready. Older servers support the desktop countdown with a minimum viewer count and an optional same-filename requirement.
 
-The buffering policy can keep the room playing or ask the server to pause for the controller, any eligible viewer or a quorum. Joining an existing video, reconnecting or changing your copy does not start a new room policy. The rewind, skip-ahead and slowdown thresholds adjust the shared desktop drift correction policy. **Seek step** sets the jump size for the playback controls. Explicit room seeks and startup alignment still apply. YouTube uses seeks for large differences because the embed only supports discrete speeds.
+The buffering policy can keep the room playing or ask the server to pause for the controller, any eligible viewer or a quorum. Joining an existing video, reconnecting or changing your copy does not start a new room policy. The rewind, skip-ahead and slowdown thresholds adjust the shared desktop drift correction policy. **Seek step** sets the jump size for the playback controls. **My time offset** shifts playback on this device without moving the room clock. Positive values play ahead. Use **Undo seek** to return the room to its position before the last seek. Explicit room seeks and startup alignment still apply. YouTube uses seeks for large differences because the embed only supports discrete speeds.
 
 The browser remembers volume, mute and preferred track languages. If **Rejoin this room when I reload the tab** is enabled, reloading the same room and server in that tab rejoins with the previous identity. **Leave room** clears that intent. The server supplies the clock and playlist. A reload loses files opened for this tab only. Use saved folders or Plex for automatic matching after reload. During a network interruption, playback pauses while the desktop session schedules retries. A replacement socket can reuse the same room’s readiness token in memory.
 
@@ -163,11 +169,11 @@ The selected Plex server can receive the filename and byte count. Automatic matc
 
 When a match fails, the player explains missing access, conflicting file details, ambiguous candidates or incomplete Plex results. Choose **Retry match** after correcting the problem. A retry uses the current folder index. Rescan a folder in **Media sources** if its contents changed.
 
-Choose **Edit** on the room playlist to move or remove a row, undo the last edit or clear the list. Reordering keeps the active video and its position. Removing the current row selects a remaining video if available. Clearing the list stops playback. A playlist edit affects everyone. Simultaneous full-list edits can still overwrite one another.
+Choose **Edit** on the room playlist to import a text, M3U or M3U8 list, shuffle, move or remove rows, undo the last edit or clear the list. Import reads the list locally and shares its entries. HLS streaming manifests are skipped. At the end of a video the desktop playlist policy selects the next entry. Enable **Repeat the playlist** to wrap back to the first entry, or **Repeat a single video** for a one-item list. Reordering keeps the active video and its position. Removing the current row selects a remaining video if available. Clearing the list stops playback. A playlist edit affects everyone. Simultaneous full-list edits can still overwrite one another.
 
 ## Media and privacy
 
-The local video and folder index stay on the viewer's machine. The tab sends the room server its display name, playlist entries, the playing file's base name, size and duration, readiness, messages and playback requests. Someone in the room can request a filename by selecting it, so choose folders and rooms you trust. The browser cannot stream from another viewer or open a native mpv IPC connection.
+The local video and folder index stay on the viewer's machine. The tab sends the room server its display name, playlist entries, the playing file's base name, size and duration, readiness, messages and playback requests. In **Shared file details** you can hide or hash the name and size shown in the participant list. The duration remains visible. Playlist entries still disclose their names or links to the room. Someone in the room can request a filename by selecting it, so choose folders and rooms you trust. The browser cannot stream from another viewer or open a native mpv IPC connection.
 
 ### Local folders
 
@@ -183,7 +189,7 @@ Brave drops last for this tab only. To remember a folder in desktop Brave, paste
 
 Under **Settings → Quality**, the default tries the original first and requests conversion from your Plex server if playback fails. Choose **Original only** to avoid conversion or request up to 720p at 4 Mbps or 1080p at 10 Mbps. The new preference applies the next time a video opens. Conversion requires a server that permits transcoding. When converting, Sorotte uses the tracks supplied by Plex and still accepts external subtitles. It skips direct reads of the original Matroska file because those requests can stop a conversion.
 
-**Save watch progress to Plex** is off by default. Enabling it sends playback position, duration and play, pause and stop events to the selected Plex server. This can affect Continue Watching and watched status. For a local file, Sorotte first searches that server for a matching library item. The browser and desktop use the same reporting intervals and seek thresholds.
+**Save watch progress to Plex** is off by default. Enabling it sends playback position, duration and play, pause and stop events to the selected Plex server. This can affect Continue Watching and watched status. For a local file, Sorotte first searches that server for a matching library item. The browser and desktop use the same rules for reporting progress, seeks, stops and retrying failed reports. You can sign in or turn on progress while a video is open. Reports are delivered in order while the tab stays open. Closing the tab can interrupt the final update.
 
 **Stay signed in on this browser** is on by default. Turn it off on a shared computer to keep access in this tab only. Leaving a room keeps Plex connected. Reopening the same Sorotte address restores the account and asks Plex for fresh server access. If the previously selected server is missing, choose a replacement before automatic searches resume. A temporary network error leaves the saved login available for **Retry connection**. If Plex rejects the account token, sign in again.
 
@@ -222,6 +228,9 @@ Each isolated run builds the release Wasm player and native gateway, server and 
 | Scenarios | What they check |
 | --- | --- |
 | `auth`, `room` | Reject foreign origins, refuse a TLS downgrade with a synthetic saved password, join a saved test server, reject stale destinations, exchange invites and chat, toggle readiness, play, seek and pause between two browser guests and real mpv, operate the room from a remote-only tab, leave and reconnect after a gateway restart. |
+| `mobile` | Check touch controls, narrow screens, landscape, chat, playlist, people and settings at phone and tablet sizes. |
+| `completion` | Exercise natural completion across two browsers, the last entry, replay and repeat settings. |
+| `history` | Test opt-in Plex progress and late authorization against a local fixture. |
 | `controls` | Create a controlled room, reject an incorrect password, authenticate a viewer, check invite privacy and switch between visible rooms. Verify the seek step and the watch history default. |
 | `folders`, `plex-login` | Scan nested folders and large drops, test permission prompts, remove and rescan, restore a folder handle and encrypted Plex login after closing the browser, retry discovery, handle expired access, opt out and sign out across tabs. |
 | `playlist`, `legacy` | Late joins, edits without restarting, missing copies and retry, private local filenames, coordinated starts and observed acknowledgements, settings reload and legacy file-only matching by size and duration. |

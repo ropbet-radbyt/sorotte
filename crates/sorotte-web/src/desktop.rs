@@ -157,9 +157,9 @@ pub fn browser_hello(line: &str) -> Option<HelloPayload> {
 /// in order, but never reflect a login token or raw authentication failure.
 pub fn login_response(line: &str) -> Result<bool, &'static str> {
     let mut accepted = false;
-    for message in
-        decode_message_lines(line).map_err(|_| "Invalid response from the Sorotte server.")?
-    {
+    let messages =
+        decode_message_lines(line).map_err(|_| "Invalid response from the Sorotte server.")?;
+    for message in messages {
         match message {
             ProtocolMessage::Hello(message) => {
                 if message.hello.extra.contains_key("password") {

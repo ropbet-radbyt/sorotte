@@ -82,6 +82,21 @@ impl DirectPlayback {
         seek: bool,
         pause: Option<bool>,
     ) -> Vec<ProtocolMessage> {
+        self.transport(session, position, seek, pause, false)
+    }
+
+    pub fn undo_seek(&mut self, session: &mut ClientSession) -> Vec<ProtocolMessage> {
+        self.transport(session, 0., true, None, true)
+    }
+
+    fn transport(
+        &mut self,
+        session: &mut ClientSession,
+        position: f64,
+        seek: bool,
+        pause: Option<bool>,
+        undo: bool,
+    ) -> Vec<ProtocolMessage> {
         let mut messages = Vec::new();
         let Some(position) = session.normalized_local_seek_target(position) else {
             return messages;
@@ -110,7 +125,11 @@ impl DirectPlayback {
             return messages;
         }
         let state = if seek {
-            let actions = session.runtime_actions_for_local_seek(position);
+            let actions = if undo {
+                session.runtime_actions_for_local_seek_undo()
+            } else {
+                session.runtime_actions_for_local_seek(position)
+            };
             session.causal_state_for_local_seek_actions(&actions, change.or(self.pending_pause))
         } else {
             change.map(|paused| session.local_transport_state(position, paused, false))
@@ -141,31 +160,65 @@ impl DirectPlayback {
 }
 
 impl ClientSession {
+    /// Both players must send the same transaction. An explicit replay after
+    /// removal distinguishes a same-label successor from a simple reorder.
+    pub(crate) fn send_compound_playlist_edit(
+        &self,
+        actions: &[ClientRuntimeAction],
+        sink: &mut impl ClientEffectSink,
+        reset: bool,
+    ) -> Result<Option<i64>, PlayerError> {
+        use ClientRuntimeAction as Action;
+        if !self.playback_barrier_v1_negotiated() && !self.server_readiness_v2_supported() {
+            return Ok(None);
+        }
+        let [
+            Action::SetPlaylist { files },
+            Action::SetPlaylistIndex { index },
+        ] = actions
+        else {
+            return Ok(None);
+        };
+        sink.emit_playlist_edit(files.clone(), *index)
+            .map_err(client_effect_player_error)?;
+        if reset {
+            sink.emit(ClientEffect::SetPlaylistIndex(*index))
+                .map_err(client_effect_player_error)?;
+        }
+        Ok(Some(*index))
+    }
+
     /// A direct player follows the accepted room state, so dispatch only the
     /// wire effects. Keep the entire batch, including List after SetFile.
     pub fn direct_commands(&self, actions: &[ClientRuntimeAction]) -> Vec<ProtocolMessage> {
+        self.direct_commands_with_reset(actions, false)
+    }
+
+    pub(crate) fn direct_commands_with_reset(
+        &self,
+        actions: &[ClientRuntimeAction],
+        reset: bool,
+    ) -> Vec<ProtocolMessage> {
         use ClientRuntimeAction as Action;
         let mut sink = QueuedRuntimeControl::default();
-        let result = match actions {
-            [
-                Action::SetPlaylist { files },
-                Action::SetPlaylistIndex { index },
-            ] => sink
-                .emit_playlist_edit(files.clone(), *index)
-                .map_err(client_effect_player_error),
-            [Action::SetPlaylistIndex { index }]
-                if let (Some(expected), Some(epoch)) = (
-                    self.current_room_playlist().and_then(|p| p.index),
-                    self.current_room_playlist_canonical_epoch(),
-                ) =>
-            {
-                sink.emit_playlist_index_if_current(*index, expected, epoch)
-                    .map_err(client_effect_player_error)
+        match self.send_compound_playlist_edit(actions, &mut sink, reset) {
+            Err(_) => return Vec::new(),
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let expected = self.current_room_playlist().and_then(|p| p.index);
+                let epoch = self.current_room_playlist_canonical_epoch();
+                let result = if let [Action::SetPlaylistIndex { index }] = actions
+                    && let Some((expected, epoch)) = expected.zip(epoch)
+                {
+                    sink.emit_playlist_index_if_current(*index, expected, epoch)
+                        .map_err(client_effect_player_error)
+                } else {
+                    Self::dispatch_with_player(actions, |_| Ok(()), &mut sink)
+                };
+                if result.is_err() {
+                    return Vec::new();
+                }
             }
-            _ => Self::dispatch_with_player(actions, |_| Ok(()), &mut sink),
-        };
-        if result.is_err() {
-            return Vec::new();
         }
         sink.outbound_messages().iter().cloned().collect()
     }

@@ -36,6 +36,7 @@ const YOUTUBE_DRIFT_SECONDS: f64 = 0.5;
 struct Viewer {
     youtube: bool,
     attached: bool,
+    binding: Option<(u64, LocalFileUpdate)>,
     now: f64,
     outbox: VecDeque<Action>,
 }
@@ -55,6 +56,7 @@ impl browser::Browser {
             position_tolerance_seconds: 0.15,
             ..Default::default()
         };
+        config.recovery_policy = self.recovery.unwrap_or(config.recovery_policy);
         if youtube {
             // YouTube can defer all buffering until play and supports only
             // discrete rates. Settle on playability, then recover by seeking.
@@ -72,15 +74,20 @@ impl browser::Browser {
         } else {
             MediaTransportKind::LocalFile
         };
-        let logical_id = logical_media_id_for_local_file_update(&LocalFileUpdate {
+        let physical = LocalFileUpdate {
             name: file.name,
             size_bytes: file.size,
             duration_seconds: file.duration,
             path: None,
-        });
+        };
+        let logical_id = logical_media_id_for_local_file_update(&physical);
         self.viewer = Viewer {
             youtube,
             attached: true,
+            binding: Some((
+                self.runtime.session().playlist_playback_reset_generation(),
+                physical,
+            )),
             now,
             ..Default::default()
         };
@@ -124,6 +131,7 @@ impl browser::Browser {
         restarts: u32,
         buffered: f64,
     ) {
+        let position = self.runtime.room_position_for_player(position);
         let paused = flags & 1 != 0;
         let seeking = flags & 2 != 0;
         let waiting = flags & 4 != 0;
@@ -185,6 +193,11 @@ pub extern "C" fn sample(
     BROWSER.with_borrow_mut(|v| v.sample(now, position, flags, rate, restarts, buffered))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn before_offset(position: f64) -> bool {
+    BROWSER.with_borrow(|v| position + 0.05 < v.runtime.local_playback_offset_seconds())
+}
+
 fn can_correct() -> bool {
     BROWSER.with_borrow(|v| {
         !v.runtime
@@ -205,6 +218,12 @@ pub extern "C" fn align(
     settle: bool,
     playing: bool,
 ) -> f64 {
+    let (desired, current) = BROWSER.with_borrow(|v| {
+        (
+            v.runtime.room_position_for_player(desired),
+            v.runtime.room_position_for_player(current),
+        )
+    });
     let mut position = desired;
     let mut rate = 0.0;
     if !seek && can_correct() {
@@ -267,10 +286,11 @@ pub extern "C" fn action() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn argument() -> f64 {
     BROWSER.with_borrow(|v| match v.viewer.outbox.front() {
-        Some(Action::Execute {
-            command: Command::SetPosition(p) | Command::SetPlaybackRate(p),
-            ..
-        }) => *p,
+        Some(Action::Execute { command, .. }) => match command {
+            Command::SetPosition(p) => v.runtime.player_position_for_room(*p),
+            Command::SetPlaybackRate(p) => *p,
+            _ => 0.0,
+        },
         _ => 0.0,
     })
 }

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#0d111b">
   <meta name="sorotte-player" content="PLAYER_ORIGIN">
   <title>Sorotte</title>
@@ -12,12 +12,12 @@
 <body>
   <header>
     <div class="brand"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M3 4Q3 1 6 3L26 14Q30 16 26 18L6 29Q3 31 3 28Z"/><path d="M13 4Q13 1 16 3L33 14Q37 16 33 18L16 29Q13 31 13 28Z"/></svg>Sorotte</div>
-    <button id="manageSources">Media sources</button>
+    <button id="manageSources"><span class="wide">Media&nbsp;</span>Sources</button>
     <button id="settingsButton" class="quiet">Settings</button>
     <div id="roomBar" hidden>
       <button class="quiet" id="roomsButton">Rooms</button>
       <span id="connection" role="status"></span>
-      <button id="leave" class="quiet">Leave room</button>
+      <button id="leave" class="quiet">Leave<span class="wide">&nbsp;room</span></button>
     </div>
   </header>
   <main>
@@ -64,6 +64,7 @@
                   <button id="toggle" class="primary">Play</button>
                   <button id="back" aria-label="Seek back ten seconds">−10s</button>
                   <button id="ahead" aria-label="Seek ahead ten seconds">+10s</button>
+                  <button id="undoSeek" class="quiet" aria-label="Undo seek" title="Undo seek"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v1"/></svg></button>
                   <span id="clock"></span>
                   <button id="mute" class="quiet">Mute</button>
                   <input type="range" id="volume" aria-label="Volume" min="0" max="1" step="0.05" value="1">
@@ -80,6 +81,7 @@
           <div class="actions" id="sourceBar" hidden>
             <button id="replace">Change my copy</button>
             <button class="plex">Browse Plex</button>
+            <button id="trackOptions" aria-controls="tracks" aria-expanded="false">Audio &amp; subs</button>
             <small id="usingSource"></small>
             <small id="audioStatus" role="status"></small>
             <button id="enableSound" hidden>Enable sound</button>
@@ -92,9 +94,19 @@
             <button id="addSubtitle">Open subtitles</button>
             <input type="file" id="subtitleFile" accept=".srt,.vtt,.ass,.ssa,.sup" hidden>
           </div>
+          <div id="seekOptions" class="actions" hidden>
+            <span id="seekHint"></span><button id="seekwait">Keep waiting</button>
+            <button id="seekjoin">Join nearest buffer</button><button id="seekcancel">Cancel and stay here</button>
+          </div>
           <p id="notice" role="alert"></p>
         </div>
-        <aside>
+        <aside data-panel="queue">
+          <nav id="panels" aria-label="Room panels">
+            <button data-panel="queue" aria-pressed="true" aria-controls="playlist">Playlist <span id="queueCount"></span></button>
+            <button data-panel="members" aria-pressed="false" aria-controls="people">People <span id="memberCount"></span></button>
+            <button data-panel="messages" aria-pressed="false" aria-controls="log chat">Chat <span id="unread" aria-live="polite"></span></button>
+          </nav>
+          <p id="emptyQueue">Add videos or <button class="quiet" id="openImport">import a playlist</button></p>
           <div id="playlist" hidden>
             <div class="section-title"><h2>Room playlist</h2><span id="itemCount"></span></div>
             <ol id="items" aria-label="Room playlist"></ol>
@@ -105,12 +117,12 @@
               <button class="youtube">Add YouTube</button>
             </div>
           </div>
-          <div class="section-title"><h2>In the room</h2><span id="count"></span></div>
+          <div class="section-title" id="membersHeading"><h2>In the room</h2><span id="count"></span></div>
           <ul id="people"></ul>
           <h2 class="section-title">Chat</h2>
           <div id="log" role="log" aria-label="Room chat"><p id="hint">Messages appear here while you're in the room.</p></div>
           <form id="chat">
-            <input id="message" aria-label="Chat message" maxlength="150" placeholder="Message the room" autocomplete="off">
+            <input id="message" aria-label="Chat message" maxlength="150" placeholder="Message or /help" autocomplete="off">
             <button aria-label="Send message" class="quiet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4M4 12L12 4L20 12"/></svg></button>
           </form>
         </aside>
@@ -136,6 +148,10 @@
     <div class="heading"><h2 id="listTitle">Edit room playlist</h2><button id="closeList">Done</button></div>
     <p>Changes apply to everyone in the room.</p>
     <ol id="editRows"></ol>
+    <div class="actions"><button id="shuffleNext">Shuffle remaining</button><button id="shuffleAll">Shuffle all</button></div>
+    <div class="actions"><button id="importList">Import playlist</button><input type="file" id="listFile" accept=".txt,.m3u,.m3u8" hidden>
+      <label class="remember"><input type="checkbox" id="insertNext">Insert after current</label></div>
+    <p>Choose TXT, M3U or M3U8. File names and YouTube links are shared. Folder paths stay private.</p>
     <div class="actions"><button id="undoList">Undo edit</button><button id="clearList">Clear playlist</button></div>
     <p id="editMessage" role="status"></p>
   </dialog>
@@ -143,21 +159,44 @@
     <form id="preferences">
       <div class="heading"><h2 id="settingsTitle">Playback settings</h2><button type="button" class="quiet" id="closeSettings">Cancel</button></div>
       <p>Saved in this browser. Room policies apply to videos you start.</p>
+      <fieldset><legend>Room playback</legend>
       <label>Coordinated start<select id="start">
         <option value="">Manual playback</option><option value="allEligible">Wait for everyone eligible</option>
-        <option value="quorum">Wait for 75% of eligible viewers</option><option value="controller">Wait for the controller</option>
+        <option value="quorum">Wait for a quorum</option><option value="controller">Wait for the controller</option>
       </select></label>
       <label>When someone buffers<select id="buffering">
         <option value="independent">Keep the room playing</option><option value="pauseAnyEligible">Pause for any eligible viewer</option>
-        <option value="pauseController">Pause for the controller</option><option value="quorum">Require 75% ready</option>
+        <option value="pauseController">Pause for the controller</option><option value="quorum">Require a quorum</option>
       </select></label>
+      <div class="pairs">
+        <label>Quorum (%)<input type="number" id="quorum" min="1" max="100" required></label>
+        <label>Start timeout (s)<input type="number" id="timeout" min="1" max="600" required></label>
+        <label>Max buffer pause (s)<input type="number" id="maxPause" min="1" max="600" required></label>
+        <label>At timeout<select id="timeoutAction"><option value="continue">Continue</option><option value="remainPaused">Stay paused</option><option value="askController">Ask controller</option></select></label>
+      </div>
+      <label><input type="checkbox" id="initialReady"> Join as ready</label>
+      <label><input type="checkbox" id="loopList"> Repeat the playlist</label>
+      <label><input type="checkbox" id="loopOne"> Repeat a single video</label>
+      <details><summary>Older servers without coordinated readiness</summary>
+        <label>Start when all are ready, minimum viewers (0 disables)<input id="minUsers" type="number" min="0" max="100" value="0" required></label>
+        <label>Countdown (s)<input type="number" id="countdown" min="1" max="60" required></label>
+        <label><input type="checkbox" id="sameNames"> Require the same filenames</label>
+      </details>
+      </fieldset>
       <fieldset><legend>Keep my player in sync</legend>
-        <label><input type="checkbox" id="rewind" checked> Rewind when too far ahead</label>
-        <label>Rewind when ahead by (seconds)<input type="number" id="rewindAt" min="0.5" max="60" step="0.1" value="4" required></label>
-        <label><input type="checkbox" id="forward" checked> Skip ahead when too far behind</label>
-        <label>Skip when behind by (seconds)<input type="number" id="forwardAt" min="0.5" max="60" step="0.1" value="5" required></label>
-        <label><input type="checkbox" id="slow" checked> Slow down to correct small differences</label>
-        <label>Slow down when ahead by (seconds)<input type="number" min="0.2" max="5" step="0.05" id="threshold" required value="0.75"></label>
+        <label>My time offset (seconds)<input id="offset" type="number" min="-600" max="600" step="0.01" value="0" required></label>
+        <p>Positive values play ahead on this device. The room clock stays the same.</p>
+        <label>After buffering on the next video<select id="recovery"><option value="">Player default</option><option value="balanced">Balanced</option><option value="preserve">Preserve content</option><option value="closest">Catch up quickly</option></select></label>
+        <label><input type="checkbox" id="rewind"> Rewind when too far ahead</label>
+        <label>Rewind when ahead by (seconds)<input type="number" id="rewindAt" min="0.5" max="60" step="0.1" required></label>
+        <label><input type="checkbox" id="forward"> Skip ahead when too far behind</label>
+        <label>Skip when behind by (seconds)<input type="number" id="forwardAt" min="0.5" max="60" step="0.1" required></label>
+        <label><input type="checkbox" id="slow"> Slow down to correct small differences</label>
+        <label>Slow down when ahead by (seconds)<input type="number" min="0.2" max="5" step="0.05" id="threshold" required></label>
+      </fieldset>
+      <fieldset><legend>Shared file details</legend>
+        <p>Applies to the participant list. Playlist entries still share names or links with everyone. Duration remains visible.</p>
+        <div class="pairs"><label>File name<select id="namePrivacy"><option value="SendRaw">Show</option><option value="SendHashed">Hash</option><option value="DoNotSend">Hide</option></select></label><label>File size<select id="sizePrivacy"><option value="SendRaw">Show</option><option value="SendHashed">Hash</option><option value="DoNotSend">Hide</option></select></label></div>
       </fieldset>
       <fieldset><legend>Plex playback</legend>
         <label>Quality<select id="quality">
@@ -171,6 +210,7 @@
         <p>Reports playback for your Plex videos and looks up local copies by filename and size on your selected server.</p>
       </fieldset>
       <label>Seek step (seconds)<input type="number" id="seekStep" min="1" max="600" value="10" required></label>
+      <label class="check"><input type="checkbox" id="notifyChat" checked> Show unread chat count</label>
       <label class="check"><input type="checkbox" id="restore" checked> Rejoin this room when I reload the tab</label>
       <button class="primary">Save settings</button>
     </form>
@@ -194,7 +234,7 @@
       <button id="addFolder" class="primary" hidden>Choose folder</button>
       <label class="remember" id="folderPreference" hidden><input type="checkbox" id="rememberFolder" checked>Remember folders in this browser</label>
     </div>
-    <p class="sharing">The room sees the current video’s name, size and duration.</p>
+    <p class="sharing">Choose what file details to share in Settings. Playlist entries are visible to the room.</p>
     <ul id="folders"></ul>
     <p id="folderInfo" role="status"></p>
     <details id="braveHelp">

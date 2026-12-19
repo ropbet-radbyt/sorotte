@@ -312,6 +312,13 @@ match = "file"
 path = "crates/sorotte-plex/src/lib.rs"
 
 [[critical_path]]
+id = "plex-native"
+category = "privacy"
+owner = "plex"
+match = "file"
+path = "crates/sorotte-plex/src/native.rs"
+
+[[critical_path]]
 id = "audit-3-1"
 category = "privacy"
 owner = "plex"

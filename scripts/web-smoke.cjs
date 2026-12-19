@@ -157,6 +157,158 @@ async function viewer(url, name, width, roomName = "Screening") {
     return page;
 }
 
+async function mobileFixture(url) {
+    const phone = await newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const host = await newPage();
+    const sent = [];
+    const sources = ["01 - A very long title for a screening with friends in the evening.webm", "02 - Evening.webm"]
+        .map(name => ({ name, mimeType: "video/webm", buffer: fs.readFileSync(video) }));
+    const fit = async label => {
+        await phone.screenshot({ path: path.join(output, label + ".png"), fullPage: true });
+        const excess = await phone.evaluate(() => [document.documentElement, ...document.querySelectorAll("dialog[open]")]
+            .map(element => element.scrollWidth - element.clientWidth));
+        assert(excess.every(px => px <= 1), label + " overflows " + excess);
+    };
+    phone.on("websocket", ws => ws.on("framesent", ({payload}) => sent.push(JSON.parse(payload))));
+    for (const page of [host, phone]) {
+        page.on("pageerror", e => errors.push(e.message));
+        await page.goto(url + "/#room=Friday%20screening");
+        await page.fill("#name", page === phone ? "Sam" : "Rin");
+        if (page === phone) {
+            await fit("phone-join");
+            await phone.tap("#settingsButton");
+            await phone.fill("#quorum", "65");
+            await phone.selectOption("#namePrivacy", "DoNotSend");
+            await phone.selectOption("#sizePrivacy", "DoNotSend");
+            await fit("phone-settings");
+            await phone.tap("#preferences .primary");
+            await phone.tap("#connect");
+        } else await page.click("#connect");
+        await page.waitForSelector("#session");
+        await page.setInputFiles("#file", sources);
+        await page.waitForSelector("#toggle:enabled");
+    }
+    await fit("phone-player");
+    await phone.tap("#trackOptions");
+    await phone.waitForSelector("#addSubtitle");
+    await phone.tap("#trackOptions");
+    await phone.tap("#ahead");
+    const time = page => page.evaluate(() => document.querySelector("video").currentTime);
+    await until("touch seek", async () => Math.abs(await time(host) - 10) < 0.3);
+    await phone.tap("#undoSeek");
+    await until("undo seek", async () => await time(host) < 0.3);
+    await phone.tap("#settingsButton");
+    await phone.fill("#offset", "2.5");
+    await phone.tap("#preferences .primary");
+    await until("personal offset", async () => Math.abs(await time(phone) - 2.5) < 0.3);
+    assert(await time(host) < 0.3);
+    await phone.tap("#ahead");
+    await until("offset is private", async () => Math.abs(await time(host) - 10) < 0.3);
+    const publications = sent.filter(f => f.Set?.file?.name);
+    assert(publications.length && publications.every(f => !JSON.stringify(f.Set.file).includes("screening")));
+    await phone.tap("#ready");
+    await phone.waitForSelector('#ready[aria-pressed="true"]');
+    await host.fill("#message", "Hello on mobile");
+    await host.press("#message", "Enter");
+    await phone.waitForSelector("#unread:not(:empty)");
+    await phone.tap("button[data-panel=messages]");
+    await phone.getByText("Hello on mobile").waitFor();
+    await phone.fill("#message", "Hello from my phone");
+    await phone.tap("#chat button");
+    await host.getByText("Hello from my phone").waitFor();
+    await fit("phone-chat");
+    await phone.fill("#message", "/seek 0:15");
+    await phone.tap("#chat button");
+    await until("shared slash command", async () => Math.abs(await time(host) - 15) < 0.3);
+    assert(!JSON.stringify(sent).includes("/seek"));
+    await phone.fill("#message", "/help");
+    await phone.tap("#chat button");
+    await phone.getByText("Commands · only you").waitFor();
+    await phone.tap("button[data-panel=members]");
+    await phone.waitForSelector("#people li:nth-child(2)");
+    await phone.tap("button[data-panel=queue]");
+    await phone.tap("#manageList");
+    await phone.check("#insertNext");
+    await phone.setInputFiles("#listFile", { name: "test.m3u8", mimeType: "text/plain",
+        buffer: Buffer.from("#EXTM3U\n#EXTINF:123,interlude\n/private/folder/Interlude.webm\n") });
+    await host.locator("#items button").nth(1).filter({hasText:"Interlude"}).waitFor();
+    assert(!JSON.stringify(sent).includes("/private/"));
+    await fit("phone-edit");
+    await phone.tap("#closeList");
+    for (const [width, height] of [[320,568],[844,390],[768,1024]]) {
+        await phone.setViewportSize({width,height});
+        await fit("player-" + width);
+        await phone.tap("#mute");
+        await phone.tap("#manageSources");
+        await fit("sources-" + width);
+        await phone.tap("#closeSources");
+    }
+    assert.equal(sent.filter(f => f.Hello).length, 1);
+    await phone.close();
+    await host.close();
+}
+
+async function completionFixture(url) {
+    const files = ["One.webm", "Two.webm", "Three.webm"].map(name =>
+        ({ name, mimeType: "video/webm", buffer: fs.readFileSync(video) }));
+    const pages = [await newPage(), await newPage()];
+    const [first, second] = pages;
+    for (const page of pages) {
+        page.on("pageerror", e => errors.push(e.message));
+        await page.goto(url + "/#room=Finish");
+        await page.fill("#name", page === first ? "First" : "Second");
+        await page.click("#connect");
+        await page.waitForSelector("#session");
+        await page.setInputFiles("#file", files);
+        await page.waitForSelector("#toggle:enabled");
+    }
+    async function finish() {
+        for (const page of pages) await page.waitForFunction(() =>
+            document.querySelector("#position:enabled")?.max > 49 && document.querySelector("video").readyState >= 2);
+        await first.locator("#position").evaluate(element => {
+            element.value = "48.7";
+            element.dispatchEvent(new Event("change"));
+        });
+        for (const page of pages) await page.waitForFunction(() => document.querySelector("video").currentTime > 48);
+        if (await first.innerText("#toggle") === "Play") await first.click("#toggle");
+    }
+    await finish();
+    for (const page of pages) await page.waitForFunction(() => document.querySelector("#title").textContent === "Two.webm" &&
+        document.querySelector("video").currentTime < 4 && !document.querySelector("#toggle").disabled);
+    await second.locator("#items button").nth(2).click();
+    await first.waitForFunction(() => document.querySelector("#title").textContent === "Three.webm" &&
+        !document.querySelector("#toggle").disabled);
+    await finish();
+    for (const page of pages) await page.waitForFunction(() => document.querySelector("#toggle").textContent === "Play" &&
+        document.querySelector("video").currentTime > 49);
+    for (const page of pages) {
+        await page.click("#settingsButton");
+        await page.check("#loopList");
+        await page.click("#preferences .primary");
+    }
+    await first.click("#toggle");
+    await first.waitForFunction(() => document.querySelector("video").currentTime < 4 && !document.querySelector("video").paused);
+    await finish();
+    for (const page of pages) {
+        await page.waitForFunction(() => document.querySelector("#title").textContent === "One.webm");
+        await page.click("#settingsButton");
+        await page.check("#loopOne");
+        await page.uncheck("#loopList");
+        await page.click("#preferences .primary");
+    }
+    await first.click("#manageList");
+    for (const name of ["Three.webm", "Two.webm"]) {
+        await first.getByRole("button", {name: "Remove " + name}).click();
+        await second.locator("#items button").filter({hasText: name}).waitFor({state: "detached"});
+    }
+    await first.click("#closeList");
+    await finish();
+    for (const page of pages) {
+        await page.waitForFunction(() => document.querySelector("video").currentTime < 5 && !document.querySelector("video").ended);
+        await page.close();
+    }
+}
+
 async function playlistFixture(url) {
     const files = ["One.webm", "Two.webm", "Three.webm", "Private.webm"].map(name =>
         ({ name, mimeType: "video/webm", buffer: fs.readFileSync(video) }));
@@ -278,7 +430,8 @@ async function playlistFixture(url) {
     console.log("Late join at a nonzero row and position, local matching, append, shared selection and missing copy passed.");
 }
 
-async function localPlexFixture(url, tcp, legacy = false, crossServer = false) {
+async function localPlexFixture(url, tcp, legacy = false, crossServer = false, history = false) {
+    const timeline = [];
     const roomName = legacy ? "Legacy" : "Local";
     const link = url + "/#room=" + roomName;
     const name = legacy ? "Episode 02 [1080p].webm" : "Episode 02 [1080p].mkv";
@@ -312,6 +465,10 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false) {
                 clientIdentifier: "library", accessToken: "server-secret", connections: [{ uri: server }] }]);
         }
         if (u.origin === server && req.headers()["x-plex-token"] === "server-secret") {
+            if (history && u.pathname === "/:/timeline") {
+                timeline.push(u.searchParams.get("state"));
+                return respond({});
+            }
             if (u.pathname === "/library/sections") return respond({ MediaContainer: { Directory: [
                 { key: "1", type: "movie" }, { key: "2", type: "show" }, { key: "3", type: "artist" }] } });
             if (/^\/library\/sections\/[12]\/all$/.test(u.pathname)) {
@@ -337,6 +494,33 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false) {
         return route.abort();
     });
     try {
+        if (history) {
+            await guest.goto(link);
+            await guest.fill("#name", "History");
+            await guest.click("#settingsButton");
+            await guest.check("#history");
+            await guest.click("#preferences .primary");
+            await guest.click("#connect");
+            await guest.waitForSelector("#session");
+            await guest.setInputFiles("#file", {name, mimeType, buffer:bytes});
+            await guest.waitForSelector("#toggle:enabled");
+            await guest.click("#manageSources");
+            await guest.click("#configurePlex");
+            await guest.click("#linkPlex");
+            await guest.waitForSelector("#search");
+            await guest.click("#closePlex");
+            await guest.click("#closeSources");
+            await until("post-login lookup", () => lookups.length >= 2);
+            assert.deepEqual(timeline, []);
+            await guest.click("#toggle");
+            await until("playing report", () => timeline.includes("playing"));
+            await guest.click("#toggle");
+            await until("pause report", () => timeline.includes("paused"));
+            await guest.click("#leave");
+            await until("final stop", () => timeline.at(-1) === "stopped");
+            assert.deepEqual(timeline, ["playing", "paused", "stopped"]);
+            return;
+        }
         if (legacy) {
             await once(host.connect(tcp, "127.0.0.1"), "connect");
             host.write(JSON.stringify({ Hello: { username: "First", room: { name: roomName }, version: "1.7.5" } }) + "\n");
@@ -1008,12 +1192,17 @@ async function run() {
             attach: scenario === "live-mpv" ? page => attachDesktop(page, tcp, true) : null,
         });
     }
-    if (runs("audio") || runs("local-plex") || runs("cross-plex")) makeAudio();
+    if (runs("audio") || runs("history") || runs("local-plex") || runs("cross-plex")) makeAudio();
     const cases = {
+        mobile: () => mobileFixture(url),
+        completion: () => completionFixture(url),
         auth: authFixture,
         controls: async () => {
             async function join(name, room, width) {
                 const page = await newPage({ viewport: { width, height: 850 } });
+                const sockets = [];
+                page.on("websocket", ws => sockets.push(ws));
+                page.sockets = sockets;
                 page.setDefaultTimeout(6500);
                 await page.goto(url + "/#" + new URLSearchParams({ room }));
                 await page.fill("#name", name);
@@ -1036,6 +1225,7 @@ async function run() {
             const name = await host.innerText("#roomTitle");
             assert(!host.url().includes("AB-123-456"));
             const guest = await join("Friend", name, 480);
+            await guest.click("button[data-panel=members]");
             await guest.locator("#people").getByText(/Host .*Controller/).waitFor();
             assert(await guest.isDisabled("#empty .youtube"));
             await guest.click("#roomsButton");
@@ -1052,7 +1242,10 @@ async function run() {
             await guest.click("#roomsButton");
             await guest.locator("#roomList button").filter({ hasText: name }).click();
             await guest.locator("#roomTitle").getByText(name).waitFor();
-            assert(await guest.isDisabled("#empty .youtube"));
+            // The desktop session remembers controller rights in memory until disconnect.
+            await guest.waitForSelector("#empty .youtube:enabled");
+            assert.equal(guest.sockets.length, 1);
+            assert.equal(host.sockets.length, 1);
             await guest.close();
             await host.close();
         },
@@ -1062,6 +1255,7 @@ async function run() {
             await audioFixture(url, "AC-3");
         },
         audio: async () => { await audioFixture(url); await trackFixture(url); },
+        history: () => localPlexFixture(url, tcp, false, false, true),
         "local-plex": () => localPlexFixture(url, tcp),
         "cross-plex": () => localPlexFixture(url, tcp, false, true),
         legacy: () => localPlexFixture(url, tcp, true),
@@ -1114,6 +1308,7 @@ async function roomFixture(url, web, tcp) {
     const alice = await viewer(url, "Alice", 1350);
     const bob = await viewer(alice.url(), "Bob", 390);
     await until("two ready guests", () => alice.locator("#people .yes").count().then(n => n === 2));
+    await bob.click("button[data-panel=messages]");
     await bob.fill("#message", "Hello <b>room</b>");
     await bob.press("#message", "Enter");
     await alice.getByText("Hello <b>room</b>").waitFor();
@@ -1237,6 +1432,19 @@ async function roomFixture(url, web, tcp) {
     await playingTogether("mixed coordinated start", [alice]);
     await alice.locator("#people li").filter({hasText:"Desktop"}).locator(".phase").filter({hasText: "Playing"}).waitFor();
     console.log("Mixed browser and mpv coordinated start passed.");
+    const last = path.join(output, "Last.webm");
+    fs.copyFileSync(video, last);
+    await alice.setInputFiles("#moreFiles", last);
+    await alice.locator("#items button").nth(2).waitFor();
+    await alice.waitForFunction(() => document.querySelector("#position:enabled")?.max > 49);
+    await alice.locator("#position").evaluate(element => {
+        element.value = "46";
+        element.dispatchEvent(new Event("change"));
+    });
+    await until("both players near the end", async () => await time(alice) > 45 && await mpvTime() > 45);
+    await until("browser and mpv advance together", async () =>
+        await alice.innerText("#title") === "Last.webm" && await command("get_property", "filename") === "Last.webm");
+    console.log("Mixed browser and mpv completion passed.");
     await bob.close();
     await alice.close();
     desktop.kill();

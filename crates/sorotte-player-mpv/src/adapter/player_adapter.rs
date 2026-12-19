@@ -894,11 +894,10 @@ impl PlayerAdapter for MpvAdapter {
 
     fn open_file(&mut self, path: &str) -> Result<(), PlayerError> {
         let absolute = absolute_playlist_file(path, || {
-            self.ipc_client
-                .as_mut()?
+            let client = self.ipc_client.as_mut()?;
+            client
                 .get_property_string(MPV_PROPERTY_WORKING_DIRECTORY)
-                .ok()
-                .flatten()
+                .ok()?
         });
         let path = absolute.as_deref().unwrap_or(path);
         let baseline_playlist_entry_ids = self.capture_authoritative_playlist_baseline();

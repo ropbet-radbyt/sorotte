@@ -94,7 +94,7 @@ PERCENT = re.compile(r"^(?:100(?:\.0{1,2})?|(?:[0-9]|[1-9][0-9])(?:\.[0-9]{1,2})
 PUNCTUATION_ONLY = re.compile(r"^[{}\[\](),;|&]+$")
 FUNCTION_SIGNATURE_START = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?"
-    r"(?:(?:async|const|unsafe)\s+)*"
+    r"(?:(?:async|const|unsafe|safe)\s+)*"
     r"(?:extern(?:\s+\"[A-Za-z0-9_-]+\")?\s+)?"
     r"fn\s+[A-Za-z_][A-Za-z0-9_]*\b"
 )
@@ -2176,6 +2176,11 @@ def lexical_non_coverable_lines(
                 result.add(number)
                 if ";" in stripped:
                     in_signature = False
+            continue
+        # Foreign blocks and their signatures declare imports without Rust
+        # instructions. Never exempt a body or an inline expression here.
+        if re.fullmatch(r'unsafe\s+extern\s+"[A-Za-z0-9_-]+"\s*\{', stripped):
+            result.add(number)
             continue
         if FUNCTION_SIGNATURE_START.match(stripped):
             if "{" in stripped:

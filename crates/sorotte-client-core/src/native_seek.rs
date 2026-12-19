@@ -43,6 +43,18 @@ pub enum TransportObservationDisposition {
     Rejected,
 }
 
+impl TransportObservationDisposition {
+    pub(crate) fn seek_position(&self) -> Option<f64> {
+        match self {
+            Self::Accepted {
+                update,
+                native_seek_classification,
+            } if *native_seek_classification == Some(true) => update.position_seconds,
+            _ => None,
+        }
+    }
+}
+
 impl NativeSeekTracker {
     pub fn disarm_untrusted_position_evidence(&mut self) {
         self.position_anchor = None;
@@ -190,28 +202,21 @@ impl NativeSeekTracker {
         };
         let observed_at_seconds = observed_at_seconds
             .expect("fresh position evidence always has a finite observation timestamp");
-        let Some((phase, playback_rate, logical_pause, paused_for_cache, false, core_idle)) = self
-            .phase
-            .zip(self.playback_rate)
-            .zip(self.logical_pause)
-            .zip(self.paused_for_cache)
-            .zip(self.seeking)
-            .zip(self.core_idle)
-            .map(
-                |(
-                    ((((phase, playback_rate), logical_pause), paused_for_cache), seeking),
-                    core_idle,
-                )| {
-                    (
-                        phase,
-                        playback_rate,
-                        logical_pause,
-                        paused_for_cache,
-                        seeking,
-                        core_idle,
-                    )
-                },
-            )
+        let (
+            Some(phase),
+            Some(playback_rate),
+            Some(logical_pause),
+            Some(paused_for_cache),
+            Some(false),
+            Some(core_idle),
+        ) = (
+            self.phase,
+            self.playback_rate,
+            self.logical_pause,
+            self.paused_for_cache,
+            self.seeking,
+            self.core_idle,
+        )
         else {
             self.position_anchor = None;
             self.interval_disarmed = true;
@@ -285,11 +290,11 @@ impl PositionObservation {
         !self.paused_for_cache
             && self.playback_rate.is_finite()
             && self.playback_rate > 0.0
-            && matches!(
-                (self.phase, self.logical_pause, self.core_idle),
-                (PlayerTransportPhase::Playing, false, false)
-                    | (PlayerTransportPhase::ReadyPaused, true, _)
-            )
+            && match self.phase {
+                PlayerTransportPhase::Playing => !self.logical_pause && !self.core_idle,
+                PlayerTransportPhase::ReadyPaused => self.logical_pause,
+                _ => false,
+            }
     }
 
     fn same_motion_regime(self, other: Self) -> bool {
@@ -332,10 +337,11 @@ pub fn transport_update_from_delta(
         .position_seconds
         .map(|position| position - user_offset_seconds);
     update.seekable_ranges = update.seekable_ranges.map(|ranges| {
-        ranges
-            .into_iter()
-            .map(|range| range.shifted(-user_offset_seconds))
-            .collect()
+        Vec::from_iter(
+            ranges
+                .into_iter()
+                .map(|range| range.shifted(-user_offset_seconds)),
+        )
     });
     update.known_live_seekable_window = update
         .known_live_seekable_window

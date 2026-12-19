@@ -580,8 +580,7 @@ impl MpvAdapter {
             .stream_recovery
             .interrupted_network_stream_recovery
             .filter(|recovery| recovery.media_generation == generation)
-            .map(|recovery| recovery.budget)
-            .unwrap_or_default();
+            .map_or_else(Default::default, |recovery| recovery.budget);
         if !budget.try_retry(
             MAX_CONSECUTIVE_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS,
             MAX_TOTAL_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS,

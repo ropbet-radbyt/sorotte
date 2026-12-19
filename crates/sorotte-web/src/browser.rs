@@ -1,5 +1,10 @@
 //! Convert browser events into desktop session commands and project the
 //! accepted session state back to the UI. Never echo a raw peer frame.
+#[path = "commands.rs"]
+mod commands;
+#[cfg(test)]
+#[path = "browser_tests.rs"]
+mod tests;
 use crate::matching::{self, Media, Target};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,13 +38,35 @@ enum Request {
         file: Option<Media>,
     },
     Ready,
+    SwitchRoom {
+        room: String,
+    },
+    UserReady {
+        name: String,
+        ready: bool,
+    },
+    InitialReady,
+    UndoSeek,
+    Ended {
+        position: f64,
+        now: f64,
+    },
+    Shuffle {
+        all: bool,
+    },
+    Import {
+        text: String,
+        m3u: bool,
+        next: bool,
+    },
+    Defaults,
     Timeline {
         key: String,
         state: sorotte_plex::PlexTimelineState,
         time: f64,
         duration: f64,
         now: f64,
-        previous: Option<(sorotte_plex::PlexTimelineState, u64, f64)>,
+        previous: Option<sorotte_plex::PlexTimelineReceipt>,
     },
     Control {
         password: String,
@@ -59,8 +86,11 @@ enum Request {
         forward_at: Option<f64>,
         start: Option<sorotte_protocol::PlaybackBarrierPolicy>,
         buffering: sorotte_protocol::RoomBufferingPolicy,
+        #[serde(flatten)]
+        options: Options,
     },
     Attach {
+        key: Option<String>,
         file: Media,
         streaming: bool,
         youtube: bool,
@@ -77,6 +107,14 @@ enum Request {
     },
     Undo,
     Clear,
+    Command {
+        text: String,
+        now: f64,
+    },
+    SeekDecision {
+        choice: String,
+        now: f64,
+    },
     Chat {
         text: String,
     },
@@ -120,7 +158,27 @@ enum Request {
     },
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Options {
+    quorum: Option<u32>,
+    timeout: Option<f64>,
+    timeout_action: Option<sorotte_protocol::PlaybackBarrierTimeoutAction>,
+    max_pause: Option<f64>,
+    loop_list: bool,
+    loop_one: bool,
+    name_privacy: String,
+    size_privacy: String,
+    offset: f64,
+    min_users: Option<usize>,
+    countdown: Option<f64>,
+    same_names: bool,
+    recovery: String,
+}
+
 pub(crate) struct Browser {
+    options: Options,
+    pub(crate) recovery: Option<sorotte_client_core::RecoveryPolicy>,
     pub runtime: ClientRuntime<DirectPlayback, QueuedRuntimeControl>,
     pub viewer: crate::Viewer,
     forward_delay: f64,
@@ -130,6 +188,8 @@ pub(crate) struct Browser {
 impl Default for Browser {
     fn default() -> Self {
         Self {
+            options: Options::default(),
+            recovery: None,
             runtime: ClientRuntime::new(
                 ClientSession::default(),
                 DirectPlayback::default(),
@@ -190,7 +250,10 @@ pub extern "C" fn room_position(now: f64) -> f64 {
             .session()
             .current_room_playstate_at(now)
             .and_then(|state| state.position)
-            .map_or(0.0, |position| position + app.forward_delay)
+            .map_or(0.0, |position| {
+                app.runtime
+                    .player_position_for_room(position + app.forward_delay)
+            })
     })
 }
 
@@ -204,19 +267,9 @@ impl Browser {
                 reconnect,
                 remote,
             } => {
-                let mut features = json!({
-                    "chat": true, "readiness": true, "sharedPlaylists": true,
-                    "uiMode": "Web", "sorottePlexPlaylistUris": true,
-                    "sorotteLargeProtocolFramesV1": true,
-                });
-                let offered = features.as_object_mut()?;
-                ClientSession::advertise_readiness_v2(offered);
-                // A control-only tab has no player to prepare. The server
-                // excludes clients without this capability from the barrier.
-                if !remote {
-                    ClientSession::advertise_playback_barrier_v1(offered);
-                }
-                ClientSession::advertise_participant_status_v1(offered);
+                let mut features = ClientSession::room_features("Web", true, !remote);
+                features.insert("sorottePlexPlaylistUris".into(), Value::Bool(true));
+                let features = Value::Object(features);
                 let mut hello = HelloPayload::new(&name, &room, SYNCPLAY_WIRE_VERSION)
                     .with_realversion(SYNCPLAY_COMPAT_VERSION)
                     .with_features(features);
@@ -251,6 +304,18 @@ impl Browser {
                 self.runtime.begin_protocol_connection_generation();
                 json!(delay.map(|d| d.clamp(0.5, 10.)))
             }
+            Request::Defaults => {
+                let sync = DesyncCorrectionConfig::default();
+                let start = PlaybackBarrierStartConfig::default();
+                let buffer = sorotte_client_core::PlaybackBarrierRoomBufferingConfig::default();
+                let autoplay = sorotte_client_core::ReadinessAutoplayConfig::default();
+                let behavior = sorotte_client_core::SessionBehaviorConfig::default();
+                json!({"loopList":behavior.loop_at_end_of_playlist, "loopOne":behavior.loop_single_files,
+                    "sameNames":autoplay.autoplay_require_same_filenames, "quorum": start.quorum_percent, "timeout": start.timeout_seconds, "timeoutAction": start.timeout_action,
+                    "maxPause": buffer.maximum_pause_seconds, "countdown":autoplay.autoplay_delay_seconds,
+                    "rewind":sync.rewind_on_desync, "slow":sync.slow_on_desync, "forward":sync.fastforward_on_desync,
+                    "threshold":sync.slowdown_threshold_seconds,"rewindAt":sync.rewind_threshold_seconds, "forwardAt":sync.fastforward_threshold_seconds})
+            }
             Request::Configure {
                 rewind,
                 forward,
@@ -260,7 +325,37 @@ impl Browser {
                 forward_at,
                 start,
                 buffering,
+                options,
             } => {
+                use sorotte_client_core::RecoveryPolicy;
+                self.recovery = match options.recovery.as_str() {
+                    "preserve" => Some(RecoveryPolicy::PreserveContent),
+                    "closest" => Some(RecoveryPolicy::StayClosest),
+                    "balanced" => Some(RecoveryPolicy::Balanced),
+                    _ => None,
+                };
+                self.runtime
+                    .set_direct_offset(options.offset.clamp(-600., 600.));
+                {
+                    let mut session = self.runtime.session_mut();
+                    session.set_behavior_config(sorotte_client_core::SessionBehaviorConfig {
+                        loop_at_end_of_playlist: options.loop_list,
+                        loop_single_files: options.loop_one,
+                        ..Default::default()
+                    });
+                    session.set_readiness_autoplay_config(
+                        sorotte_client_core::ReadinessAutoplayConfig {
+                            auto_play_threshold: options.min_users.filter(|n| *n > 0),
+                            autoplay_require_same_filenames: options.same_names,
+                            autoplay_delay_seconds: options
+                                .countdown
+                                .unwrap_or_default()
+                                .clamp(1., 60.),
+                            ..Default::default()
+                        },
+                    );
+                    session.set_autoplay_enabled(options.min_users.is_some_and(|n| n > 0));
+                }
                 self.runtime
                     .session_mut()
                     .set_desync_config(DesyncCorrectionConfig {
@@ -281,17 +376,28 @@ impl Browser {
                 self.runtime
                     .set_playback_barrier_start_config(PlaybackBarrierStartConfig {
                         policy: start,
-                        ..Default::default()
+                        quorum_percent: options
+                            .quorum
+                            .unwrap_or(PlaybackBarrierStartConfig::default().quorum_percent),
+                        timeout_seconds: options.timeout.unwrap_or_default(),
+                        timeout_action: options.timeout_action.unwrap_or_default(),
                     });
                 self.runtime.set_playback_barrier_room_buffering_config(
                     sorotte_client_core::PlaybackBarrierRoomBufferingConfig {
                         policy: buffering,
+                        quorum_percent: options.quorum.unwrap_or(
+                            sorotte_client_core::PlaybackBarrierRoomBufferingConfig::default()
+                                .quorum_percent,
+                        ),
+                        maximum_pause_seconds: options.max_pause.unwrap_or_default(),
                         ..Default::default()
                     },
                 );
+                self.options = options;
                 json!(true)
             }
             Request::Attach {
+                key,
                 file,
                 streaming,
                 youtube,
@@ -299,6 +405,9 @@ impl Browser {
                 now,
             } => {
                 self.attach(file, streaming, youtube, initiate, now);
+                if let Some((_, file)) = &mut self.viewer.binding {
+                    file.path = key;
+                }
                 json!(self.runtime.drain_direct_messages())
             }
             Request::Detach => {
@@ -307,12 +416,18 @@ impl Browser {
                 json!(self.runtime.drain_direct_messages())
             }
             Request::Poll { now } => {
-                if now - self.last_heartbeat >= 1. {
+                let mut autoplay = Vec::new();
+                if now - self.last_heartbeat >= sorotte_client_core::AUTOPLAY_TICK_INTERVAL_SECONDS
+                {
+                    if self.viewer.attached {
+                        autoplay = self.runtime.direct_autoplay_tick(now);
+                    }
                     self.last_heartbeat = now;
                     self.runtime.run_participant_status_heartbeat(now);
                 }
                 let _ = self.runtime.run_pending_playback_barrier_retry_at(now);
-                let replies = self.runtime.drain_direct_messages();
+                let mut replies = self.runtime.drain_direct_messages();
+                replies.extend(autoplay);
                 let session = self.runtime.session();
                 let mut people = serde_json::Map::new();
                 for name in session.usernames_in_room(session.room()?) {
@@ -329,7 +444,76 @@ impl Browser {
                         .map(|intent| intent == sorotte_protocol::UserReadinessIntent::Ready);
                     people.insert(name, json!({"phase":phase, "ready":ready}));
                 }
-                json!({"reply":replies,"people":people,"gate":session.playback_barrier_status().map(|s|s.phase)})
+                let status = self.runtime.playback_coordination_snapshot();
+                let seek = status.seek_preparation.map(|s|json!({"wait":s.can_keep_waiting,"join":s.can_join_nearest_buffered,"cancel":s.can_cancel_and_remain,"target":s.requested_target_seconds}));
+                json!({"seek":seek,"reply":replies,"people":people,"countdown":session.autoplay_timer_is_running().then(||session.autoplay_time_left_seconds().ceil()),"gate":session.playback_barrier_status().map(|s|s.phase)})
+            }
+            Request::SwitchRoom { room } => {
+                self.runtime.run_set_room(room).ok()?;
+                json!(self.runtime.drain_direct_messages())
+            }
+            Request::UserReady { name, ready } => {
+                self.runtime
+                    .run_set_ready_for_user(name, ready, true)
+                    .ok()?;
+                json!(self.runtime.drain_direct_messages())
+            }
+            Request::InitialReady => {
+                self.runtime.run_initial_readiness_intent(true).ok()?;
+                json!(self.runtime.drain_direct_messages())
+            }
+            Request::UndoSeek => json!(self.runtime.direct_undo_seek()),
+            Request::Ended { position, now } => {
+                let Some((generation, file)) = self.viewer.binding.take() else {
+                    return Some(json!([]));
+                };
+                if generation != session.playlist_playback_reset_generation()
+                    || session.local_can_control() != Some(true)
+                    || session.current_room_playstate().and_then(|s| s.paused) != Some(false)
+                {
+                    return Some(json!([]));
+                }
+                let terminal = self.runtime.room_position_for_player(position);
+                if session
+                    .current_room_playlist()
+                    .is_none_or(|p| p.files.is_empty())
+                {
+                    return Some(json!(self.runtime.request_direct_transport(
+                        terminal,
+                        false,
+                        Some(true)
+                    )));
+                }
+                self.runtime
+                    .observe_external_player_end_of_file(file, Some(terminal), now)
+                    .ok()?;
+                self.runtime
+                    .run_advance_playlist_after_natural_completion()
+                    .ok()?;
+                json!(self.runtime.drain_direct_messages())
+            }
+            Request::Shuffle { all } => json!(self.runtime.direct_shuffle(all)),
+            Request::Import { text, m3u, next } => {
+                let Some(lines) = sorotte_client_core::playlist_import_lines(&text, m3u, m3u)
+                else {
+                    return Some(json!({"error":"Streaming manifests cannot be imported."}));
+                };
+                let mut keys = Vec::new();
+                for line in lines {
+                    if let Some(video) = YoutubeVideo::from_playlist_url(&line) {
+                        keys.push(video.watch_url());
+                    } else if line.contains("://") || line.starts_with("//") {
+                        return Some(
+                            json!({"error":"Use file names or single YouTube links. Other URLs are unsupported."}),
+                        );
+                    } else {
+                        let name = matching::basename(&line);
+                        if !name.is_empty() {
+                            keys.push(name.to_owned());
+                        }
+                    }
+                }
+                self.add_items(keys, next)
             }
             Request::Delete { index } => json!(self.runtime.direct_delete(index)),
             Request::Move { index, to } => {
@@ -360,24 +544,17 @@ impl Browser {
                 previous,
             } => {
                 let time_millis = sorotte_plex::seconds_to_millis(time)?;
-                // Each browser reporter is scoped to one verified Plex item.
-                if let Some((last, at, when)) = previous
-                    && !state.should_report(
-                        last,
-                        false,
-                        time_millis.abs_diff(at),
-                        std::time::Duration::try_from_secs_f64(now - when).ok(),
-                    )
-                {
-                    return Some(Value::Null);
-                }
                 let report = sorotte_plex::PlexTimelineReport {
                     rating_key: key,
                     state,
                     time_millis,
                     duration_millis: sorotte_plex::seconds_to_millis(duration),
                 };
-                json!({"query":report.query(), "previous": [state, time_millis, now]})
+                let now = std::time::Duration::try_from_secs_f64(now).ok()?;
+                let Some(receipt) = report.pending_receipt(previous.as_ref(), now) else {
+                    return Some(Value::Null);
+                };
+                json!({"query":report.query(), "previous":receipt, "retryMs":report.retry_interval().as_millis() as u64})
             }
             Request::Control { password } => {
                 let room = session.room()?.to_owned();
@@ -398,11 +575,36 @@ impl Browser {
                     || json!({}),
                     |f| json!({"name": f.name, "size": f.size, "duration": f.duration}),
                 );
-                json!(self.runtime.direct_file_publication(&payload))
+                use sorotte_client_core::PrivacyMode;
+                let privacy = |value: &str| {
+                    if value.is_empty() {
+                        PrivacyMode::SendRaw
+                    } else {
+                        PrivacyMode::from_syncplay_name(value).unwrap_or(PrivacyMode::DoNotSend)
+                    }
+                };
+                json!(self.runtime.direct_file_publication_with_privacy(
+                    &payload,
+                    privacy(&self.options.name_privacy),
+                    privacy(&self.options.size_privacy)
+                ))
             }
             Request::Ready => {
                 self.runtime.run_toggle_ready(true).ok()?;
                 json!(self.runtime.drain_direct_messages())
+            }
+            Request::Command { text, now } => self.command(&text, now)?,
+            Request::SeekDecision { choice, now } => {
+                let actions = match choice.as_str() {
+                    "wait" => self.runtime.keep_waiting_for_external_seek_preparation(now),
+                    "join" => self
+                        .runtime
+                        .join_nearest_buffered_external_seek_preparation(now),
+                    "cancel" => self.runtime.cancel_external_seek_preparation(now),
+                    _ => return None,
+                };
+                self.viewer.outbox.extend(actions);
+                json!(true)
             }
             Request::Chat { text } => {
                 let actions = session.runtime_actions_for_outbound_chat_message(text);
@@ -414,6 +616,11 @@ impl Browser {
                 seek,
                 replay,
             } => {
+                let position = if replay {
+                    0.
+                } else {
+                    self.runtime.room_position_for_player(position)
+                };
                 let change = if replay {
                     Some(false)
                 } else {
@@ -440,11 +647,8 @@ impl Browser {
                 let supports_plex = session
                     .server_capabilities()
                     .is_some_and(|c| c.plex_playlist_uris);
-                let Some(keys) = files
-                    .into_iter()
-                    .map(|f| f.playlist_key(supports_plex))
-                    .collect::<Option<Vec<_>>>()
-                else {
+                let keys = files.into_iter().map(|f| f.playlist_key(supports_plex));
+                let Some(keys) = Option::<Vec<_>>::from_iter(keys) else {
                     return Some(json!({"error": "This server cannot share that item."}));
                 };
                 self.append(keys)
@@ -461,37 +665,51 @@ impl Browser {
                 local,
                 plex,
             } => matching::source(scanning, local, plex),
-            Request::Sections { types } => json!(
+            Request::Sections { types } => json!(Vec::from_iter(
                 types
                     .iter()
                     .map(|t| sorotte_plex::library_section_media_type_filters(t))
-                    .collect::<Vec<_>>()
-            ),
+            )),
         })
     }
 
     fn append(&mut self, files: Vec<String>) -> Value {
-        let mut next = self
-            .runtime
-            .session()
-            .current_room_playlist()
-            .map(|p| p.files.clone())
-            .unwrap_or_default();
+        self.add_items(files, false)
+    }
+
+    fn add_items(&mut self, files: Vec<String>, insert: bool) -> Value {
+        let playlist = self.runtime.session().current_room_playlist();
+        let mut next = playlist.map_or_else(Vec::new, |p| p.files.clone());
         let added = sorotte_client_core::unique_playlist_additions(&next, files);
-        next.extend(added.iter().map(|(key, _)| key.clone()));
+        let at = if insert {
+            playlist
+                .and_then(|p| p.index)
+                .and_then(|i| usize::try_from(i).ok())
+                .filter(|&i| i < next.len())
+                .map_or(next.len(), |i| i + 1)
+        } else {
+            next.len()
+        };
+        next.splice(at..at, added.iter().map(|(key, _)| key.clone()));
         if added.is_empty() {
             return json!({"error": "Those videos are already in the room playlist."});
         }
         if !sorotte_protocol::playlist_fits_limits(&next) {
             return json!({"error": "The room playlist is too long. Try adding fewer videos."});
         }
-        json!({"added": added, "message": self.runtime.direct_playlist_edit(next).first()})
+        let messages = self.runtime.direct_playlist_edit(next);
+        if messages.is_empty() {
+            return json!({"error": "This room does not allow playlist edits."});
+        }
+        json!({"added": added, "message": messages})
     }
 
     fn receive(&mut self, frame: Message, now: f64) -> Option<Value> {
         if matches!(frame, Message::Error(_)) {
             return Some(json!(frame));
         }
+        let old_room = self.runtime.session().room().map(str::to_owned);
+        let reset = self.runtime.session().playlist_playback_reset_generation();
         let before = self
             .runtime
             .session()
@@ -531,28 +749,29 @@ impl Browser {
                 .ok()?;
         }
         let session = self.runtime.session();
+        if matches!(frame, Message::Hello(_)) || old_room.as_deref() != session.room() {
+            event["switched"] = json!(!matches!(frame, Message::Hello(_)));
+
+            let caps = session.server_capabilities()?;
+            event["Hello"] = json!({
+                "username": session.username(),
+                "room": {"name": session.room()},
+                "features": {
+                    "managedRooms": session.server_managed_rooms_supported(),
+                    "setOthers": session.server_set_others_readiness_supported(),
+                    "readinessV2":session.server_readiness_v2_supported(),
+                    "controlled": session.room().is_some_and(ClientSession::is_controlled_room_name),
+                    "chat": caps.chat,
+                    "sharedPlaylists": caps.shared_playlists,
+                    "sorottePlexPlaylistUris": caps.plex_playlist_uris,
+                    "readiness": session.server_readiness_supported(),
+                    "maxChatMessageLength": session.chat_config().max_chat_message_length,
+                }
+            });
+        }
         match frame {
-            Message::Hello(_) => {
-                let caps = session.server_capabilities()?;
-                event["Hello"] = json!({
-                    "username": session.username(),
-                    "room": {"name": session.room()},
-                    "features": {
-                        "managedRooms": session.server_managed_rooms_supported(),
-                        "controlled": session.room().is_some_and(ClientSession::is_controlled_room_name),
-                        "chat": caps.chat,
-                        "sharedPlaylists": caps.shared_playlists,
-                        "sorottePlexPlaylistUris": caps.plex_playlist_uris,
-                        "readiness": session.server_readiness_supported(),
-                        "maxChatMessageLength": session.chat_config().max_chat_message_length,
-                    }
-                });
-            }
             Message::Set(msg) => {
                 let set = msg.set;
-                if let Some(created) = &set.new_controlled_room {
-                    event["createdRoom"] = json!(created.room_name);
-                }
                 if let Some(auth) = &set.controller_auth
                     && auth.user.as_deref() == session.username()
                     && auth.room.as_deref() == session.room()
@@ -564,10 +783,8 @@ impl Browser {
                 }
                 if set.playlist_change.is_some() || set.playlist_index.is_some() {
                     let list = session.current_room_playlist();
-                    let rows = list
-                        .into_iter()
-                        .flat_map(|p| p.files.iter())
-                        .map(|key| {
+                    let rows =
+                        Vec::from_iter(list.into_iter().flat_map(|p| p.files.iter()).map(|key| {
                             if let Some(video) = YoutubeVideo::from_playlist_url(key)
                                 && session.playlist_target_switch_allowed(&video.watch_url())
                             {
@@ -585,8 +802,7 @@ impl Browser {
                                 "name": matching::basename(&file),
                                 "plex": is_sorotte_plex_playlist_uri(key).then_some(key),
                             })
-                        })
-                        .collect::<Vec<_>>();
+                        }));
                     let index = list.and_then(|p| {
                         if p.files.is_empty() {
                             return None;
@@ -606,20 +822,14 @@ impl Browser {
                         }
                         p.index
                     });
-                    event["playlist"] = json!({"items": rows, "index": index});
+                    event["playlist"] = json!({"items": rows, "index": index, "reset":reset != session.playlist_playback_reset_generation()});
                 }
             }
             Message::List(_) => {
-                event["rooms"] = Value::Array(
-                    session
-                        .room_names()
-                        .into_iter()
-                        .map(|name| {
-                            json!({"name": name, "count": session.usernames_in_room(&name).len(),
+                event["rooms"] = Value::from_iter(session.room_names().into_iter().map(|name| {
+                    json!({"name": name, "count": session.usernames_in_room(&name).len(),
                            "controlled": ClientSession::is_controlled_room_name(&name)})
-                        })
-                        .collect(),
-                );
+                }));
                 event["canControl"] = json!(session.local_can_control());
                 let mut users = serde_json::Map::new();
                 for name in session.usernames_in_room(session.room()?) {
@@ -666,6 +876,10 @@ impl Browser {
                 }
             }
             _ => {}
+        }
+        if event.get("Hello").is_some() {
+            self.runtime.run_controller_reidentify_if_needed().ok()?;
+            event["reidentify"] = json!(self.runtime.drain_direct_messages());
         }
         if self.runtime.session().is_active() {
             let _ = self.runtime.run_reconnect_playlist_restore_if_needed();

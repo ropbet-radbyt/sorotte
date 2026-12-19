@@ -65,13 +65,15 @@ impl ClientPingMetrics {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) fn unix_wall_clock_time_seconds() -> f64 {
-    crate::platform::unix_seconds()
+    unix_seconds()
 }
 
+#[cfg(target_arch = "wasm32")]
+use crate::platform::unix_seconds;
+
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn unix_wall_clock_time_seconds() -> f64 {
+fn unix_seconds() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs_f64())

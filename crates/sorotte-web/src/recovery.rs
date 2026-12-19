@@ -30,7 +30,9 @@ impl EmbedRecovery {
     }
 }
 
-thread_local! {static RECOVERY: RefCell<EmbedRecovery> = RefCell::default();}
+thread_local! {
+    static RECOVERY: RefCell<EmbedRecovery> = RefCell::default();
+}
 
 /// A local reload, hidden tab or player seek is not evidence of progress.
 #[unsafe(no_mangle)]

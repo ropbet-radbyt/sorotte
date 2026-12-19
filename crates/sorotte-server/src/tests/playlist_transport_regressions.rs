@@ -403,6 +403,44 @@ fn replacing_the_selected_file_at_the_same_index_resets_transport() {
 }
 
 #[test]
+fn appending_a_row_announces_the_next_transport_revision_before_an_immediate_seek() {
+    let mut runtime = playing_playlist(true);
+    let old_revision = runtime.transport_authority_revision_for_room("room");
+    let replies = exchange(
+        &mut runtime,
+        "alice",
+        r#"{"Set":{"playlistChange":{"files":["a.mkv","b.mkv","c.mkv","d.mkv"]}}}"#,
+    );
+    let revision = runtime.transport_authority_revision_for_room("room");
+    assert!(revision > old_revision);
+    let messages = decode_directed_lines(&replies);
+    for client in ["alice", "bob"] {
+        let play = messages
+            .iter()
+            .find_map(|(recipient, message)| match message {
+                ProtocolMessage::State(state) if recipient == client => {
+                    state.state.playstate.as_ref()
+                }
+                _ => None,
+            })
+            .expect("the edit includes a fresh clock");
+        assert_eq!(play.transport_revision().unwrap(), revision);
+        assert_eq!(play.position, Some(120.0));
+        assert_eq!(play.paused, Some(false));
+        assert_ne!(play.do_seek, Some(true));
+    }
+    exchange(
+        &mut runtime,
+        "bob",
+        &json!({"State":{"playstate":{
+            "position":480.0, "paused":false, "doSeek":true, "sorotteTransportRevision":revision
+        }}})
+        .to_string(),
+    );
+    assert_eq!(runtime.room_playback_state("room").position, 480.0);
+}
+
+#[test]
 fn syncplay_playlist_reorder_retains_independent_transport() {
     let mut runtime = playing_playlist(false);
     let lines = client_playlist_edit(vec!["c.mkv", "a.mkv", "b.mkv"], false);

@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sorotte_client_app::app_boundary::application::{
     ClientApplication, ClientApplicationSettings, ClientCommand, ClientEvent,
 };

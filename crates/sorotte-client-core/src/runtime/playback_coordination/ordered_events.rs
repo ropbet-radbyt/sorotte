@@ -32,6 +32,16 @@ impl std::fmt::Debug for OrderedCompletionSelection {
     }
 }
 
+impl PendingNativePlayerAuthorityFence {
+    fn for_seek(now_seconds: f64, connection_generation: u64, session: &ClientSession) -> Self {
+        Self {
+            first_observed_at_seconds: now_seconds,
+            connection_generation,
+            authority: RuntimePlaybackCoordination::current_native_player_authority_state(session),
+        }
+    }
+}
+
 impl OrderedCompletionSelection {
     fn capture(session: &ClientSession) -> Self {
         let playlist = session.current_room_playlist();
@@ -1049,21 +1059,14 @@ where
         delta: &PlayerTransportDelta,
         now_seconds: f64,
     ) -> Result<(), PlayerError> {
-        use crate::native_seek::{TransportObservationDisposition, transport_update_from_delta};
+        use crate::native_seek::transport_update_from_delta;
 
         let events = &mut self.ordered_player_events;
         // Deltas are already projected into room coordinates at batch entry.
         let update = transport_update_from_delta(delta.clone(), 0.0);
         let from_seek = events.seek_tracker.seeking_since_anchor;
         let previous = events.seek_tracker.position_anchor;
-        let result = events.seek_tracker.observe(update);
-        let capture = || PendingNativePlayerAuthorityFence {
-            first_observed_at_seconds: now_seconds,
-            connection_generation: self.playback_coordination.connection_generation,
-            authority: RuntimePlaybackCoordination::current_native_player_authority_state(
-                &self.session,
-            ),
-        };
+        let seek_position = events.seek_tracker.observe(update).seek_position();
         // An observed seek edge can be produced by a room command too.
         // Retain ownership across completion, which can precede the first
         // stable position, and retire evidence on a new room decision.
@@ -1088,18 +1091,20 @@ where
                     // before the jump, retaining the original authority fence.
                     events.seek_tracker.position_anchor = Some(anchor);
                 } else {
-                    events.native_seek = Some(capture());
+                    events.native_seek = Some(PendingNativePlayerAuthorityFence::for_seek(
+                        now_seconds,
+                        self.playback_coordination.connection_generation,
+                        &self.session,
+                    ));
                 }
             } else {
-                if matches!(
-                    result,
-                    TransportObservationDisposition::Accepted {
-                        native_seek_classification: Some(true),
-                        ..
-                    }
-                ) {
+                if seek_position.is_some() {
                     events.before_early_jump = previous;
-                    events.native_seek = Some(capture());
+                    events.native_seek = Some(PendingNativePlayerAuthorityFence::for_seek(
+                        now_seconds,
+                        self.playback_coordination.connection_generation,
+                        &self.session,
+                    ));
                 }
                 // A jump alone, even when repeated, cannot publish a seek.
                 return Ok(());
@@ -1111,14 +1116,7 @@ where
         let Some(fence) = events.native_seek.take() else {
             return Ok(());
         };
-        let TransportObservationDisposition::Accepted {
-            update,
-            native_seek_classification: Some(true),
-        } = result
-        else {
-            return Ok(());
-        };
-        let Some(position) = update.position_seconds else {
+        let Some(position) = seek_position else {
             return Ok(());
         };
         if !self.native_seek_is_current(&fence, now_seconds)

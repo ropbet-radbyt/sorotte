@@ -37,24 +37,6 @@ pub(crate) fn shared_playlists_enabled_cli(config: &ClientLoopConfig) -> bool {
 }
 
 pub(crate) fn client_hello_features(config: &ClientLoopConfig) -> Value {
-    let mut features = Map::new();
-    features.insert(
-        "sharedPlaylists".to_owned(),
-        Value::Bool(shared_playlists_enabled_cli(config)),
-    );
-    features.insert("chat".to_owned(), Value::Bool(true));
-    features.insert("uiMode".to_owned(), Value::String("CLI".to_owned()));
-    features.insert("featureList".to_owned(), Value::Bool(true));
-    features.insert("readiness".to_owned(), Value::Bool(true));
-    features.insert("managedRooms".to_owned(), Value::Bool(true));
-    features.insert("persistentRooms".to_owned(), Value::Bool(true));
-    features.insert("setOthersReadiness".to_owned(), Value::Bool(true));
-    ClientSession::advertise_playback_barrier_v1(&mut features);
-    ClientSession::advertise_readiness_v2(&mut features);
-    ClientSession::advertise_participant_status_v1(&mut features);
-    features.insert(
-        sorotte_protocol::SOROTTE_LARGE_PROTOCOL_FRAMES_V1.to_owned(),
-        serde_json::Value::Bool(true),
-    );
+    let features = ClientSession::room_features("CLI", shared_playlists_enabled_cli(config), true);
     Value::Object(features)
 }

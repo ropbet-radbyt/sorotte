@@ -470,10 +470,11 @@ impl ClientSession {
     }
 
     pub fn current_room_playstate_receipt_sequence(&self) -> Option<u64> {
+        let room = self.room()?;
         self.model
             .room
             .playstate_receipt_sequences
-            .get(self.room()?)
+            .get(room)
             .copied()
     }
 

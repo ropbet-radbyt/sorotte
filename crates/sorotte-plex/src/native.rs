@@ -1636,7 +1636,7 @@ pub struct PlexSyncEngine<T> {
     latest_report: Option<PlexTimelineReport>,
     report_server: Option<PlexWatchServer>,
     pending_stops: Vec<PlexPendingStop>,
-    last_report_signature: Option<ReportSignature>,
+    last_report_signature: Option<PlexTimelineReceipt>,
     unmatched_keys: BTreeMap<String, SystemTime>,
 }
 
@@ -1746,8 +1746,8 @@ where
                 });
                 self.pending_stops.push(PlexPendingStop {
                     server,
+                    retry_after: now + report.retry_interval(),
                     report,
-                    retry_after: now + DEFAULT_TIMELINE_INTERVAL,
                 });
             }
             self.current_file_key = Some(file_key.clone());
@@ -1800,8 +1800,9 @@ where
 
         let report = timeline_report_for_event(&event, &item);
         self.latest_report = Some(report.clone());
-        let signature = ReportSignature::from_report(&report, now);
-        if self.should_report(&signature) {
+        if let Some(signature) =
+            report.pending_receipt(self.last_report_signature.as_ref(), timeline_clock(now))
+        {
             self.transport.report_timeline(server_url, token, &report)?;
             self.status = PlexSyncStatus {
                 state: PlexSyncState::Syncing,
@@ -1875,21 +1876,6 @@ where
         Ok(resolved)
     }
 
-    fn should_report(&self, signature: &ReportSignature) -> bool {
-        let Some(previous) = self.last_report_signature.as_ref() else {
-            return true;
-        };
-        signature.state.should_report(
-            previous.state,
-            signature.rating_key != previous.rating_key,
-            signature.position_millis.abs_diff(previous.position_millis),
-            signature
-                .reported_at
-                .duration_since(previous.reported_at)
-                .ok(),
-        )
-    }
-
     fn retry_pending_stops(&mut self, now: SystemTime) {
         let current = self.report_server.as_ref().zip(self.latest_report.as_ref());
         self.pending_stops.retain_mut(|pending| {
@@ -1914,7 +1900,7 @@ where
             {
                 return false;
             }
-            pending.retry_after = now + DEFAULT_TIMELINE_INTERVAL;
+            pending.retry_after = now + pending.report.retry_interval();
             true
         });
     }
@@ -1926,12 +1912,7 @@ where
             self.status.current_item = None;
             return Ok(());
         };
-        let report = PlexTimelineReport {
-            rating_key: previous.rating_key.clone(),
-            state: PlexTimelineState::Stopped,
-            time_millis: previous.time_millis,
-            duration_millis: previous.duration_millis,
-        };
+        let report = previous.stopped();
         let server = self
             .report_server
             .as_ref()
@@ -1940,7 +1921,7 @@ where
             .report_timeline(&server.url, server.token.expose_secret(), &report)?;
         self.latest_report = None;
         self.report_server = None;
-        self.last_report_signature = Some(ReportSignature::from_report(&report, now));
+        self.last_report_signature = report.pending_receipt(None, timeline_clock(now));
         self.status = PlexSyncStatus {
             state: PlexSyncState::Syncing,
             current_item: None,
@@ -1952,23 +1933,9 @@ where
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ReportSignature {
-    rating_key: String,
-    state: PlexTimelineState,
-    position_millis: u64,
-    reported_at: SystemTime,
-}
-
-impl ReportSignature {
-    fn from_report(report: &PlexTimelineReport, reported_at: SystemTime) -> Self {
-        Self {
-            rating_key: report.rating_key.clone(),
-            state: report.state,
-            position_millis: report.time_millis,
-            reported_at,
-        }
-    }
+fn timeline_clock(now: SystemTime) -> Duration {
+    now.duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
 fn configured_server_url_and_token(config: &PlexClientConfig) -> PlexResult<(String, String)> {

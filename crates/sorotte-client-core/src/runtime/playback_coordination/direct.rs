@@ -23,12 +23,60 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
             .request(&mut self.session, position, seek, pause)
     }
 
+    pub fn direct_shuffle(&mut self, all: bool) -> Vec<ProtocolMessage> {
+        let actions = if all {
+            self.session
+                .runtime_actions_for_local_playlist_shuffle_entire()
+        } else {
+            self.session
+                .runtime_actions_for_local_playlist_shuffle_remaining()
+        };
+        self.session.direct_commands(&actions)
+    }
+
+    pub fn direct_autoplay_tick(&mut self, now: f64) -> Vec<ProtocolMessage> {
+        let supported = self.session.server_readiness_supported();
+        let control = self.session.local_can_control() == Some(true);
+        self.update_autoplay_check(supported, control, false, false);
+        let actions = self
+            .session
+            .autoplay_countdown_tick(supported, control, false, false);
+        if matches!(actions.as_slice(), [ClientRuntimeAction::SetPaused(false)]) {
+            let position = self
+                .session
+                .current_room_playstate_at(now)
+                .and_then(|s| s.position)
+                .unwrap_or(0.);
+            return self.request_direct_transport(position, false, Some(false));
+        }
+        Vec::new()
+    }
+
+    pub fn direct_undo_seek(&mut self) -> Vec<ProtocolMessage> {
+        self.player.undo_seek(&mut self.session)
+    }
+
     pub fn direct_file_publication(&mut self, file: &Value) -> Vec<ProtocolMessage> {
-        let actions = self.session.runtime_actions_for_local_file_publish(
-            file,
-            PrivacyMode::SendRaw,
-            PrivacyMode::SendRaw,
-        );
+        self.direct_file_publication_with_privacy(file, PrivacyMode::SendRaw, PrivacyMode::SendRaw)
+    }
+
+    /// Direct adapters apply the resulting physical seek on their next
+    /// reconciliation. No transport command goes to the room.
+    pub fn set_direct_offset(&mut self, seconds: f64) {
+        if seconds.is_finite() && self.local_playback_offset_seconds() != seconds {
+            self.commit_local_offset(seconds);
+        }
+    }
+
+    pub fn direct_file_publication_with_privacy(
+        &mut self,
+        file: &Value,
+        name: PrivacyMode,
+        size: PrivacyMode,
+    ) -> Vec<ProtocolMessage> {
+        let actions = self
+            .session
+            .runtime_actions_for_local_file_publish(file, name, size);
         self.session.direct_commands(&actions)
     }
 
@@ -40,10 +88,14 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
     }
 
     pub fn direct_delete(&mut self, index: i64) -> Vec<ProtocolMessage> {
+        let reset = self
+            .session
+            .current_room_playlist()
+            .is_some_and(|p| p.index == Some(index));
         let actions = self
             .session
             .runtime_actions_for_local_playlist_delete(index);
-        self.session.direct_commands(&actions)
+        self.session.direct_commands_with_reset(&actions, reset)
     }
 
     pub fn direct_undo(&mut self) -> Vec<ProtocolMessage> {

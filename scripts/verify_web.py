@@ -15,7 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "crates/sorotte-web"
 WASM = "wasm32-unknown-unknown"
-LOCAL = ("auth", "controls", "folders", "plex-login", "playlist", "audio", "local-plex", "legacy",
+LOCAL = ("history", "mobile", "completion", "auth", "controls", "folders", "plex-login", "playlist", "audio", "local-plex", "legacy",
          "plex", "cross-plex", "room", "youtube", "youtube-web", "ac3")
 LIVE = ("live-browser", "live-mpv")
 PRIVATE = ("live-server", "live-plex", "live-integration", "live-desktop", "live-hosted")

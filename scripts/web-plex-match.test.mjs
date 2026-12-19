@@ -209,9 +209,20 @@ test("a guest uses its offered readiness mode and keeps the pre-Hello playlist a
     assert.equal(call("select", { index: 99 }), null);
     assert.deepEqual(call("select", { index: 0 }).Set.playlistIndex,
         { index: 0, sorotteExpectedPlaylistIndex: 1, sorotteExpectedPlaylistEpoch: 5 });
-    const { message } = call("append", { files: [{ name: "c.mkv" }] });
+    const { message: [message] } = call("append", { files: [{ name: "c.mkv" }] });
     assert.deepEqual(message.Set.playlistChange.sorottePlexPlaylistUris, [null, uri, null]);
     assert.equal(message.Set.playlistIndex, undefined);
+});
+
+test("a legacy playlist keeps both edit frames while Sorotte uses one transaction", () => {
+    for (const modern of [false, true]) {
+        call("join", { name: "Viewer", room: "Movies" });
+        receive({ Hello: { ...hello, features: { sharedPlaylists: true, sorotteReadinessV2: modern, sorottePlaybackBarrierV1: modern } } });
+        const { message } = call("append", { files: [{ name: "first.mkv" }] });
+        assert.equal(message.length, modern ? 1 : 2);
+        assert.deepEqual(message[0].Set.playlistChange.files, ["first.mkv"]);
+        assert.equal(message.at(-1).Set.playlistIndex.index, 0);
+    }
 });
 
 test("YouTube links preserve desktop playlist keys, normalize new entries and skip media search", () => {
@@ -228,7 +239,7 @@ test("YouTube links preserve desktop playlist keys, normalize new entries and sk
     for (const url of ["file:///movie", "https://youtu.be.evil.invalid/abcDEF12_3-", "https://youtube.com/playlist?list=music"]) {
         assert.match(call("addYoutube", { url }).error, /one YouTube video/);
     }
-    const { message } = call("addYoutube", { url: "https://youtu.be/M7lc1UVf-VE?si=private&list=private" });
+    const { message: [message] } = call("addYoutube", { url: "https://youtu.be/M7lc1UVf-VE?si=private&list=private" });
     assert.deepEqual(message.Set.playlistChange.files, [short, file.name, "https://www.youtube.com/watch?v=M7lc1UVf-VE"]);
     assert.deepEqual(message.Set.playlistChange.sorottePlexPlaylistUris, [null, uri, null]);
     assert.equal(message.Set.playlistIndex, undefined);
@@ -430,6 +441,74 @@ test("watch progress only starts on playback and sends ordered events to the sel
         assert.equal(options.redirect, "error");
         assert(!url.searchParams.has("X-Plex-Token"));
     }
+});
+
+test("failed Plex reports retry the latest sample, and reopening supersedes failed stops", async t => {
+    const { progress, forgetProgress } = await import("../crates/sorotte-web/static/plex-playback.js");
+    const original = globalThis.fetch;
+    const timers = new Map();
+    const schedule = globalThis.setTimeout, clear = globalThis.clearTimeout;
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    globalThis.setTimeout = (fn, delay) => { timers.set(fn, delay); return fn; };
+    globalThis.clearTimeout = id => timers.delete(id);
+    t.after(() => {
+        forgetProgress();
+        globalThis.fetch = original;
+        globalThis.setTimeout = schedule;
+        globalThis.clearTimeout = clear;
+    });
+    const sent = [], warnings = [];
+    let fail = true;
+    globalThis.fetch = async input => {
+        const args = new URL(input).searchParams;
+        sent.push([args.get("state"), Number(args.get("time"))]);
+        return { ok: !fail };
+    };
+    const create = () => progress({ plex: {key: "77", machine: "home"}, client: "test",
+        url: "https://test.plex.direct/library/parts/5/video?X-Plex-Token=test" }, warning => warnings.push(warning));
+    const video = { paused:false, currentTime:1, duration:120, readyState:3 };
+    const first = create();
+    first.sample(video);
+    await flush();
+    assert.equal(warnings.length, 1);
+    video.currentTime = 2;
+    first.sample(video);
+    await flush();
+    assert.deepEqual(sent, [["playing",1000]]);
+    const runRetry = async delay => {
+        const [retry] = timers.keys();
+        assert.equal(timers.get(retry), delay);
+        timers.delete(retry);
+        retry();
+        await flush();
+    };
+    fail = false;
+    await runRetry(1000);
+    assert.deepEqual(sent.at(-1), ["playing",2000]);
+    fail = true;
+    first.stop();
+    await flush();
+    fail = false;
+    await runRetry(10000);
+    assert.deepEqual(sent.slice(-2), [["stopped",2000],["stopped",2000]]);
+    const second = create();
+    second.sample(video);
+    await flush();
+    fail = true;
+    second.stop();
+    await flush();
+    assert.equal(timers.size,1);
+    fail = false;
+    const resumed = create();
+    resumed.sample({...video, currentTime:4});
+    await flush();
+    assert.equal(timers.size,0);
+    assert.deepEqual(sent.at(-1), ["playing",4000]);
+    fail = true;
+    resumed.stop();
+    await flush();
+    forgetProgress();
+    assert.equal(timers.size,0);
 });
 
 test("Plex conversion obtains a decision, confines tokens to that server and stops once", async t => {

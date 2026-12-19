@@ -237,27 +237,13 @@ impl GuiClientSession {
     }
 
     fn client_hello_features(runtime_settings: &StoredClientSettingsRuntimeSnapshot) -> Value {
-        let mut features = Map::new();
-        features.insert(
-            "sharedPlaylists".to_owned(),
-            Value::Bool(runtime_settings.config.playback.shared_playlist_enabled),
+        let mut features = ClientSession::room_features(
+            "GUI",
+            runtime_settings.config.playback.shared_playlist_enabled,
+            true,
         );
-        features.insert("chat".to_owned(), Value::Bool(true));
-        features.insert("uiMode".to_owned(), Value::String("GUI".to_owned()));
-        features.insert("featureList".to_owned(), Value::Bool(true));
-        features.insert("readiness".to_owned(), Value::Bool(true));
-        features.insert("managedRooms".to_owned(), Value::Bool(true));
-        features.insert("persistentRooms".to_owned(), Value::Bool(true));
-        features.insert("setOthersReadiness".to_owned(), Value::Bool(true));
         features.insert("mediaMatch".to_owned(), Value::Bool(true));
-        features.insert("sorottePlexPlaylistUris".to_owned(), Value::Bool(true));
-        ClientSession::advertise_readiness_v2(&mut features);
-        ClientSession::advertise_playback_barrier_v1(&mut features);
-        ClientSession::advertise_participant_status_v1(&mut features);
-        features.insert(
-            sorotte_protocol::SOROTTE_LARGE_PROTOCOL_FRAMES_V1.to_owned(),
-            serde_json::Value::Bool(true),
-        );
+        features.insert("sorottePlexPlaylistUris".into(), Value::Bool(true));
         Value::Object(features)
     }
 

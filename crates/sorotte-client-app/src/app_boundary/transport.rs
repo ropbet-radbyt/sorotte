@@ -55,21 +55,19 @@ pub fn normalized_tls_server_host(host: &str) -> &str {
 
 pub fn default_tls_client_config() -> Arc<ClientConfig> {
     static TLS_CLIENT_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    TLS_CLIENT_CONFIG
-        .get_or_init(|| {
-            let mut roots = RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            Arc::new(
-                ClientConfig::builder_with_provider(
-                    rustls::crypto::aws_lc_rs::default_provider().into(),
-                )
-                .with_safe_default_protocol_versions()
-                .expect("AWS-LC supports the default TLS protocol versions")
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
+    Arc::clone(TLS_CLIENT_CONFIG.get_or_init(|| {
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Arc::new(
+            ClientConfig::builder_with_provider(
+                rustls::crypto::aws_lc_rs::default_provider().into(),
             )
-        })
-        .clone()
+            .with_safe_default_protocol_versions()
+            .expect("AWS-LC supports the default TLS protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+        )
+    }))
 }
 
 pub trait ConnectedSessionAsyncStream: AsyncRead + AsyncWrite + Unpin + Send {}

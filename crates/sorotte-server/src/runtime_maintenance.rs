@@ -399,6 +399,26 @@ impl ServerRuntime {
         }
         let room_state = self.refresh_room_playback_state_from_clients_at(&session.room, ticked_at);
 
+        let mut outbound = self.room_clock_update(client_id, &room_state, message_now_seconds);
+
+        if self.client_timed_out(client_id, ticked_at) {
+            self.pending_transport_actions
+                .push(DirectedTransportAction::new(
+                    client_id,
+                    ServerTransportAction::Close,
+                ));
+            outbound.extend(self.timeout_disconnect_messages(client_id)?);
+        }
+
+        Ok(outbound)
+    }
+
+    pub(crate) fn room_clock_update(
+        &mut self,
+        client_id: &str,
+        room_state: &RoomPlaybackState,
+        message_now_seconds: f64,
+    ) -> Vec<DirectedProtocolMessage> {
         let mut outbound = Vec::new();
         if let Some(state_message) = self.periodic_state_sync_message_for_client_at(
             client_id,
@@ -414,16 +434,7 @@ impl ServerRuntime {
             );
         }
 
-        if self.client_timed_out(client_id, ticked_at) {
-            self.pending_transport_actions
-                .push(DirectedTransportAction::new(
-                    client_id,
-                    ServerTransportAction::Close,
-                ));
-            outbound.extend(self.timeout_disconnect_messages(client_id)?);
-        }
-
-        Ok(outbound)
+        outbound
     }
 
     pub(crate) fn fallback_room_set_by_username(&self, room_name: &str) -> Option<String> {

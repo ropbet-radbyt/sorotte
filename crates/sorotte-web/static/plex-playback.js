@@ -82,36 +82,85 @@ export function transcode(video, media, fail) {
     return stop;
 }
 
-// Each viewer reports only observed playback of their own Plex version.
-// A paused preload alone must never reset an existing resume position.
+// Serialize requests for the same item across reopens. Only successful
+// responses commit a receipt. A later play cancels any scheduled old stop.
+const deliveries = new Map();
+export function forgetProgress() {
+    for (const delivery of deliveries.values()) {
+        clearTimeout(delivery.timer);
+        delivery.abort.abort();
+    }
+    deliveries.clear();
+}
+
 export function progress(media, warn) {
     const source = new URL(media.url);
     const token = source.searchParams.get("X-Plex-Token");
-    let previous, last, pending = Promise.resolve(), warned = false;
-    function report(state) {
-        const result = call("timeline", { key: media.plex.key, state, ...last, previous, now: performance.now() / 1000 });
-        if (!result) return;
-        previous = result.previous;
-        const args = new URLSearchParams(result.query);
-        for (const [key, value] of Object.entries(identity(media))) args.append(key, value);
-        pending = pending.then(async () => {
-            const response = await fetch(source.origin + "/:/timeline?" + args, {
-                headers: { "X-Plex-Token": token }, signal: AbortSignal.timeout(6000),
-                credentials: "omit", redirect: "error", cache: "no-store", keepalive: true,
-            });
-            if (!response.ok) throw Error();
-        }).catch(() => {
-            if (!warned) warn("Plex could not save your watch progress.");
-            warned = true;
+    const key = media.plex.key;
+    const id = JSON.stringify([media.plex.machine || source.origin, key]);
+    let previous, last, warned = false, delivery;
+
+    function enqueue(state) {
+        if (!delivery) {
+            delivery = deliveries.get(id) || { pending: Promise.resolve(), abort: new AbortController() };
+            deliveries.set(id, delivery);
+        }
+        const owner = delivery;
+        if (owner.abort.signal.aborted) return;
+        if (owner.retry === state && state !== "stopped") return;
+        clearTimeout(owner.timer);
+        owner.retry = null;
+        const sample = { state, ...last };
+        if (owner.queued?.state === state && state !== "stopped") {
+            Object.assign(owner.queued, sample);
+            return;
+        }
+        owner.queued = sample;
+        owner.pending = owner.pending.then(async () => {
+            if (owner.abort.signal.aborted) return;
+            const result = call("timeline", { key, ...sample, previous, now: performance.now() / 1000 });
+            if (owner.queued === sample) owner.queued = null;
+            if (!result) return;
+            const args = new URLSearchParams(result.query);
+            for (const [key, value] of Object.entries(identity(media))) args.append(key, value);
+            try {
+                const response = await fetch(source.origin + "/:/timeline?" + args, {
+                    headers: { "X-Plex-Token": token },
+                    signal: AbortSignal.any([owner.abort.signal, AbortSignal.timeout(6000)]),
+                    credentials: "omit", redirect: "error", cache: "no-store", keepalive: true,
+                });
+                if (!response.ok) throw Error();
+                previous = result.previous;
+                warned = false;
+                if (state === "stopped" && !owner.queued && deliveries.get(id) === owner) {
+                    deliveries.delete(id);
+                    last = null;
+                }
+            } catch {
+                if (owner.abort.signal.aborted) return;
+                if (!warned) warn("Plex could not save your watch progress. Retrying…");
+                warned = true;
+                if (!owner.queued) {
+                    owner.retry = state;
+                    owner.timer = setTimeout(() => {
+                        owner.retry = null;
+                        enqueue(state);
+                    }, result.retryMs);
+                }
+            }
         });
     }
+
     return {
         sample(video) {
             if (video.seeking || video.readyState < 2 || !Number.isFinite(video.duration) ||
                 (!last && (video.paused || video.currentTime <= 0))) return;
             last = { time: video.currentTime, duration: video.duration };
-            report(video.paused ? "paused" : "playing");
+            enqueue(video.paused ? "paused" : "playing");
         },
-        stop() { if (last) report("stopped"); last = null; },
+        stop() {
+            if (!last || delivery?.queued?.state === "stopped") return;
+            enqueue("stopped");
+        },
     };
 }

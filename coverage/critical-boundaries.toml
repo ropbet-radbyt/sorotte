@@ -22,7 +22,7 @@ roots = ["crates/sorotte-server/src/network.rs", "crates/sorotte-server/src/back
 id = "plex-3"
 owner = "plex"
 contract = "Bound credential-bearing Plex requests, redirects, pagination, and responses."
-roots = ["crates/sorotte-plex/src/lib.rs", "crates/sorotte-plex/src/http.rs", "crates/sorotte-plex/src/discovery.rs", "crates/sorotte-plex/src/library.rs", "crates/sorotte-plex/src/resolver.rs", "crates/sorotte-plex/src/cache.rs", "crates/sorotte-plex/src/timeline.rs"]
+roots = ["crates/sorotte-plex/src/lib.rs", "crates/sorotte-plex/src/native.rs", "crates/sorotte-plex/src/http.rs", "crates/sorotte-plex/src/discovery.rs", "crates/sorotte-plex/src/library.rs", "crates/sorotte-plex/src/resolver.rs", "crates/sorotte-plex/src/cache.rs", "crates/sorotte-plex/src/timeline.rs"]
 
 [[boundary]]
 id = "client-settings-4"

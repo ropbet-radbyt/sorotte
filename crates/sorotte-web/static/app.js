@@ -1,6 +1,6 @@
 import { call } from "./core.js";
 import { createPlayer, formatTime } from "./player.js";
-import { progress } from "./plex-playback.js";
+import { progress, forgetProgress } from "./plex-playback.js";
 import { createLibrary } from "./plex.js";
 import { roomVideo } from "./plex-match.js";
 import { createFolders } from "./folders.js";
@@ -20,13 +20,15 @@ function save(storage, key, value) {
     } catch { note("Browser storage unavailable. Changes apply until this page closes."); }
 }
 const preferences = read("localStorage", "sorotte.playback") || {};
-const settings = ["start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "quality", "history"];
+let defaults = {};
+const settings = ["offset", "quorum", "timeout", "timeoutAction", "maxPause", "loopList", "loopOne", "initialReady",
+    "namePrivacy", "sizePrivacy", "minUsers", "countdown", "sameNames", "recovery", "notifyChat","start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "quality", "history"];
 function displaySettings() {
     for (const key of settings) {
         const field = el(key);
-        if (field.type === "checkbox") field.checked = preferences[key] ?? field.defaultChecked;
+        if (field.type === "checkbox") field.checked = preferences[key] ?? defaults[key] ?? field.defaultChecked;
         else {
-            field.value = preferences[key] ?? (field.type === "number" ? field.defaultValue : field.options[0].value);
+            field.value = preferences[key] ?? defaults[key] ?? (field.type === "number" ? field.defaultValue : field.options[0].value);
             if (!field.value && field.tagName === "SELECT") field.selectedIndex = 0;
         }
     }
@@ -37,10 +39,14 @@ function configure() {
         el(id).textContent = sign + seekStep() + "s";
         el(id).setAttribute("aria-label", "Seek " + id + " " + seekStep() + " seconds");
     }
-    call("configure", { start: el("start").value || null, buffering: el("buffering").value,
+    const values = Object.fromEntries(settings.map(key => {
+        const field = el(key);
+        return [key, field.type === "number" ? Number(field.value) : field.type === "checkbox" ? field.checked : field.value];
+    }));
+    call("configure", { ...values, offset: remote ? 0 : values.offset, start: el("start").value || null, buffering: el("buffering").value,
         rewind: el("rewind").checked, forward: el("forward").checked, slow: el("slow").checked,
         rewind_at: Number(el("rewindAt").value), forward_at: Number(el("forwardAt").value),
-        threshold: Number(el("threshold").value) || 0.75 });
+        threshold: Number(el("threshold").value) || defaults.threshold });
 }
 function rememberSession() {
     save("sessionStorage", "sorotte.session", preferences.restore !== false && joined ?
@@ -55,15 +61,21 @@ el("settingsButton").onclick = () => { displaySettings(); el("settings").showMod
 el("closeSettings").onclick = () => el("settings").close();
 el("preferences").onsubmit = event => {
     event.preventDefault();
+    const previous = { ...preferences };
     for (const key of settings) {
         const field = el(key);
         preferences[key] = field.type === "checkbox" ? field.checked : field.value;
     }
     savePreferences();
-    if (!preferences.history) endProgress();
+    if (!preferences.history) { endProgress(); forgetProgress(); }
     else if (player.media && !tracking) startProgress(player.media);
     rememberSession();
+    updateUnread(unread);
     configure();
+    if (connected() && player.media) {
+        if (previous.namePrivacy !== preferences.namePrivacy || previous.sizePrivacy !== preferences.sizePrivacy) shareMedia();
+        if (Number(previous.offset || 0) !== Number(preferences.offset)) player.realign();
+    }
     el("settings").close();
 };
 let pendingStart, phaseTimer, receivedPlaylist = false;
@@ -75,11 +87,13 @@ let members = new Map(), playlist = [], selected = null, dragging = false;
 // Files and authorized media URLs are local to this tab. A room entry is
 // only a reference. Never use a URL sent by another viewer as a video source.
 const copies = new Map();
+const roomLogs = new Map();
 const youtubeTitles = new Map();
 let reconnects = 0;
 let lookup, tracking, haveRoster = false;
 const library = createLibrary(sourcesChanged, () => {
     endProgress();
+    forgetProgress();
     for (const [key, copy] of copies) if (copy.plex) copies.delete(key);
     if (player?.selection?.plex) retireMedia("Disconnected from Plex.");
     sourcesChanged();
@@ -98,7 +112,7 @@ function connected() {
     return joined && socket?.readyState === WebSocket.OPEN;
 }
 
-let rooms = [], controllerKey = "", canControl = true, remote = false;
+let rooms = [], canControl = true, remote = false;
 
 // Remote tabs use the same server clock and transport commands as a player.
 // They never open a copy or claim playback readiness.
@@ -119,14 +133,12 @@ function remoteClock() {
 }
 const seekStep = () => Number(preferences.seekStep) || 10;
 
-function switchRoom(room, key = "") {
+function switchRoom(room) {
     if (!connected() || !room || room === identity.room || /^\+.*:.*:/.test(room)) return;
-    const name = identity.name;
-    leave();
-    el("name").value = name;
-    el("room").value = room;
-    controllerKey = key;
-    el("join").requestSubmit();
+    const commands = call("switchRoom", { room });
+    if (!commands.length) return note("This server could not switch rooms.");
+    send(commands);
+    el("roomsDialog").close();
 }
 
 function showRooms() {
@@ -159,16 +171,12 @@ el("switchForm").onsubmit = event => {
     event.preventDefault();
     switchRoom(el("switchName").value.trim());
 };
-function authorize() {
-    const messages = call("control", { password: controllerKey });
-    el("controlResult").textContent = messages.length ? "Waiting for the server…" : "Controller access is unavailable.";
-    send(messages);
-}
 el("controllerForm").onsubmit = event => {
     event.preventDefault();
-    controllerKey = el("controllerPassword").value;
+    const messages = call("control", { password: el("controllerPassword").value });
     el("controllerPassword").value = "";
-    authorize();
+    el("controlResult").textContent = messages.length ? "Waiting for the server…" : "Controller access is unavailable.";
+    send(messages);
 };
 
 function setControls() {
@@ -182,6 +190,7 @@ function setControls() {
         button.hidden = features.sharedPlaylists === false;
         button.disabled = !connected() || !canControl;
     }
+    el("openImport").disabled = !connected() || !canControl || !features.sharedPlaylists;
     el("roomsButton").disabled = !connected();
     el("retryYoutube").disabled = !connected();
     for (const id of ["choose", "replace", "addFiles", "addPlex"]) {
@@ -189,7 +198,7 @@ function setControls() {
     }
     for (const id of ["addFiles", "addPlex", "manageList"]) el(id).disabled = !connected() || !canControl;
     for (const button of el("items").querySelectorAll("button")) button.disabled = !canControl && button.getAttribute("aria-current") !== "true";
-    for (const id of ["position", "toggle", "back", "ahead"]) {
+    for (const id of ["position", "toggle", "back", "ahead", "undoSeek"]) {
         el(id).disabled = !active || !player.target || !canControl;
     }
     el("toggle").textContent = player.target?.paused === false ? "Pause" : "Play";
@@ -288,13 +297,14 @@ function mediaEvents() {
             pendingStart = null;
             const target = roomTarget();
             const file = { name: target?.name || media.name, size: target?.size || media.size };
-            send(call("attach", { file, streaming: Boolean(media.plex), youtube: Boolean(media.youtube),
+            send(call("attach", { file, key: media.roomKey, streaming: Boolean(media.plex), youtube: Boolean(media.youtube),
                 initiate, now: performance.now() / 1000 }));
         },
         detach() {
             endProgress();
             if (connected()) send(call("detach"));
             el("tracks").hidden = true;
+            el("seekOptions").hidden = true;
         },
         title(media, text) {
             youtubeTitles.set(media.youtube, text);
@@ -317,7 +327,9 @@ function mediaEvents() {
         },
         ended(video) {
             if (player.target && !player.target.paused && player.position() >= video.duration - 1) {
-                requestPlayback(true, video.duration);
+                tracking?.reporter?.sample(video);
+                endProgress();
+                send(call("ended", { position: video.duration, now: performance.now() / 1000 }));
             }
         },
         blocked(value) { el("resume").hidden = !value; },
@@ -352,7 +364,7 @@ function textNode(tag, text, className) {
 
 function roster() {
     el("people").replaceChildren();
-    el("count").textContent = members.size;
+    el("count").textContent = el("memberCount").textContent = members.size;
     for (const [name, member] of members) {
         const row = document.createElement("li");
         const person = textNode("div", "", "person");
@@ -363,6 +375,12 @@ function roster() {
         person.append(textNode("div", member.phase || "", "phase"));
         row.append(textNode("span", Array.from(name)[0]?.toUpperCase(), "avatar"), person,
             textNode("small", member.isReady ? "Ready" : "Not ready", member.isReady ? "yes" : ""));
+        if (canControl && features.setOthers && name !== identity.name) {
+            const button = textNode("button", member.isReady ? "Ready" : "Not ready", member.isReady ? "yes" : "");
+            button.setAttribute("aria-label", "Mark " + name + (member.isReady ? " not ready" : " ready"));
+            button.onclick = () => send(call("userReady", { name, ready: !member.isReady }));
+            row.lastChild.replaceWith(button);
+        }
         el("people").append(row);
     }
     if (!player.selection) {
@@ -377,10 +395,15 @@ const phases = { loading: "Loading", prebuffering: "Buffering", rebuffering: "Bu
 function poll() {
     if (!connected()) return;
     if (remote) remoteClock();
-    const { reply, people, gate } = call("poll", { now: performance.now() / 1000 });
+    const { reply, people, gate, countdown, seek: preparation } = call("poll", { now: performance.now() / 1000 });
     send(reply);
+    const choices = ["wait", "join", "cancel"];
+    el("seekOptions").hidden = !choices.some(choice => preparation?.[choice]);
+    for (const choice of choices) el("seek" + choice).hidden = !preparation?.[choice];
+    if (preparation) el("seekHint").textContent = "Seeking to " + formatTime(preparation.target);
     const hint = gate === "preparing" ? "Waiting for viewers" :
-        gate === "awaitingDecision" ? "Waiting for a start decision" : "";
+        gate === "awaitingDecision" ? "Waiting for a start decision" :
+        countdown != null ? "Starting in " + Math.max(0, countdown) + "s" : "";
     if (el("gate").textContent !== hint) el("gate").textContent = hint;
     let changed = false;
     for (const [name, member] of members) {
@@ -449,7 +472,7 @@ function selectItem(index) {
     send(message);
 }
 
-function followSelection() {
+function followSelection(reset = false) {
     if (remote) return describeSelection();
     const item = playlist[selected];
     if (!item) {
@@ -460,7 +483,7 @@ function followSelection() {
         }
         return;
     }
-    if (item.key === player.selection?.roomKey) return;
+    if (item.key === player.selection?.roomKey && !reset) return;
     // The previous clock's revision cannot authorize a seek on the new row.
     // Even the very first selection can follow a state for the empty room.
     if (player.selection || copies.has(item.key) || item.youtube) player.suspend();
@@ -492,6 +515,7 @@ function cancelLookup() {
 
 function sourcesChanged() {
     if (tracking && tracking.machine !== library.machine) endProgress();
+    if (!tracking && player?.media && preferences.history && library.server) startProgress(player.media);
     el("serverInfo").textContent = library.status;
     el("configurePlex").textContent = library.connected ? "Manage Plex" : "Connect Plex";
     cancelLookup();
@@ -595,8 +619,8 @@ function describeSelection() {
     el("choose").textContent = current || playlist.length ? "Open local copy" : "Open videos";
     el("empty").querySelector(".plex").textContent = current?.plex ? "Open with Plex" : current ? "Find on Plex" : "Browse Plex";
     el("sourceHint").textContent = current || playlist.length
-        ? "Open your copy or find it on Plex. The room sees the file name, size and duration."
-        : "Open one or more videos to start the room playlist. Everyone plays their own copy. File names, sizes and durations are shared.";
+        ? "Open your copy or find it on Plex. Adjust what you share in Settings."
+        : "Everyone plays their own copy. Add videos to share their names in the room playlist.";
 }
 
 function revealSelection() {
@@ -608,7 +632,7 @@ function revealSelection() {
 function showPlaylist() {
     el("items").replaceChildren();
     el("playlist").hidden = !playlist.length;
-    el("itemCount").textContent = playlist.length;
+    el("itemCount").textContent = el("queueCount").textContent = playlist.length;
     describeSelection();
     for (const [index, item] of playlist.entries()) {
         const row = document.createElement("li");
@@ -662,12 +686,53 @@ el("manageList").onclick = () => {
     showEditor();
     el("listDialog").showModal();
 };
+el("openImport").onclick = () => el("manageList").click();
 el("clearList").onclick = () => { if (confirm("Remove all videos from the room playlist?")) editList("clear"); };
 el("undoList").onclick = () => editList("undo");
+el("shuffleAll").onclick = () => editList("shuffle", { all: true });
+el("shuffleNext").onclick = () => editList("shuffle", { all: false });
+el("importList").onclick = () => el("listFile").click();
+el("listFile").onchange = async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    const owner = identity;
+    try {
+        if (file.size > 512 * 1024) throw Error();
+        const text = await file.text();
+        if (!connected() || !canControl || owner !== identity || !el("listDialog").open) return;
+        const result = call("import", { text, m3u: /[.]m3u8?$/i.test(file.name), next: el("insertNext").checked });
+        el("editMessage").textContent = result.error || (result.message ? "" : "Unable to import that list.");
+        send(result.message);
+    } catch { el("editMessage").textContent = "Choose a readable text playlist smaller than 512 KB."; }
+};
 el("closeList").onclick = () => el("listDialog").close();
 el("retryMatch").onclick = () => { cancelLookup(); resolveCurrent(); };
 
+const panels = el("panels");
+const compact = matchMedia("(max-width: 930px)");
+let unread = 0;
+function updateUnread(count) {
+    unread = count;
+    el("unread").textContent = count && preferences.notifyChat !== false ? String(count) : "";
+    if (identity && joined) document.title = (el("unread").textContent ? "(" + count + ") " : "") + identity.room + " · Sorotte";
+}
+function choosePanel(panel) {
+    panels.parentNode.dataset.panel = panel;
+    for (const button of panels.children) button.setAttribute("aria-pressed", String(button.dataset.panel === panel));
+    if (panel === "messages" || !compact.matches) {
+        updateUnread(0);
+        el("log").scrollTop = el("log").scrollHeight;
+    }
+    if (panel === "queue") revealSelection();
+}
+for (const button of panels.children) button.onclick = () => choosePanel(button.dataset.panel);
+compact.addEventListener("change", () => choosePanel(panels.parentNode.dataset.panel));
+document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && (!compact.matches || panels.parentNode.dataset.panel === "messages")) updateUnread(0);
+});
 function chat(message) {
+    if (message.username !== identity.name && (document.hidden || (compact.matches && panels.parentNode.dataset.panel !== "messages"))) updateUnread(unread + 1);
     const log = el("log");
     el("hint")?.remove();
     const entry = document.createElement("p");
@@ -687,12 +752,30 @@ function handle(message) {
         return;
     }
     if (message.Hello) {
+        if (message.switched) {
+            cancelLookup();
+            player.suspend();
+            retireMedia("");
+            pendingStart = null;
+            selected = null;
+            receivedPlaylist = false;
+            playlist = [];
+            members.clear();
+            el("message").value = "";
+            roomLogs.set(identity.room, Array.from(el("log").children));
+            el("log").replaceChildren(...(roomLogs.get(message.Hello.room.name) || []));
+            if (roomLogs.size > 12) roomLogs.delete(roomLogs.keys().next().value);
+            el("roomsDialog").close();
+            el("listDialog").close();
+            showPlaylist();
+        }
         const hello = message.Hello;
         identity = { name: hello.username, room: hello.room.name };
         features = hello.features || {};
         canControl = !features.controlled;
-        if (controllerKey && features.controlled) authorize();
+        send(message.reidentify);
         joined = true;
+        if (!reconnects && preferences.initialReady && !remote) send(call("initialReady"));
         rememberSession();
         clearInterval(phaseTimer);
         phaseTimer = setInterval(poll, 200);
@@ -700,6 +783,8 @@ function handle(message) {
         reconnects = 0;
         clearTimeout(joining);
         el("roomTitle").textContent = identity.room;
+        updateUnread(0);
+        choosePanel("queue");
         el("connection").textContent = "Connected";
         el("connection").title = el("roomServer").selectedOptions[0].textContent;
         el("connection").classList.remove("offline");
@@ -723,17 +808,12 @@ function handle(message) {
         selected = message.playlist.index;
         if (playlist.length) receivedPlaylist = true;
         showPlaylist();
-        if (joined) followSelection();
+        if (joined) followSelection(message.playlist.reset);
         setControls();
     }
     if (!joined) return;
-    if (message.createdRoom && controllerKey && !features.controlled) {
-        switchRoom(message.createdRoom, controllerKey);
-        return;
-    }
     if (typeof message.authorized === "boolean") {
         canControl = message.authorized;
-        if (!canControl) controllerKey = "";
         el("controlResult").textContent = canControl ? "" : "Incorrect controller password.";
         if (canControl) el("roomsDialog").close();
         note(canControl ? "You control this room." : "Incorrect controller password.");
@@ -752,6 +832,14 @@ function handle(message) {
     }
     if (message.reply) send(message.reply);
     if (message.playback) {
+        // A terminal player cannot acknowledge a new seek. Start a fresh
+        // attachment only once the room has actually accepted the replay.
+        if (player.media && player.video.ended && message.playback.doSeek &&
+            message.playback.position < player.video.duration - 0.05) {
+            const media = player.media;
+            player.suspend();
+            openMedia({ ...media, url: media.file ? URL.createObjectURL(media.file) : media.url });
+        }
         player.receive(message.playback);
         setControls();
     }
@@ -815,7 +903,6 @@ function leave(error = "") {
     el("listDialog").close();
     el("roomsDialog").close();
     el("controlResult").textContent = "";
-    controllerKey = "";
     remote = dragging = false;
     el("session").classList.remove("remote");
     el("position").hidden = false;
@@ -826,6 +913,7 @@ function leave(error = "") {
     player.unload();
     sourcesChanged();
     members.clear();
+    roomLogs.clear();
     copies.clear();
     receivedPlaylist = false;
     youtubeTitles.clear();
@@ -883,12 +971,46 @@ el("invite").onclick = async () => {
         setTimeout(() => { el("invite").textContent = "Copy invite link"; }, 1800);
     } catch { note("Copy the address from your browser to invite someone."); }
 };
+function decideSeek(choice) {
+    if (!player.media || !connected()) return;
+    call("seekDecision", {choice, now: performance.now() / 1000});
+    player.drain();
+}
+for (const choice of ["wait", "join", "cancel"]) el("seek" + choice).onclick = () => decideSeek(choice);
+
+function command(text) {
+    const action = call("command", {text, now: performance.now() / 1000});
+    if (action.error) return note(action.error);
+    if (action.help) {
+        chat({ username: "Commands · only you", message: "/play, /pause, /seek 1:30, /seek +10, /undo, /offset 2, /toggle, /list, /room NAME, /playlist, /select 2, /next, /delete 2, /undoplaylist, /shuffleremainingplaylist, /shuffleentireplaylist, /queue YOUTUBE_LINK. Start with // to send a slash." });
+        return;
+    }
+    if (action.panel) choosePanel(action.panel);
+    if (action.rooms) el("roomsButton").click();
+    if (action.room) switchRoom(action.room);
+    if (action.decision) decideSeek(action.decision);
+    if (action.toggle || (action.pause != null && action.pause !== player.target?.paused)) toggle();
+    if (action.seek != null) seek(action.seek);
+    if (action.offset != null) {
+        if (remote || Math.abs(action.offset) > 600) return note("Use an offset between −600 and 600 seconds on a player.");
+        preferences.offset = String(action.offset);
+        configure();
+        savePreferences();
+        player.realign();
+        note("Personal offset " + action.offset + " s");
+    }
+    if (action.reply !== undefined) {
+        if (!action.reply || (Array.isArray(action.reply) && !action.reply.length)) return note("This command isn’t available right now.");
+        send(action.reply);
+    }
+}
 el("chat").onsubmit = event => {
     event.preventDefault();
     const text = el("message").value.trim();
     if (connected() && text) {
-        send(call("chat", { text }));
         el("message").value = "";
+        if (text.startsWith("/") && !text.startsWith("//")) command(text.slice(1));
+        else send(call("chat", { text: text.startsWith("//") ? text.slice(1) : text }));
     }
 };
 el("ready").onclick = () => send(call("ready"));
@@ -926,9 +1048,19 @@ for (const [id, action] of [["file", useCopies], ["moreFiles", addToRoom]]) {
     };
 }
 for (const button of document.querySelectorAll(".plex")) button.onclick = openPlex;
+el("trackOptions").onclick = () => {
+    const button = el("trackOptions");
+    button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+};
 el("enableSound").onclick = () => player.sound.enable();
 el("resume").onclick = () => { player.sound.enable(); player.enable(); };
 el("toggle").onclick = toggle;
+el("undoSeek").onclick = () => {
+    const messages = call("undoSeek");
+    if (!messages.length) return note("There is no seek to undo.");
+    note("");
+    send(messages);
+};
 el("back").onclick = () => seek(currentTime() - seekStep());
 el("ahead").onclick = () => seek(currentTime() + seekStep());
 el("position").oninput = () => { dragging = true; };
@@ -991,6 +1123,7 @@ async function loadServerChoice() {
 
 try {
     player = await createPlayer(el("video"), mediaEvents());
+    defaults = call("defaults");
 } catch {
     el("joinError").textContent = "The browser playback module could not load. Check WebAssembly support and reload.";
 }

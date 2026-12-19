@@ -131,6 +131,7 @@ export async function createPlayer(video, events) {
         }
         if (blocked) return;
         const desired = Math.min(position(), video.duration);
+        if (core.before_offset(video.currentTime) && !video.seeking) video.currentTime = desired;
         const settle = !video.seeking && (pauseChanged || target.paused);
         const playing = !video.paused && !video.seeking && video.readyState >= 3;
         const rate = core.align(now(), desired, video.currentTime, target.paused, seek, settle, playing);
@@ -268,7 +269,15 @@ export async function createPlayer(video, events) {
     }
 
     return {
-        open, unload, suspend, sound,
+        open, unload, suspend, sound, drain,
+        realign() {
+            if (!loaded || !target) return;
+            // Positions before a positive offset all project to room zero.
+            // Move the physical player even at this clamped boundary.
+            video.currentTime = Math.min(position(), video.duration);
+            observe();
+            align(true);
+        },
         get selection() { return media; },
         get media() { return loaded ? media : null; },
         get video() { return video; },

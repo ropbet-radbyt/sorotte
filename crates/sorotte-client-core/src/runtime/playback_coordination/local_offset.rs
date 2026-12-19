@@ -111,6 +111,11 @@ where
         }
         self.interrupt_playback_recovery(now_seconds)?;
         self.player_mut().set_position(player_target.max(0.0))?;
+        self.commit_local_offset(offset_seconds);
+        Ok(true)
+    }
+
+    pub(super) fn commit_local_offset(&mut self, offset_seconds: f64) {
         self.invalidate_pending_natural_playback_completion();
         let delta = self.local_playback_offset_seconds - offset_seconds;
         self.local_playback_offset_seconds = offset_seconds;
@@ -130,7 +135,10 @@ where
                 .position_seconds
                 .map(|position| shifted_position(position, delta));
         }
-        Ok(true)
+    }
+
+    pub fn room_position_for_player(&self, position_seconds: f64) -> f64 {
+        shifted_position(position_seconds, -self.local_playback_offset_seconds)
     }
 
     pub(in crate::runtime) fn project_player_batch_to_room<'a>(
