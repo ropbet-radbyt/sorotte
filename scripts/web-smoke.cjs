@@ -900,11 +900,25 @@ async function trackFixture(url) {
     await page.setInputFiles("#subtitleFile", ass);
     await page.waitForSelector(".libassjs-canvas-parent canvas", { state:"attached" });
     await page.click("#toggle:enabled");
-    await page.waitForFunction(() => {
+    const hasStyledCaption = () => {
         const canvas = document.querySelector(".libassjs-canvas-parent canvas");
         return canvas?.width && canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height)
             .data.some((byte, i) => i % 4 === 3 && byte > 100);
-    });
+    };
+    await page.waitForFunction(hasStyledCaption);
+    // Mobile browser chrome can resize the window without changing the video.
+    // The current cue should stay visible even when libass has no new frame.
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await page.waitForFunction(() => document.querySelector("video").currentTime >= 0.5);
+    assert(await page.evaluate(hasStyledCaption), "resize erased an active styled caption");
+    const canvas = page.locator(".libassjs-canvas-parent canvas");
+    const originalWidth = await canvas.evaluate(c => c.width);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.waitForFunction(width => document.querySelector(".libassjs-canvas-parent canvas").width !== width,
+        originalWidth);
+    await page.waitForFunction(hasStyledCaption);
+    assert(await page.evaluate(() => document.querySelector("video").currentTime < 4));
+    await page.setViewportSize({ width: 1280, height: 720 });
     await page.selectOption("#subtitleTrack", "");
     assert.equal(await page.locator(".libassjs-canvas-parent").count(), 0);
     await page.waitForFunction(() => window.level?.() > 0.05).catch(async error => {

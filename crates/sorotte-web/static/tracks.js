@@ -109,6 +109,26 @@ function timestamp(time) {
         two(Math.floor(cs / 100) % 60) + "." + two(cs % 100);
 }
 
+// libass-wasm 4.1.0 resets the canvas even on a repeated ResizeObserver
+// notification. Resetting the bitmap loses the current cue because the
+// worker only sends a new frame when the subtitle or render size changes.
+function preserveStyledCue(renderer) {
+    const { canvas, canvasParent, resize, video } = renderer;
+    renderer.resize = (...args) => {
+        if (!renderer.video) return; // delayed resize after disposal
+        if (!args.length) {
+            const { width, height, x, y } = renderer.getVideoPosition();
+            if (canvas.style.width === width + "px" && canvas.style.height === height + "px") {
+                const offset = canvasParent.getBoundingClientRect().top - video.getBoundingClientRect().top;
+                canvas.style.top = y - offset + "px";
+                canvas.style.left = x + "px";
+                return;
+            }
+        }
+        resize(...args);
+    };
+}
+
 // Use the original ASS script header, style names, layers, timing and override
 // tags. Plain cues stay available as a fallback if the worker cannot start.
 function styled(video, entry) {
@@ -149,6 +169,7 @@ function styled(video, entry) {
             // The worker disposes itself on failure.
             onError() { renderer = null; fallback(); },
         });
+        preserveStyledCue(renderer);
     }).catch(fallback);
     return {
         close,
