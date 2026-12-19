@@ -239,6 +239,9 @@ fn room_projection_tracks_participants_chat_and_authority() {
     assert_eq!(roster["users"]["Guest"]["file"]["name"], "a.mkv");
     assert!(call(json!({"op":"initialReady"})).is_array());
     assert!(call(json!({"op":"userReady","name":"Guest","ready":false})).is_array());
+    configure(0.);
+    playlist();
+    attach();
     let status = call(json!({"op":"poll","now":2.}));
     assert!(status["people"]["Guest"].is_object());
     assert_eq!(
