@@ -179,7 +179,12 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
                 return elapsed - baseline.elapsed >= duration * 1000 &&
                     time - baseline.time > duration && mpv - baseline.mpv > duration;
             }, 60000);
-            console.log(label, results.at(-1));
+            const prop = key => command("get_property", key).catch(() => null);
+            console.log(label, {
+                ...results.at(-1), alignedAfterMs: baseline.elapsed,
+                video: await prop("video-format"), height: await prop("height"),
+                audio: await prop("audio-codec-name"), channels: await prop("audio-params/channel-count"),
+            });
         }
         action = "play";
         await compare("initial playback", 0, 3);

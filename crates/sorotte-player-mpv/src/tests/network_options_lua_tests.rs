@@ -28,7 +28,14 @@ mp = { keep_running = true }
 function mp.get_script_name() return __script_name end
 function mp.register_script_message(name, callback) __harness.messages[name] = callback end
 function mp.register_event(name, callback) __harness.events[name] = callback end
-function mp.add_hook(name, priority, callback) __harness.hooks[name] = callback end
+function mp.add_hook(name, priority, callback)
+    local hooks = __harness.hooks
+    local previous = hooks[name]
+    hooks[name] = function()
+        if previous then previous() end
+        callback()
+    end
+end
 function mp.add_periodic_timer(interval, callback)
     table.insert(__harness.timers, { interval = interval, callback = callback })
     return { kill = function() end }
@@ -46,6 +53,8 @@ function mp.set_property(name, value)
     if option_name ~= nil then __harness.properties[option_name] = value end
     return true
 end
+mp.get_property_native = mp.get_property
+mp.set_property_native = mp.set_property
 function mp.commandv(...)
     local args = {...}
     if args[1] == 'script-message' then
@@ -650,6 +659,83 @@ fn rejected_option_does_not_stop_later_deterministically_ordered_writes() -> mlu
             {"name": "demuxer-max-bytes", "status": "applied"},
         ])
     );
+    Ok(())
+}
+
+#[test]
+fn youtube_edit_list_is_private_scoped_to_one_entry_and_expires() -> mlua::Result<()> {
+    let url = "https://www.youtube.com/watch?v=abcDEF12_3-";
+    for case in [
+        "matching",
+        "new entry",
+        "different video",
+        "no marker",
+        "changed owner",
+        "cookies",
+        "expired",
+    ] {
+        let harness = Harness::new()?;
+        harness.configure_as("owner-a", "attachment-a", 7, json!({"cache-secs":"30"}))?;
+        harness.set_path("path", url)?;
+        harness.set_path("stream-open-filename", "edl://temporary-url")?;
+        harness.set_path("playlist-pos", "0")?;
+        harness.set_path("playlist/0/id", "10")?;
+        let props: Table = harness.table()?.get("properties")?;
+        props.set("options/curl-max-request-size", 10485760)?;
+        props.set("options/cookies", case == "cookies")?;
+        harness.invoke_on_load()?;
+        harness.invoke_file_loaded()?;
+        let reports = harness.emissions("sorotte-network-options-transition-result")?;
+        assert_eq!(reports[0]["streamOpenFilename"], "edl://");
+        if case == "changed owner" {
+            harness.send(
+                RELEASE_MESSAGE,
+                Harness::controller_payload("owner-a", "attachment-a", 7),
+            )?;
+            harness.configure_as("owner-b", "attachment-b", 1, json!({"cache-secs":"30"}))?;
+        }
+        if case == "expired" {
+            for _ in 0..601 {
+                harness.advance(1.0)?;
+                harness.send(
+                    HEARTBEAT_MESSAGE,
+                    Harness::controller_payload("owner-a", "attachment-a", 7),
+                )?;
+            }
+        }
+        let next = if case == "different video" {
+            "https://youtu.be/abcDEF12_4-"
+        } else {
+            url
+        };
+        harness.set_path("path", next)?;
+        harness.set_path("stream-open-filename", next)?;
+        if case != "no marker" {
+            let opts = harness.lua.create_table()?;
+            opts.set(
+                "sorotte_network_options-seek",
+                if case == "new entry" { "11" } else { "10" },
+            )?;
+            props.set("options/script-opts", opts)?;
+        }
+        harness.invoke_on_load()?;
+        let writes = harness.writes()?;
+        assert_eq!(
+            writes
+                .iter()
+                .any(|(name, value, _)| name == "stream-open-filename"
+                    && value == "edl://temporary-url"),
+            case == "matching",
+            "{case}"
+        );
+        assert_eq!(
+            writes.iter().any(|(name, value, _)| name
+                == "file-local-options/curl-max-request-size"
+                && value == "10485760"),
+            case == "matching",
+            "{case}"
+        );
+    }
     Ok(())
 }
 

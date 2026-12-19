@@ -3583,6 +3583,87 @@ fn stale_pre_seek_cache_metrics_keep_post_seek_catchup_conservative() {
 }
 
 #[test]
+fn delayed_cache_ranges_can_align_a_prepared_seek_without_waiting_for_rate_correction() {
+    let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+    begin_fetch_required_seek(&mut coordinator, generation, 1, 40.0);
+    coordinator.observe(
+        PlayerTransportObservation::new(generation, 5.0)
+            .with_phase(PlayerTransportPhase::ReadyPaused)
+            .with_position(40.0)
+            .with_logical_pause(true)
+            .with_cache_pause(false)
+            .with_seeking(false)
+            .with_seekable(true)
+            .with_buffered_ahead_seconds(3.0),
+    );
+    coordinator.observe(playing(generation, 5.1, 40.1));
+    assert_eq!(coordinator.metrics().gentle_catchup_count, 0);
+    assert_eq!(coordinator.metrics().hard_seek_count, 0);
+    coordinator.observe(
+        playing(generation, 5.3, 40.3)
+            .with_seekable_ranges(vec![PlayerSeekableRange::new(39.0, 60.0)]),
+    );
+    assert_eq!(coordinator.metrics().hard_seek_count, 1);
+    assert_eq!(coordinator.metrics().gentle_catchup_count, 0);
+}
+
+#[test]
+fn balanced_realigns_after_a_slow_seek_only_with_a_safe_cached_target() {
+    for case in [
+        "covered",
+        "gap",
+        "short buffer",
+        "fast catchup",
+        "preserve",
+        "no budget",
+    ] {
+        let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+        let mut ranges = vec![PlayerSeekableRange::new(39.0, 70.0)];
+        match case {
+            "gap" => {
+                ranges = vec![
+                    PlayerSeekableRange::new(39.0, 43.0),
+                    PlayerSeekableRange::new(44.0, 70.0),
+                ]
+            }
+            "short buffer" => ranges[0].end_seconds = 46.0,
+            "fast catchup" => coordinator.config.maximum_catchup_rate = 1.25,
+            "preserve" => coordinator.config.recovery_policy = RecoveryPolicy::PreserveContent,
+            "no budget" => coordinator.config.maximum_hard_seeks_per_episode = 0,
+            _ => {}
+        }
+        begin_fetch_required_seek(&mut coordinator, generation, 1, 40.0);
+        coordinator.observe(
+            PlayerTransportObservation::new(generation, 5.0)
+                .with_phase(PlayerTransportPhase::ReadyPaused)
+                .with_position(40.0)
+                .with_logical_pause(true)
+                .with_cache_pause(false)
+                .with_seeking(false)
+                .with_seekable(true)
+                .with_seekable_ranges(ranges)
+                .with_buffered_ahead_seconds(30.0),
+        );
+        let actions = coordinator.observe(playing(generation, 5.6, 40.6));
+        let aligned = actions.iter().any(|action| {
+            matches!(
+                action,
+                PlaybackCoordinatorAction::Execute {
+                    command: CoordinatorPlayerCommand::SetPosition(position),
+                    ..
+                } if (*position - 45.6).abs() < 0.01
+            )
+        });
+        assert_eq!(aligned, case == "covered", "{case}: {actions:?}");
+        assert_eq!(coordinator.metrics().hard_seek_count, u64::from(aligned));
+        assert_eq!(
+            coordinator.metrics().gentle_catchup_count,
+            u64::from(!aligned && case != "preserve")
+        );
+    }
+}
+
+#[test]
 fn fresh_target_headroom_allows_configured_post_seek_catchup() {
     let mut coordinator = PlaybackCoordinator::new(PlaybackCoordinatorConfig {
         maximum_catchup_rate: 1.25,
@@ -4570,7 +4651,7 @@ fn transport_refresh_preserves_frozen_episode_and_recovery_budget() {
         stable_since_seconds: None,
         catchup_deadline_seconds: None,
         decision_made: true,
-        cache_metrics_frozen_until_decision: false,
+        from_seek_preparation: false,
         catchup_active: false,
         seek_active: false,
         gentle_catchup_only: false,
@@ -4688,7 +4769,7 @@ fn adapter_epoch_reset_preserves_consumed_hard_seek_budget() {
         stable_since_seconds: None,
         catchup_deadline_seconds: None,
         decision_made: true,
-        cache_metrics_frozen_until_decision: false,
+        from_seek_preparation: false,
         catchup_active: false,
         seek_active: false,
         gentle_catchup_only: false,

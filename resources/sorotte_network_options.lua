@@ -69,6 +69,9 @@ local last_active_attempt = nil
 local last_active_result = nil
 local load_sequence = 0
 local pending_load_verification = nil
+local youtube_stream, reused_at
+local STREAM_REUSE_SECONDS = 600
+local SEEK_OPTION = "sorotte_network_options-seek"
 
 local option_application_rank = {}
 for index, name in ipairs(OPTION_APPLICATION_ORDER) do
@@ -85,7 +88,21 @@ local function network_path(path)
     return scheme ~= nil and scheme:lower() ~= "file"
 end
 
+local function youtube_source(path)
+    return path:match("^https://www%.youtube%.com/watch%?")
+        or path:match("^https://youtu%.be/")
+        or path:match("^https://youtube%.com/watch%?")
+end
+
+-- Rust only needs the transport type. Never broadcast a YouTube edit
+-- list (which contains temporary stream URLs) in script messages.
+local function reported_stream(path, stream)
+    if youtube_source(path) and stream:match("^edl://") then return "edl://" end
+    return stream
+end
+
 local function clear_owner()
+    youtube_stream, reused_at = nil, nil
     owner_id = nil
     attachment_id = nil
     generation = 0
@@ -217,7 +234,7 @@ local function result_payload(status, sequence, source_path, stream_open_filenam
         hookInstanceId = hook_instance_id,
         loadSequence = sequence,
         sourcePath = source_path,
-        streamOpenFilename = stream_open_filename,
+        streamOpenFilename = reported_stream(source_path, stream_open_filename),
         status = wire_status,
         optionResults = option_results,
     }
@@ -285,6 +302,9 @@ mp.register_script_message(CONFIGURE_MESSAGE, function(payload_text)
     if same_attachment and payload.configurationGeneration < generation then
         status = "stale"
     else
+        if not same_attachment or generation ~= payload.configurationGeneration then
+            youtube_stream, reused_at = nil, nil
+        end
         owner_id = payload.ownerId
         attachment_id = payload.attachmentId
         generation = payload.configurationGeneration
@@ -372,7 +392,7 @@ mp.register_script_message(APPLY_ACTIVE_MESSAGE, function(payload_text)
         )
         lost.attempt = payload.attempt
         lost.sourcePath = mp.get_property("path", "")
-        lost.streamOpenFilename = mp.get_property("stream-open-filename", lost.sourcePath)
+        lost.streamOpenFilename = reported_stream(lost.sourcePath, mp.get_property("stream-open-filename", lost.sourcePath))
         lost.loadSequence = load_sequence
         lost.error = "network-options hook ownership was lost"
         lost.status = "failed"
@@ -408,6 +428,43 @@ mp.register_script_message(APPLY_ACTIVE_MESSAGE, function(payload_text)
     emit(ACTIVE_RESULT_MESSAGE, result)
 end)
 
+-- Keep the resolved edit list inside mpv. Only the immediately preceding
+-- YouTube load may supply it, and a seek never extends its original lifetime.
+-- Run before mpv's ytdl_hook (priority 10). Leaving stream-open-filename
+-- untouched lets the normal extractor handle every miss.
+mp.add_hook("on_load", 1, function()
+    local previous = youtube_stream
+    youtube_stream, reused_at = nil, nil
+    if not previous or not owner_is_live() or mp.get_time() - previous.time > STREAM_REUSE_SECONDS then return end
+    local path = mp.get_property("path", "")
+    if path ~= previous.path or mp.get_property("stream-open-filename") ~= path then return end
+    local opts = mp.get_property_native("options/script-opts", {})
+    if opts[SEEK_OPTION] ~= previous.entry then return end
+    if not mp.set_property("stream-open-filename", previous.edl) then return end
+    reused_at = previous.time
+    mp.set_property_native("file-local-options/curl-max-request-size", previous.chunk)
+    mp.set_property("file-local-options/user-agent", previous.agent)
+    mp.set_property("file-local-options/force-media-title", previous.title)
+end)
+
+local function remember_youtube_stream()
+    local path = mp.get_property("path", "")
+    if not youtube_source(path) then return end
+    local edl = mp.get_property("stream-open-filename", "")
+    local index = mp.get_property("playlist-pos")
+    local chunk = mp.get_property_native("options/curl-max-request-size")
+    if not edl:match("^edl://") or not index or not chunk or chunk <= 0
+        or mp.get_property_native("options/cookies")
+        or next(mp.get_property_native("options/http-header-fields", {})) then return end
+    local entry = mp.get_property("playlist/" .. index .. "/id")
+    if not entry then return end
+    youtube_stream = {
+        path = path, edl = edl, entry = entry, time = reused_at or mp.get_time(),
+        chunk = chunk, agent = mp.get_property("options/user-agent", ""),
+        title = mp.get_property("media-title", ""),
+    }
+end
+
 -- This hook runs synchronously before mpv opens the file. The path classification and all
 -- file-local writes therefore happen in one mpv event-loop callback and cannot cross into a
 -- superseding local file between JSON IPC commands. Local media emits an explicit completion so
@@ -435,13 +492,14 @@ mp.add_hook("on_load", 50, function()
         status = status,
         sequence = load_sequence,
         sourcePath = source_path,
-        streamOpenFilename = stream_open_filename,
+        streamOpenFilename = reported_stream(source_path, stream_open_filename),
         optionResults = option_results,
     }
 end)
 
 mp.register_event("file-loaded", function()
     expire_owner_if_needed()
+    if owner_is_live() then remember_youtube_stream() end
     if not owner_is_live() or pending_load_verification == nil then return end
     local pending = pending_load_verification
     pending_load_verification = nil
@@ -470,4 +528,9 @@ mp.register_event("end-file", function()
     emit(TRANSITION_RESULT_MESSAGE, payload)
 end)
 
-mp.add_periodic_timer(0.1, expire_owner_if_needed)
+mp.add_periodic_timer(0.1, function()
+    expire_owner_if_needed()
+    if youtube_stream and mp.get_time() - youtube_stream.time > STREAM_REUSE_SECONDS then
+        youtube_stream = nil
+    end
+end)

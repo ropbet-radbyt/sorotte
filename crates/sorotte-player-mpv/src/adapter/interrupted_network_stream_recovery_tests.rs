@@ -93,6 +93,7 @@ fn youtube_recovery_keeps_the_resume_target_and_checks_the_new_stream() {
     let command = adapter.interrupted_network_stream_recovery_load_command(
         "https://www.youtube.com/watch?v=abcDEF12_3-",
         12.5,
+        stream_recovery::NetworkReload::Interrupted,
     );
     assert_eq!(
         command[4],
@@ -103,6 +104,34 @@ fn youtube_recovery_keeps_the_resume_target_and_checks_the_new_stream() {
             "start": "12.5",
         })
     );
+}
+
+#[test]
+fn only_seek_reloads_can_reuse_the_current_youtube_entry() {
+    use stream_recovery::NetworkReload;
+    let mut adapter = loaded_youtube_vod(328.0);
+    let path = adapter.current_path.clone().unwrap();
+    for reason in [
+        NetworkReload::YoutubeStartup(1),
+        NetworkReload::Interrupted,
+        NetworkReload::YoutubeSeek,
+    ] {
+        let command =
+            adapter.interrupted_network_stream_recovery_load_command(&path, 120.0, reason);
+        assert_eq!(command[4]["ytdl-raw-options-append"], "check-formats=");
+        assert_eq!(
+            command[4]["script-opts-append"].as_str(),
+            matches!(reason, NetworkReload::YoutubeSeek)
+                .then_some("sorotte_network_options-seek=10")
+        );
+    }
+    adapter.active_playlist_entry_id = None;
+    let command = adapter.interrupted_network_stream_recovery_load_command(
+        &path,
+        120.0,
+        NetworkReload::YoutubeSeek,
+    );
+    assert!(command[4].get("script-opts-append").is_none());
 }
 
 fn loaded_youtube_vod(position: f64) -> MpvAdapter {
@@ -152,9 +181,9 @@ fn stalled_seek(mut adapter: MpvAdapter) -> (MpvAdapter, Instant) {
 fn youtube_seek_stuck_in_cache_gap_reopens_once_at_the_requested_time() {
     let (mut adapter, accepted) = stalled_seek(loaded_youtube_vod(328.0));
     let generation = adapter.active_media_generation;
-    adapter.maintain_youtube_seek(accepted + Duration::from_millis(2999));
+    adapter.maintain_youtube_seek(accepted + Duration::from_millis(1999));
     assert_eq!(adapter.network_stream_recovery_attempt_count(), 0);
-    adapter.maintain_youtube_seek(accepted + Duration::from_secs(3));
+    adapter.maintain_youtube_seek(accepted + Duration::from_secs(2));
     adapter.maintain_youtube_seek(accepted + Duration::from_secs(6));
     assert_eq!(adapter.network_stream_recovery_attempt_count(), 1);
     let recovery = adapter
@@ -340,7 +369,11 @@ fn premature_network_eof_uses_a_new_attempt_in_the_same_generation() {
         .player_lifecycle
         .active_load_attempt
         .expect("fixture should have an active attempt");
-    let command = adapter.interrupted_network_stream_recovery_load_command(NETWORK_PATH, 257.25);
+    let command = adapter.interrupted_network_stream_recovery_load_command(
+        NETWORK_PATH,
+        257.25,
+        stream_recovery::NetworkReload::Interrupted,
+    );
     assert_eq!(command[0], MPV_COMMAND_LOADFILE);
     assert_eq!(command[1], NETWORK_PATH);
     assert_eq!(command[4]["start"], "257.25");

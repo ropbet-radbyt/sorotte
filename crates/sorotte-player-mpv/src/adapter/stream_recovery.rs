@@ -6,17 +6,35 @@
 use super::*;
 use sorotte_player_api::recovery::{RecoveryBudget, StallTimer};
 
+#[derive(Clone, Copy)]
+pub(super) enum NetworkReload {
+    Interrupted,
+    YoutubeStartup(usize),
+    YoutubeSeek,
+}
+
 impl MpvAdapter {
     pub(super) fn interrupted_network_stream_recovery_load_command(
         &self,
         path: &str,
         resume_position_seconds: f64,
+        reason: NetworkReload,
     ) -> Value {
         let mut options = self.network_media_options_map();
         // Only pay for a format probe when refreshing an interrupted stream.
         // Append to the player's options for this file, preserving user settings.
         if sorotte_player_api::YoutubeVideo::from_playlist_url(path).is_some() {
             options.insert("ytdl-raw-options-append".into(), json!("check-formats="));
+            // Give the player only its previous playlist ID. Missing or stale
+            // Lua state leaves mpv's normal checked extraction intact.
+            if matches!(reason, NetworkReload::YoutubeSeek)
+                && let Some(entry) = self.active_playlist_entry_id
+            {
+                options.insert(
+                    "script-opts-append".into(),
+                    json!(format!("sorotte_network_options-seek={entry}")),
+                );
+            }
         }
         options.insert(
             "start".to_owned(),
@@ -64,7 +82,7 @@ impl MpvAdapter {
         };
         if !command
             .accepted_at
-            .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(3))
+            .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(2))
         {
             return;
         }
@@ -105,7 +123,7 @@ impl MpvAdapter {
             generation,
             active.requested_target.clone(),
             target_seconds,
-            None,
+            NetworkReload::YoutubeSeek,
         );
     }
 
@@ -154,7 +172,12 @@ impl MpvAdapter {
         }
         let path = active.requested_target.clone();
         self.stream_recovery.youtube_startup = None;
-        self.reload_network_stream(generation, path, 0.0, Some(startup.retries + 1));
+        self.reload_network_stream(
+            generation,
+            path,
+            0.0,
+            NetworkReload::YoutubeStartup(startup.retries + 1),
+        );
     }
 
     pub(super) fn observe_interrupted_network_stream_recovery_progress(
@@ -538,7 +561,12 @@ impl MpvAdapter {
             return false;
         }
 
-        self.reload_network_stream(generation, path, position_seconds, None)
+        self.reload_network_stream(
+            generation,
+            path,
+            position_seconds,
+            NetworkReload::Interrupted,
+        )
     }
 
     fn reload_network_stream(
@@ -546,7 +574,7 @@ impl MpvAdapter {
         generation: PlayerMediaGeneration,
         path: String,
         position_seconds: f64,
-        startup_retry: Option<usize>,
+        reason: NetworkReload,
     ) -> bool {
         let mut budget = self
             .stream_recovery
@@ -561,17 +589,24 @@ impl MpvAdapter {
             return false;
         }
 
+        let command =
+            self.interrupted_network_stream_recovery_load_command(&path, position_seconds, reason);
         let attachment_epoch = self.lifecycle_epoch();
         let baseline_playlist_entry_ids = self.capture_authoritative_playlist_baseline();
         let attempt_id =
             self.submit_lifecycle_load(None, generation, &path, baseline_playlist_entry_ids);
-        self.stream_recovery.youtube_startup = startup_retry
-            .filter(|&n| n < MAX_CONSECUTIVE_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS)
-            .map(|retries| YoutubeStartup {
-                attempt_id,
-                loaded_at: None,
-                retries,
-            });
+        self.stream_recovery.youtube_startup = match reason {
+            NetworkReload::YoutubeStartup(retries)
+                if retries < MAX_CONSECUTIVE_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS =>
+            {
+                Some(YoutubeStartup {
+                    attempt_id,
+                    loaded_at: None,
+                    retries,
+                })
+            }
+            _ => None,
+        };
         self.stream_recovery.interrupted_network_stream_recovery =
             Some(InterruptedNetworkStreamRecovery {
                 media_generation: generation,
@@ -579,8 +614,6 @@ impl MpvAdapter {
                 resume_position_seconds: position_seconds,
                 budget,
             });
-        let command =
-            self.interrupted_network_stream_recovery_load_command(&path, position_seconds);
         if self
             .send_ipc_command_if_attached_without_draining_events(command)
             .is_err()
