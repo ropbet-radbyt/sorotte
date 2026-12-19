@@ -60,7 +60,11 @@ impl browser::Browser {
             // discrete rates. Settle on playability, then recover by seeking.
             config.seek_preparation_minimum_headroom_seconds = 0.0;
             config.recovery_policy = RecoveryPolicy::StayClosest;
-            config.negligible_lag_seconds = YOUTUBE_DRIFT_SECONDS;
+            // Use the coordinator's normal seek tolerance for its one
+            // post-buffer alignment. Keep ordinary drift corrections less
+            // sensitive so jitter cannot trigger a stream of embed seeks.
+            config.negligible_lag_seconds =
+                PlaybackCoordinatorConfig::default().position_tolerance_seconds;
         }
         self.runtime.set_playback_coordinator_config(config);
         let kind = if streaming || youtube {
@@ -401,6 +405,41 @@ mod tests {
         align(1.1, 11.1, 10.4, false, false, false, false);
         sample(1.1, 10.4, 2, 1., 1, 10.);
         assert!(!drain().iter().any(|a| a.0 == 3));
+    }
+
+    #[test]
+    fn youtube_realigns_once_after_a_slow_seek_but_tolerates_small_lag() {
+        for lag in [0.25, 0.42] {
+            reset(false, true);
+            room(0., 320., false, false);
+            sample(0.1, 320.1, 0, 1., 1, 10.);
+            sample(0.2, 320.2, 0, 1., 1, 10.);
+            drain();
+
+            room(1., 120., false, true);
+            sample(1.01, 321., 1, 1., 1, 0.);
+            let mut commands = drain();
+            sample(1.05, 120., 1, 1., 1, 0.);
+            commands.extend(drain());
+            sample(1.10, 120., 4, 1., 1, 0.);
+            commands.extend(drain());
+            sample(1. + lag, 120., 0, 1., 2, 5.);
+            commands.extend(drain());
+            sample(1.1 + lag, 120.1, 0, 1., 2, 5.);
+            commands.extend(drain());
+            let seeks: Vec<_> = commands.iter().filter(|a| a.0 == 3).map(|a| a.1).collect();
+            assert_eq!(
+                seeks.len(),
+                if lag > 0.35 { 2 } else { 1 },
+                "{lag}: {commands:?}"
+            );
+            assert_eq!(seeks[0], 120.);
+            if lag > 0.35 {
+                assert!((seeks[1] - (120.1 + lag)).abs() < 0.001);
+                sample(1.2 + lag, 120.2, 2, 1., 2, 0.);
+                assert!(!drain().iter().any(|a| a.0 == 3));
+            }
+        }
     }
 
     #[test]

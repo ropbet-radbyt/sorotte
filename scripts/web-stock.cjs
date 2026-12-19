@@ -10,6 +10,19 @@ const path = require("node:path");
 async function observe() {
     const core = await (await import("/core.js")).loadCore();
     let target, seeks = 0, doSeek = 0;
+    // Observe the isolated player's own timestamp as it arrives, separate
+    // from the rounded seek slider. Never inspect the third-party frame.
+    let embed;
+    window.MessageChannel = class extends MessageChannel {
+        constructor() {
+            super();
+            this.port1.addEventListener("message", ({ data }) => {
+                if (data?.type !== "sample" || !Number.isFinite(data.time)) return;
+                const at = performance.now();
+                embed = { raw: data.time, rawRoom: core.room_position(at / 1000), rawState: data.state, at };
+            });
+        }
+    };
     const post = MessagePort.prototype.postMessage;
     MessagePort.prototype.postMessage = function(...args) {
         if (args[0]?.command === "seek") {
@@ -41,6 +54,8 @@ async function observe() {
             desktop: el("people").textContent.includes("Desktop"),
             ready: !!frame && !el("toggle").disabled,
             time: Number(el("position").value),
+            raw: embed?.raw, rawRoom: embed?.rawRoom, rawState: embed?.rawState,
+            rawAge: embed && Math.round(performance.now() - embed.at),
             state: el("status").textContent, loads, room, target, seeks, doSeek,
             projected: core.room_position(performance.now() / 1000),
             hidden: document.hidden,
@@ -62,7 +77,7 @@ async function observe() {
 
 async function check({ port, start, bin, tcp, attachDesktop, until, output, profile }) {
     const backend = await port();
-    let sample = {}, action = "";
+    let sample = {}, action = "", readTime;
     const server = http.createServer((req, res) => {
         const host = req.headers.host;
         if (host !== main && host !== player) return res.writeHead(403).end();
@@ -72,6 +87,9 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
             req.on("end", () => {
                 try { sample = { ...JSON.parse(data), at: performance.now() }; }
                 catch { return res.writeHead(400).end(); }
+                // Pair this browser sample immediately. Waiting for the next
+                // test poll can put the desktop reading a full tick ahead.
+                sample.paired = readTime?.();
                 res.end(action);
             });
             return;
@@ -129,6 +147,10 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
             "--window-size=1280,940", "--user-data-dir=" + profile, origin + "/#room=Screening&server=local"]);
         await until("stock browser", () => sample.at, 15000);
         const { command, desktop } = await attachDesktop();
+        readTime = async () => {
+            const mpv = await command("get_property", "time-pos").catch(() => null);
+            return { mpv, received: performance.now() };
+        };
         await until("desktop participant", () => sample.desktop);
         desktop.stdin.write("qas https://youtu.be/aqz-KE-bpKQ\n");
         await until("both players ready", async () => sample.ready &&
@@ -152,10 +174,14 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
                 if (sample.blocked) throw Error(sample.hidden ? "Test window hidden during playback" : "Browser blocked autoplay");
                 if (sample.failed) throw Error("Embedded player failed");
                 const { time, state, loads, at, room, projected, doSeek, seeks, target: dispatched } = sample;
-                const mpv = await command("get_property", "time-pos").catch(() => null);
+                const { raw, rawRoom, rawState, rawAge, paired } = sample;
+                if (!paired || at < startTime) return false;
+                const { mpv, received } = await paired;
+                const pairMs = Math.round(received - at);
                 const speed = await command("get_property", "speed").catch(() => null);
-                const elapsed = Math.round(performance.now() - startTime);
-                const row = { label, elapsed, time, state, mpv, speed, loads, room, projected, doSeek, seeks, dispatched };
+                const elapsed = Math.round(at - startTime);
+                const row = { label, elapsed, time, state, mpv, speed, loads, room, projected, doSeek, seeks, dispatched,
+                    raw, rawRoom, rawState, rawAge, pairMs };
                 if (results.length % 5 === 0) {
                     const prop = key => command("get_property", key).catch(() => null);
                     const cache = await prop("demuxer-cache-state");
@@ -169,7 +195,12 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
                 if (results.length % 90 === 0) console.log(JSON.stringify(row));
                 results.push(row);
                 if (state !== "Playing" || time < target || time > target + 70 ||
-                    !Number.isFinite(mpv) || !Number.isFinite(projected) ||
+                    ![time, mpv, projected, raw, rawRoom, rawAge].every(Number.isFinite) ||
+                    rawState !== 1 || rawAge + pairMs > 400 ||
+                    // The slider rounds to tenths. A larger difference
+                    // means the UI hasn't consumed the latest observation.
+                    Math.abs(time - raw) > 0.050001 ||
+                    Math.abs(mpv - raw) > 0.65 || Math.abs(rawRoom - raw) > 0.65 ||
                     Math.abs(mpv - time) > 0.65 || Math.abs(projected - time) > 0.65 ||
                     performance.now() - at > 400) {
                     baseline = null;
@@ -177,7 +208,7 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
                 }
                 baseline ??= row;
                 return elapsed - baseline.elapsed >= duration * 1000 &&
-                    time - baseline.time > duration && mpv - baseline.mpv > duration;
+                    raw - baseline.raw > duration && time - baseline.time > duration && mpv - baseline.mpv > duration;
             }, 60000);
             const prop = key => command("get_property", key).catch(() => null);
             console.log(label, {

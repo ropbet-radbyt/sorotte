@@ -49,6 +49,7 @@ export function createYouTube(videoId, events) {
             events.title(frame.title);
         }
         if (state === playing && previous !== playing) events.playing();
+        else if (!first) events.sample();
         if (state === ended && previous !== ended) events.ended();
     };
     frame.onload = () => {

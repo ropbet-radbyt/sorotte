@@ -75,13 +75,14 @@ export async function createPlayer(video, events) {
     }
 
     function watchYouTube() {
+        if (!loaded || !target || blocked) return;
         if (target.paused || document.hidden || video.ended) {
             core.reset_watch(false);
-            return false;
+            return;
         }
         const playing = !video.paused && !video.seeking && video.readyState >= 3;
         const decision = core.watch_embed(now(), video.currentTime, playing);
-        if (!decision) return false;
+        if (!decision) return;
 
         const selection = media;
         if (decision === 2) {
@@ -93,7 +94,6 @@ export async function createPlayer(video, events) {
             open(selection, true);
             events.warn("YouTube stalled. Reloading this video…");
         }
-        return true;
     }
 
     function observe() {
@@ -104,7 +104,6 @@ export async function createPlayer(video, events) {
             return;
         }
         reportedBlock = false;
-        if (media.youtube && watchYouTube()) return;
         let ahead = 0;
         for (let i = 0; i < video.buffered.length; i++) {
             if (video.buffered.start(i) <= video.currentTime && video.currentTime <= video.buffered.end(i)) {
@@ -180,7 +179,10 @@ export async function createPlayer(video, events) {
 
     function startSampling() {
         clearInterval(timer);
-        timer = setInterval(observe, 100);
+        // The iframe already delivers a sample every 100 ms. Feed that
+        // observation straight to the coordinator and UI. Only the stall
+        // watchdog needs an independent clock if messages stop entirely.
+        timer = setInterval(media.youtube ? watchYouTube : observe, 100);
         align(Math.abs(position() - video.currentTime) > 0.18);
     }
 
@@ -198,6 +200,7 @@ export async function createPlayer(video, events) {
                     events.loaded(selection, embed);
                     if (target) startSampling();
                 },
+                sample() { if (active()) observe(); },
                 title(text) { if (active()) events.title(selection, text); },
                 playing() {
                     if (!active()) return;
