@@ -274,12 +274,7 @@ impl GuiClientSession {
             &mut hello,
             runtime_settings.config.connection.server_password.as_ref(),
         );
-        if let Some(reconnect_token) = readiness_reconnect_token.filter(|token| !token.is_empty()) {
-            hello.extra.insert(
-                SOROTTE_READINESS_RECONNECT_TOKEN.to_owned(),
-                Value::String(reconnect_token.to_owned()),
-            );
-        }
+        hello.set_readiness_reconnect_token(readiness_reconnect_token);
 
         encode_message_line(&ProtocolMessage::hello(hello))
             .expect("client-core GUI startup hello should encode")

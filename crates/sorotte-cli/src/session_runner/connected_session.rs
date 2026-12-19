@@ -57,12 +57,7 @@ fn insert_readiness_reconnect_token(
     session: &sorotte_client_core::ClientSession,
     room: &str,
 ) {
-    if let Some(reconnect_token) = session.readiness_reconnect_token_for_room(room) {
-        hello.extra.insert(
-            sorotte_protocol::SOROTTE_READINESS_RECONNECT_TOKEN.to_owned(),
-            Value::String(reconnect_token.to_owned()),
-        );
-    }
+    hello.set_readiness_reconnect_token(session.readiness_reconnect_token_for_room(room));
 }
 
 fn cli_plex_cache_path() -> anyhow::Result<Option<std::path::PathBuf>> {

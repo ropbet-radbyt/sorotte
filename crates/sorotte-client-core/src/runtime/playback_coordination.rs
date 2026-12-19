@@ -5,6 +5,7 @@ use local_seek::*;
 use participant_status::ParticipantStatusReportingState;
 use participant_status::*;
 mod barrier;
+mod direct;
 mod local_intent;
 mod local_offset;
 mod local_seek;
@@ -1476,6 +1477,16 @@ impl RuntimePlaybackCoordination {
         external_now_seconds: f64,
         allow_command_replay: bool,
     ) -> Vec<PlaybackCoordinatorAction> {
+        self.project_room_target(session, external_now_seconds, allow_command_replay, None)
+    }
+
+    fn project_room_target(
+        &mut self,
+        session: &ClientSession,
+        external_now_seconds: f64,
+        allow_command_replay: bool,
+        direct_target: Option<(f64, bool)>,
+    ) -> Vec<PlaybackCoordinatorAction> {
         let playlist_selection_transport_hold = self.canonical_playlist_reset_pending(session);
         if self.playlist_predecessor_is_fenced(session) {
             // The pending selection may still be resolving while this generation
@@ -1489,10 +1500,17 @@ impl RuntimePlaybackCoordination {
         let Some(raw) = session.current_room_playstate().cloned() else {
             return Vec::new();
         };
-        let Some(authority) = session.current_room_playstate_authority() else {
+        // A direct player also follows the initial unowned clock in an empty room.
+        let Some(authority) = session
+            .current_room_playstate_authority()
+            .or_else(|| direct_target.map(|_| RoomPlaystateAuthority::SyncplayRemoteUser))
+        else {
             return Vec::new();
         };
-        let canonical_local_echo = authority == RoomPlaystateAuthority::SyncplayLocalEcho
+        // Direct controls are sent to the server before touching the physical
+        // player. Their echo still needs to be applied locally.
+        let canonical_local_echo = direct_target.is_none()
+            && authority == RoomPlaystateAuthority::SyncplayLocalEcho
             && !self.local_seek_correction_is_current(session);
         let Some(projected) = session.current_room_playstate_at(external_now_seconds) else {
             return Vec::new();
@@ -1501,6 +1519,9 @@ impl RuntimePlaybackCoordination {
         else {
             return Vec::new();
         };
+        if let Some((target, _)) = direct_target {
+            position_seconds = target;
+        }
         let barrier_state = session
             .playback_barrier_prepare()
             .filter(|prepare| self.current_logical_media_matches(&prepare.logical_media_id))
@@ -1826,11 +1847,14 @@ impl RuntimePlaybackCoordination {
             && self.desired_fingerprint.as_ref().is_some_and(|previous| {
                 (previous.position_seconds - fingerprint.position_seconds).abs() > f64::EPSILON
             });
-        let explicit_seek_changed = fingerprint.do_seek
-            && self
-                .desired_fingerprint
-                .as_ref()
-                .is_none_or(|previous| previous != &fingerprint);
+        let explicit_seek_changed = (direct_target.is_some_and(|(_, force)| force)
+            && barrier_media_generation.is_none()
+            && !playlist_selection_transport_hold)
+            || fingerprint.do_seek
+                && self
+                    .desired_fingerprint
+                    .as_ref()
+                    .is_none_or(|previous| previous != &fingerprint);
         let authority_changed = self.desired_fingerprint.as_ref().is_none_or(|previous| {
             previous.local_echo != fingerprint.local_echo
                 || previous.barrier_media_generation != fingerprint.barrier_media_generation
@@ -3271,6 +3295,10 @@ where
             )?;
         }
 
+        self.report_technical_readiness()
+    }
+
+    fn report_technical_readiness(&mut self) -> Result<(), PlayerError> {
         if let Some(report) = self
             .playback_coordination
             .next_technical_readiness_report(&self.session)

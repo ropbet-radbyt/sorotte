@@ -57,6 +57,18 @@ impl HelloPayload {
         self
     }
 
+    /// Reconnect credentials are Hello fields, never advertised capabilities.
+    pub fn set_readiness_reconnect_token(&mut self, token: Option<&str>) {
+        if let Some(token) = token.filter(|token| !token.is_empty()) {
+            self.extra.insert(
+                SOROTTE_READINESS_RECONNECT_TOKEN.to_owned(),
+                Value::String(token.to_owned()),
+            );
+        } else {
+            self.extra.remove(SOROTTE_READINESS_RECONNECT_TOKEN);
+        }
+    }
+
     pub fn effective_version(&self) -> &str {
         self.realversion.as_deref().unwrap_or(self.version.as_str())
     }

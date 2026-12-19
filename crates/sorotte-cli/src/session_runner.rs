@@ -1,6 +1,7 @@
 use std::{future::Future, ops::ControlFlow, time::Duration};
 
 use anyhow::anyhow;
+#[cfg(test)]
 use serde_json::Value;
 use sorotte_client_app::app_boundary::{
     application::{ClientApplication, ClientCommand, ClientEvent, PlexClientConfig},

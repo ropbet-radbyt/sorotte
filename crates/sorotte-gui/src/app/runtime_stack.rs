@@ -40,8 +40,7 @@ use sorotte_player_api::{
     PlayerTransportTelemetryUpdate,
 };
 use sorotte_protocol::{
-    HelloPayload, ListPayload, ProtocolMessage, SOROTTE_READINESS_RECONNECT_TOKEN,
-    decode_message_line_items, encode_message_line,
+    HelloPayload, ListPayload, ProtocolMessage, decode_message_line_items, encode_message_line,
 };
 
 use self::player::GuiNoopClientRuntimePlayer;
