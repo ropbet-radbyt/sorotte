@@ -253,14 +253,23 @@ impl DirectPlayback {
             return messages;
         }
         self.pending = None;
-        let previous = session.current_room_playstate().and_then(|p| p.paused);
-        // A remote has no decoder or trustworthy local duration. Only the
-        // server's accepted end of this selection turns Play into Replay.
-        let replay = !seek
-            && pause == Some(false)
-            && previous == Some(true)
+        let state = session.current_room_playstate();
+        let previous = state.and_then(|p| p.paused);
+        // Use the accepted endpoint, never the duration of an alternate
+        // copy. A clamped skip must not replace replay or seek undo history.
+        let ended = previous == Some(true)
             && self.terminal_revision.is_some()
             && self.terminal_revision == session.current_room_transport_revision();
+        if ended
+            && seek
+            && pause.is_none()
+            && state
+                .and_then(|p| p.position)
+                .is_some_and(|end| position >= end)
+        {
+            return messages;
+        }
+        let replay = ended && !seek && pause == Some(false);
         let position = if replay { 0. } else { position };
         let change = pause.filter(|&value| Some(value) != previous);
         // Stay paused answers Ask Controller through the same readiness

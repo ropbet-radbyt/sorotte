@@ -298,6 +298,37 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     await at(longPlayer, 28, false);
     await Promise.all([longPlayer.close(), alternate.close()]);
 
+    console.log("Skipping to the final frame and replaying from a remote");
+    for (const playing of [true, false]) {
+        const room = playing ? "PlayingLast" : "PausedLast";
+        const owner = await guest(room, "Player");
+        await open(owner, "One");
+        const phone = await guest(room, "Remote", {}, true);
+        await phone.waitForSelector("#toggle:enabled");
+        await command(owner, "seek 45");
+        await at(owner, 45, true);
+        if (playing) {
+            await owner.click("#toggle");
+            await at(owner, 45, false);
+        }
+        await owner.click("#ahead");
+        if (!playing) {
+            await until("paused seek reached the end", () => phone.received.some(m =>
+                m.State?.playstate?.position === 50 && m.State.playstate.paused));
+            await owner.click("#toggle");
+        }
+        await until("confirmed final pause on the remote", () => phone.received.some(m =>
+            m.State?.playstate?.sorottePlaylistEnded && m.State.playstate.position === 50 && m.State.playstate.paused));
+        assert(owner.sent.some(m => m.State?.sorotteReadinessV2?.technical?.reason === "endOfFile"));
+        await phone.locator("#toggle").filter({ hasText: "Play" }).waitFor();
+        await phone.click("#ahead");
+        await phone.click("#toggle");
+        await at(owner, 0, false);
+        assert(phone.sent.some(m => m.State?.playstate?.doSeek && m.State.playstate.position === 0 &&
+            !m.State.playstate.paused), "skipping again at the end preserves replay");
+        await Promise.all([owner.close(), phone.close()]);
+    }
+
     console.log("Personal boundaries and coordinated selection");
     const prefs = { start: "allEligible", buffering: "pauseAnyEligible", timeout: 45 };
     const a = await guest("Policy", "Owner", prefs);

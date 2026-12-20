@@ -66,18 +66,23 @@ el("preferences").onsubmit = event => {
         const field = el(key);
         preferences[key] = field.type === "checkbox" ? field.checked : field.value;
     }
-    savePreferences();
-    if (!preferences.history) { endProgress(); forgetProgress(); }
-    else if (player.media && !tracking) startProgress(player.media);
+    applyPlaybackPreferences(previous);
     rememberSession();
     updateUnread(unread);
+    el("settings").close();
+};
+function applyPlaybackPreferences(previous) {
+    savePreferences();
     configure();
+    // A local EOF stops the reporter. Either settings or /offset can bring
+    // this same decoder back into range without a new loaded event.
+    if (!preferences.history) { endProgress(); forgetProgress(); }
+    else if (player.media && !tracking) startProgress(player.media);
     if (connected() && player.media) {
         if (previous.namePrivacy !== preferences.namePrivacy || previous.sizePrivacy !== preferences.sizePrivacy) shareMedia();
         if (Number(previous.offset || 0) !== Number(preferences.offset)) player.realign();
     }
-    el("settings").close();
-};
+}
 let legacyStart, phaseTimer, receivedPlaylist = false;
 // Room edits and clock updates are separate WebSocket messages. The sender
 // can receive both after the other viewers have already seen the new order.
@@ -546,8 +551,15 @@ function addToRoom(sources) {
 function useCopies(sources) {
     if (!connected() || !sources.length) return;
     if (pendingEdit) return note(waitingForEdit);
+    if (!playlist.length) {
+        const target = roomTarget();
+        // A file-only host has a room clock even without playlist rows.
+        // Changing an attached copy must also stay local if the host left.
+        if (!target && !player.selection && features.sharedPlaylists) return addToRoom(sources);
+        if (sources.length !== 1) return note("Choose one video to open as your local copy.");
+        return loadCopy(target, sources[0]);
+    }
     if (!features.sharedPlaylists) return loadCopy(null, sources[0]);
-    if (!playlist.length) return addToRoom(sources);
     const current = playlist[selected];
     // An explicit single choice can be a differently named local version.
     // A batch only binds matching filenames. Unmatched names stay private.
@@ -681,21 +693,24 @@ function resolveCurrent(skipLocal = false) {
     });
 }
 
+// A file-only host can leave or change videos without a playlist event.
+function copySelection(item) {
+    const owner = identity, generation = selectionGeneration;
+    return () => {
+        const current = roomTarget();
+        return connected() && owner === identity && generation === selectionGeneration &&
+            current?.key === item?.key && current?.legacy === item?.legacy;
+    };
+}
+
 function openPlex() {
     if (!connected()) return;
     const item = roomTarget();
-    const owner = identity, generation = selectionGeneration;
+    const stillCurrent = copySelection(item);
     // Browsing to change an existing local copy must not reopen it.
     library.open(player.selection ? null : item, media => {
-        const current = roomTarget();
-        if (!connected() || owner !== identity || generation !== selectionGeneration || current?.key !== item?.key || current?.legacy !== item?.legacy) {
-            note("The room selection changed. Open Plex again for the current video.");
-            return;
-        }
-        // A file-only guest has no playlist to edit. Attach the match to this
-        // viewer without creating a new room entry or changing the host's clock.
-        if (item?.legacy) loadCopy(item, media);
-        else useCopies([media]);
+        if (!stillCurrent()) return note("The room selection changed. Open Plex again for the current video.");
+        useCopies([media]);
     });
 }
 
@@ -1177,10 +1192,9 @@ function command(text) {
     if (action.relative != null) skip(action.relative);
     if (action.offset != null) {
         if (remote || Math.abs(action.offset) > 600) return note("Use an offset between −600 and 600 seconds on a player.");
+        const previous = { ...preferences };
         preferences.offset = String(action.offset);
-        configure();
-        savePreferences();
-        player.realign();
+        applyPlaybackPreferences(previous);
         note("Personal offset " + action.offset + " s");
     }
     if (action.reply !== undefined) {
@@ -1231,13 +1245,16 @@ el("youtubeForm").onsubmit = event => {
     send(message);
 };
 for (const [id, action] of [["file", useCopies], ["moreFiles", addToRoom]]) {
-    let owner, generation;
-    el(id).onclick = () => { owner = identity; generation = selectionGeneration; };
+    let stillCurrent;
+    el(id).onclick = () => {
+        const owner = identity;
+        stillCurrent = id === "file" ? copySelection(roomTarget()) : () => owner === identity;
+    };
     el(id).onchange = event => {
         const files = Array.from(event.target.files, file => ({ file, name: file.name, size: file.size }));
         event.target.value = "";
-        const stale = owner && (owner !== identity || (id === "file" && generation !== selectionGeneration));
-        owner = null;
+        const stale = stillCurrent && !stillCurrent();
+        stillCurrent = null;
         if (stale) return note("The selection changed. Choose a copy for the current video.");
         action(files);
     };

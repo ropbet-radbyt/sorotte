@@ -1404,9 +1404,15 @@ impl RuntimePlaybackCoordination {
             return;
         }
         self.commit_observation_clock(external_now_seconds, observed_at_seconds, None);
+        // A decoder parked at the end may never send another seek or cache
+        // sample. Retire preparation before reporting the terminal transition.
+        self.coordinator.cancel_seek_preparation_for_lifecycle();
+        self.coordinator.clear_seek_preparation_terminal();
         self.merge_latest_observation(
             PlayerTransportObservation::new(media_generation, observed_at_seconds)
                 .with_phase(sorotte_player_api::PlayerTransportPhase::Ended)
+                .with_seeking(false)
+                .with_cache_pause(false)
                 .with_logical_pause(true),
         );
     }

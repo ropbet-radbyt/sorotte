@@ -13711,6 +13711,25 @@ fn technical_readiness_treats_eof_as_transition_not_terminal_failure() {
 }
 
 #[test]
+fn external_eof_retires_a_dispatched_seek_and_stale_cache_evidence() {
+    let mut owner = runtime_with_tracked_fetch_seek();
+    let runtime = &mut owner.playback_coordination;
+    let session = readiness_v2_session(1, 41, 0);
+    assert!(runtime.snapshot().seek_preparation.is_some());
+    let mut pending = paused_transport(1, 0.2, PlayerTransportPhase::Seeking, 40.);
+    pending.paused_for_cache = Some(true);
+    runtime.observe_transport(pending, 0.2);
+    assert!(runtime.snapshot().seek_preparation.is_some());
+    runtime.observe_external_end_of_file(0.3);
+    assert!(runtime.snapshot().seek_preparation.is_none());
+    let end = runtime.latest_observation.as_ref().unwrap();
+    assert_eq!(end.seeking, Some(false));
+    assert_eq!(end.paused_for_cache, Some(false));
+    let report = runtime.next_technical_readiness_report(&session).unwrap();
+    assert_eq!(report.reason, Some(TechnicalBlockCause::EndOfFile));
+}
+
+#[test]
 fn legacy_external_eof_is_classified_as_technical_before_native_gesture_detection() {
     let mut runtime = RuntimePlaybackCoordination::default();
     let readiness_session = readiness_v2_session(1, 41, 0);

@@ -1683,6 +1683,9 @@ fn terminal_state_requires_the_playing_occurrence_and_retries_only_list_edits() 
 
 #[test]
 fn only_verified_terminal_pauses_are_replayed_to_a_late_remote() {
+    use sorotte_protocol::{
+        RecoveryStage, RoomPauseOwner, TechnicalBlockCause, TechnicalPlayability,
+    };
     let mut runtime = completion_room();
     let last = runtime
         .handle_line_fanout("alice", r#"{"Set":{"playlistIndex":{"index":2}}}"#)
@@ -1690,6 +1693,17 @@ fn only_verified_terminal_pauses_are_replayed_to_a_late_remote() {
     acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&last));
     runtime.room_playback_state_mut("room1").paused = false;
     let playlist = runtime.room_playlist_state("room1");
+    // The last technical sample still describes the preceding seek.
+    // No user pause or separate EOF report has arrived.
+    let room = runtime.room_readiness.get_mut("room1").unwrap();
+    room.pause_owner = RoomPauseOwner::None;
+    let alice = room.participants.get_mut("alice").unwrap();
+    alice.pending_automatic_pause_owner = None;
+    alice.record.technical_state = TechnicalPlayability::TemporarilyBlocked {
+        media_generation: room.media_generation.unwrap_or_default(),
+        cause: TechnicalBlockCause::Seeking,
+        recovery: RecoveryStage::Waiting,
+    };
     let proof = completion_request(&runtime, "alice");
     let mut scope = proof["Set"]["playlistIndex"]["sorottePlaylistCompletion"].clone();
     scope["index"] = serde_json::json!(playlist.index);
@@ -1707,6 +1721,40 @@ fn only_verified_terminal_pauses_are_replayed_to_a_late_remote() {
             .any(|m| m.line.contains("sorottePlaylistEnded"))
     );
     assert!(runtime.room_participant_status_scopes["room1"].terminal);
+    assert_eq!(
+        runtime.room_readiness["room1"].pause_owner,
+        RoomPauseOwner::EndOfPlaylist
+    );
+    acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&committed));
+    // Even a client that sends the redundant seek gets a receipt. Other
+    // viewers, including a later join, retain the same replay opportunity.
+    let revision = runtime
+        .transport_authority_revision_for_room("room1")
+        .unwrap();
+    let same = serde_json::json!({"State":{"playstate":{"position":50.,"paused":true,
+        "doSeek":true,"sorotteTransportRevision":revision}}});
+    let reply = runtime
+        .handle_line_fanout("bob", &same.to_string())
+        .unwrap();
+    for name in ["alice", "bob"] {
+        assert!(
+            reply
+                .iter()
+                .any(|line| line.client_id == name && line.line.contains("sorottePlaylistEnded"))
+        );
+    }
+    assert!(
+        reply
+            .iter()
+            .any(|line| line.client_id == "bob" && line.line.contains("sorotteAcceptedSeek"))
+    );
+    assert!(
+        runtime
+            .transport_authority_revision_for_room("room1")
+            .unwrap()
+            > revision
+    );
+    acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&reply));
     let late = runtime.handle_line_fanout("phone", r#"{"Hello":{"username":"phone","version":"1.7.5","room":{"name":"room1"},"features":{"sharedPlaylists":true,"sorotteReadinessV2":true,"sorotteRemoteOnly":true}}}"#).unwrap();
     // A join's playlist predates Hello. Its clock is the first periodic State.
     let snapshots = playlist_index_payloads(&late);

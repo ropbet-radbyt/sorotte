@@ -2209,6 +2209,7 @@ impl ServerRuntime {
         let v2_transport_change = can_control_room && pause_changed && readiness_v2_transport;
         let observed_paused = playstate.paused.unwrap_or(room_state_before.paused);
         let accepted_v2_user_transport = v2_transport_change
+            && playstate.terminal.is_none()
             && self.consume_pending_user_transport(
                 client_id,
                 &session.room,
@@ -2216,15 +2217,20 @@ impl ServerRuntime {
                 observed_paused,
                 PendingUserTransportEvidence::AcceptedIndirectAction,
             );
-        let automatic_v2_transport_owner = v2_transport_change
-            .then(|| {
-                self.automatic_transport_owner_for_observation(
-                    &session.room,
-                    &session.username,
-                    observed_paused,
-                )
-            })
-            .flatten();
+        let automatic_v2_transport_owner = if !v2_transport_change {
+            None
+        } else if playstate.terminal.is_some() {
+            // The final-row pause already passed the playing, membership,
+            // playlist and revision checks above. A separate readiness
+            // sample may still describe the seek that reached the end.
+            Some(RoomPauseOwner::EndOfPlaylist)
+        } else {
+            self.automatic_transport_owner_for_observation(
+                &session.room,
+                &session.username,
+                observed_paused,
+            )
+        };
         let pause_is_already_automatic = playstate.paused == Some(true)
             && self.room_readiness.get(&session.room).is_some_and(|room| {
                 !matches!(
@@ -2328,8 +2334,17 @@ impl ServerRuntime {
                 room_state.updated_at_seconds = now_seconds;
                 room_state.set_by = Some(session.username.clone());
             }
+            // A paused seek to the same endpoint still needs a transport
+            // receipt. Carry forward only an already confirmed end.
+            let retained_end = room_state_before.paused
+                && sample_paused
+                && watcher_position == room_state_before.position
+                && self
+                    .room_participant_status_scopes
+                    .get(&session.room)
+                    .is_some_and(|s| s.terminal);
             self.advance_transport_authority_revision(&session.room);
-            if playstate.terminal.is_some()
+            if (playstate.terminal.is_some() || retained_end)
                 && let Some(scope) = self.room_participant_status_scopes.get_mut(&session.room)
             {
                 scope.terminal = true;

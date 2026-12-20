@@ -471,6 +471,7 @@ async function playlistFixture(url) {
 
 async function localPlexFixture(url, tcp, legacy = false, crossServer = false, history = false) {
     const timeline = [];
+    let holdStop;
     const roomName = legacy ? "Legacy" : "Local";
     const link = url + "/#room=" + roomName;
     const name = legacy ? "Episode 02 [1080p].webm" : "Episode 02 [1080p].mkv";
@@ -506,6 +507,7 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
         if (u.origin === server && req.headers()["x-plex-token"] === "server-secret") {
             if (history && u.pathname === "/:/timeline") {
                 timeline.push(u.searchParams.get("state"));
+                if (holdStop && timeline.at(-1) === "stopped") await holdStop;
                 return respond({});
             }
             if (u.pathname === "/library/sections") return respond({ MediaContainer: { Directory: [
@@ -559,6 +561,52 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await guest.click("#closeSources");
             await until("post-login lookup", () => lookups.length >= 2);
             assert.deepEqual(timeline, []);
+            const command = async value => {
+                await guest.fill("#message", "/" + value);
+                await guest.press("#message", "Enter");
+            };
+            const settings = async (offset, enabled = true) => {
+                await guest.click("#settingsButton");
+                await guest.fill("#offset", String(offset));
+                await guest.setChecked("#history", enabled);
+                await guest.click("#preferences .primary");
+            };
+            const pausedAt = time => guest.waitForFunction(time => {
+                const v = document.querySelector("video");
+                return v.paused && !v.seeking && Math.abs(v.currentTime - time) < 0.5;
+            }, time);
+            for (const action of ["disabled", "settings", "chat"]) {
+                const enabled = action !== "disabled";
+                await command("seek 2");
+                await pausedAt(2);
+                await settings(16, enabled);
+                await pausedAt(18);
+                let release;
+                if (action === "chat") holdStop = new Promise(resolve => { release = resolve; });
+                const start = timeline.length;
+                try {
+                    await guest.click("#toggle");
+                    await guest.waitForFunction(() => document.querySelector("video").ended);
+                    if (enabled) await until("local end", () => timeline.slice(start).at(-1) === "stopped");
+                    const stopped = timeline.length;
+                    if (action === "settings") await settings(0);
+                    else await command("offset 0");
+                    await guest.waitForFunction(() => {
+                        const v = document.querySelector("video");
+                        return !v.ended && !v.seeking && !v.paused && v.currentTime < 13;
+                    });
+                    if (release) assert.equal(timeline.length, stopped, "resume waits for the previous stop");
+                } finally {
+                    release?.();
+                    holdStop = null;
+                }
+                if (enabled) await until("resumed after local end", () => timeline.at(-1) === "playing");
+                await guest.click("#toggle");
+                await guest.waitForFunction(() => document.querySelector("video").paused);
+                if (enabled) await until("pause after local end", () => timeline.at(-1) === "paused");
+                else assert.deepEqual(timeline, []);
+                timeline.length = 0;
+            }
             await guest.click("#toggle");
             await until("playing report", () => timeline.includes("playing"));
             await guest.click("#toggle");
@@ -576,7 +624,43 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
         if (legacy) {
             await once(host.connect(tcp, "127.0.0.1"), "connect");
             host.write(JSON.stringify({ Hello: { username: "First", room: { name: roomName }, version: "1.7.5" } }) + "\n");
-            host.write(JSON.stringify({ Set: { file: { name, size: bytes.length, duration: 50 } } }) + "\n");
+            const announce = name => host.write(JSON.stringify({ Set: { file: { name, size: bytes.length, duration: 50 } } }) + "\n");
+            announce(name);
+            const local = await newPage();
+            const frames = [];
+            local.on("pageerror", error => errors.push(error.message));
+            local.on("websocket", ws => ws.on("framesent", f => frames.push(JSON.parse(f.payload))));
+            await local.addInitScript(() => localStorage.setItem("sorotte.playback",
+                JSON.stringify({ namePrivacy: "DoNotSend", sizePrivacy: "DoNotSend" })));
+            await local.goto(link);
+            await local.fill("#name", "Local");
+            await local.click("#connect");
+            const waiting = video => local.locator("#waiting").filter({ hasText: video }).waitFor();
+            const choose = async () => {
+                const [picker] = await Promise.all([local.waitForEvent("filechooser"),
+                    local.getByRole("button", { name: "Open local copy" }).click()]);
+                return picker;
+            };
+            const copy = { name: "Personal.webm", mimeType, buffer: bytes };
+            await waiting(name);
+            const stale = await choose();
+            announce("Other.webm");
+            await waiting("Other.webm");
+            await stale.setFiles(copy);
+            await local.locator("#notice").filter({ hasText: "selection changed" }).waitFor();
+            announce(name);
+            await waiting(name);
+            await (await choose()).setFiles([copy, { ...copy, name: "Extra.webm" }]);
+            await local.locator("#notice").filter({ hasText: "Choose one video" }).waitFor();
+            assert(!frames.some(m => m.Set?.file?.name));
+            await (await choose()).setFiles(copy);
+            await local.waitForSelector("#toggle:enabled");
+            await until("private file-only copy", () => frames.some(m =>
+                m.Set?.file?.name === "**Hidden filename**" && m.Set.file.size === 0));
+            assert.doesNotMatch(JSON.stringify(frames), /Personal\.webm|Extra\.webm/);
+            assert(!frames.some(m => m.Set?.playlistChange || m.Set?.playlistIndex ||
+                m.Set?.sorottePlaybackBarrierV1 || m.State?.playstate));
+            await local.close();
         } else {
             // A different Plex library has different tokens and item IDs.
             // Only the selected filename, size and duration are common.

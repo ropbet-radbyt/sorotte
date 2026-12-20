@@ -1094,3 +1094,28 @@ fn alternate_eof_waits_for_the_room_boundary_on_last_and_intermediate_rows() {
         }
     }
 }
+
+#[test]
+fn a_skip_at_a_confirmed_end_preserves_replay_and_undo() {
+    for remote in [false, true] {
+        call(json!({"op":"join","name":"Viewer","room":"Movies","remote":remote}));
+        receive(
+            json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+            "features":{"sharedPlaylists":true,"sorottePlaylistCompletion":true}}}),
+        );
+        playlist();
+        receive(json!({"State":{"playstate":{"position":50.,"paused":true,
+            "sorotteTransportRevision":7,"sorottePlaylistEnded":true}}}));
+        for (position, relative) in [(50., false), (900., false), (10., true)] {
+            let skip = call(json!({"op":"transport","position":position,"seek":true,
+                "relative":relative,"roomTime":true,"now":1.}));
+            assert_eq!(skip, json!([]));
+        }
+        assert!(call(json!({"op":"undoSeek","now":1.}))["error"].is_string());
+        let play = call(json!({"op":"transport","position":0.,"seek":false,"now":1.}));
+        let sample = &play.as_array().unwrap().last().unwrap()["State"]["playstate"];
+        assert_eq!(sample["position"], 0.);
+        assert_eq!(sample["doSeek"], true);
+        assert_eq!(sample["paused"], false);
+    }
+}
