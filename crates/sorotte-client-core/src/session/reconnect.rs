@@ -107,7 +107,6 @@ impl ClientSession {
         self.model.playlist.pending_local_change_echoes.clear();
         self.model.playlist.pending_local_index_echoes.clear();
         self.model.playlist.remote_revisions.clear();
-        self.model.playlist.undo_snapshots.clear();
         self.model.playlist.shuffle_nonce = 0;
         self.reset_playlist_index_transition_tracking();
         self.model.playback.local_position = None;
@@ -120,7 +119,6 @@ impl ClientSession {
         self.model
             .playback
             .cache_recovery_waiting_for_post_cache_position = false;
-        self.model.playlist.last_seek_position_before_manual_seek = None;
         self.model.readiness.autoplay_timer_running = false;
         self.model.readiness.autoplay_time_left_seconds =
             self.model.readiness.config.autoplay_delay_seconds;

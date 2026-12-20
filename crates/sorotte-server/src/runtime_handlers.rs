@@ -785,6 +785,22 @@ impl ServerRuntime {
         Ok(readiness_outbound)
     }
 
+    fn current_playback_membership(
+        &self,
+        session: &ServerSession,
+        playback: &sorotte_protocol::PlaybackScope,
+    ) -> bool {
+        let membership = self
+            .readiness_record(&session.room, &session.username)
+            .map(|r| r.membership_epoch);
+        playback.room == session.room
+            && playback.membership_epoch == membership
+            && (!self.readiness_enabled
+                || !session.capabilities.readiness_v2
+                || membership.is_some())
+            && playback.transport_revision != 0
+    }
+
     // A spectator cannot prepare media. Prefer an active, authorized player
     // and use stable membership order to pick exactly one. The selector's
     // username stays on the index for all peers, including the delegate.
@@ -807,7 +823,7 @@ impl ServerRuntime {
     }
 
     fn selection_for_player(
-        &self,
+        &mut self,
         mut message: ProtocolMessage,
         recipient: &str,
         owner: Option<&str>,
@@ -828,6 +844,9 @@ impl ServerRuntime {
                 playlist_epoch,
                 transport_revision,
             };
+            if let Some(scope) = self.room_participant_status_scopes.get_mut(&session.room) {
+                scope.pending_start = Some(start);
+            }
             index.extra.insert(
                 sorotte_protocol::SOROTTE_PLAYLIST_START.into(),
                 serde_json::json!(start),
@@ -855,16 +874,7 @@ impl ServerRuntime {
     ) -> bool {
         let room = &session.room;
         let clock = self.room_playback_state_at(room, self.current_time_seconds());
-        let membership = self
-            .readiness_record(room, &session.username)
-            .map(|r| r.membership_epoch);
-        let current = completion.room == *room
-            && !clock.paused
-            && completion.membership_epoch == membership
-            && (!self.readiness_enabled
-                || !session.capabilities.readiness_v2
-                || membership.is_some())
-            && completion.transport_revision != 0;
+        let current = !clock.paused && self.current_playback_membership(session, completion);
         let scope = self.room_participant_status_scopes.get(room);
         let expected = match precondition {
             ServerPlaylistIndexPrecondition::Expected { index, epoch } => Some((index, epoch)),
@@ -892,9 +902,7 @@ impl ServerRuntime {
             && expected.is_some_and(|(_, epoch)| epoch < playlist.epoch)
             && let Some(scope) = scope
             && (completion.transport_revision == scope.transport_revision
-                || scope.retained_since.is_some_and(|first| {
-                    (first..scope.transport_revision).contains(&completion.transport_revision)
-                }))
+                || scope.retains(completion.transport_revision))
             && let ProtocolMessage::Set(msg) = &mut index
             && let Some(payload) = &mut msg.set.playlist_index
         {
@@ -1564,6 +1572,7 @@ impl ServerRuntime {
                                     .retained_since
                                     .or(Some(previous.transport_revision));
                                 scope.terminal = previous.terminal;
+                                scope.pending_start = previous.pending_start;
                             }
                             self.clear_participant_status_for_room(&session.room);
                         }
@@ -1598,6 +1607,23 @@ impl ServerRuntime {
                                 Some(&session.username),
                                 playlist_epoch,
                             );
+                            // Keep the original recipient even when a different
+                            // participant edits another row during preparation.
+                            if !selection_changed
+                                && let Some(scope) =
+                                    self.room_participant_status_scopes.get(&session.room)
+                                && let Some(mut grant) = scope.pending_start
+                                && grant.membership == self.client_room_join_order(&peer_client)
+                                && let ProtocolMessage::Set(msg) = &mut playlist_message
+                                && let Some(change) = &mut msg.set.playlist_change
+                            {
+                                grant.playlist_epoch = playlist_epoch;
+                                grant.transport_revision = scope.transport_revision;
+                                change.extra.insert(
+                                    sorotte_protocol::SOROTTE_PLAYLIST_START.into(),
+                                    serde_json::json!(grant),
+                                );
+                            }
                             if peer_client == client_id {
                                 annotate_playlist_reply(&mut playlist_message, edit_id, None);
                             }
@@ -2064,19 +2090,20 @@ impl ServerRuntime {
                 ProtocolMessage::State(message) if message.state.playstate.is_some()
             )
         });
-        // A deliberate seek can overtake a queued acknowledgement. Its exact
+        // A deliberate seek or queued control can overtake a queued acknowledgement. Its exact
         // transport revision must reach validation below, which either admits
         // the current revision or sends a correlated rejection of a stale one.
         // Dropping it here would leave only the optimistic local player moved.
         // Legacy/unscoped commands and periodic observations retain the fence.
-        let revisioned_seek = state.playstate.as_ref().is_some_and(|playstate| {
-            playstate.do_seek == Some(true)
+        let revisioned_control = state.playstate.as_ref().is_some_and(|playstate| {
+            (playstate.do_seek == Some(true) || playstate.followup.is_some())
                 && playstate
                     .transport_revision
                     .is_some_and(|revision| revision != 0)
         });
         let terminal = state.playstate.as_ref().and_then(|p| p.terminal.as_ref());
-        if self.server_ignoring_counter(client_id) > 0 && !revisioned_seek && terminal.is_none() {
+        if self.server_ignoring_counter(client_id) > 0 && !revisioned_control && terminal.is_none()
+        {
             return Ok(barrier_outbound);
         }
         // Barrier observations are acknowledgements, not playback-control
@@ -2119,12 +2146,26 @@ impl ServerRuntime {
         let now_seconds = self.current_time_seconds();
         let room_state_before = self.room_playback_state_at(&session.room, now_seconds);
         let current_transport_revision = self.transport_authority_revision_for_room(&session.room);
-        if playstate
+        // A queued user command can be based on the seek receipt just
+        // before an unrelated row edit. Only the server can prove that
+        // every intervening revision preserved this playback occurrence.
+        let current = playstate
             .transport_revision
-            .is_some_and(|reported_revision| {
-                reported_revision == 0 || Some(reported_revision) != current_transport_revision
-            })
-        {
+            .is_none_or(|revision| revision != 0 && Some(revision) == current_transport_revision);
+        let valid = match &playstate.followup {
+            None => current,
+            Some(scope) => {
+                playstate.terminal.is_none()
+                    && playstate.transport_revision == Some(scope.transport_revision)
+                    && self.current_playback_membership(&session, scope)
+                    && (current
+                        || self
+                            .room_participant_status_scopes
+                            .get(&session.room)
+                            .is_some_and(|room| room.retains(scope.transport_revision)))
+            }
+        };
+        if !valid {
             // This sample was generated against older (or impossible future)
             // transport authority. It may still carry useful ping/status
             // telemetry, which was consumed above, but it must not refresh the
@@ -2136,14 +2177,21 @@ impl ServerRuntime {
                 true,
                 room_state_before.set_by.as_deref(),
             );
-            if playstate.do_seek == Some(true)
-                && let ProtocolMessage::State(msg) = &mut correction
+            if let ProtocolMessage::State(msg) = &mut correction
                 && let Some(sample) = &mut msg.state.playstate
             {
-                sample.extra.insert(
-                    sorotte_protocol::SOROTTE_ACCEPTED_SEEK.into(),
-                    serde_json::Value::Null,
-                );
+                if playstate.followup.is_some() {
+                    sample.extra.insert(
+                        sorotte_protocol::SOROTTE_TRANSPORT_REJECTED.into(),
+                        true.into(),
+                    );
+                }
+                if playstate.do_seek == Some(true) {
+                    sample.extra.insert(
+                        sorotte_protocol::SOROTTE_ACCEPTED_SEEK.into(),
+                        serde_json::Value::Null,
+                    );
+                }
             }
             barrier_outbound.push(DirectedProtocolMessage::new(client_id, correction));
             return Ok(barrier_outbound);

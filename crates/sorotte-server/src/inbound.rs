@@ -232,6 +232,7 @@ impl std::fmt::Debug for ServerSetCommand {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ServerPlaystateCommand {
     pub(crate) terminal: Option<sorotte_protocol::TerminalCompletion>,
+    pub(crate) followup: Option<sorotte_protocol::PlaybackScope>,
     pub(crate) position: Option<f64>,
     pub(crate) paused: Option<bool>,
     pub(crate) do_seek: Option<bool>,
@@ -569,8 +570,16 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                     {
                         return None;
                     }
+                    let followup = match playstate
+                        .extra
+                        .get(sorotte_protocol::SOROTTE_QUEUED_TRANSPORT)
+                    {
+                        Some(value) => Some(serde_json::from_value(value.clone()).ok()?),
+                        None => None,
+                    };
                     Some(ServerPlaystateCommand {
                         terminal,
+                        followup,
                         position: playstate.position,
                         paused: playstate.paused,
                         do_seek: playstate.do_seek,

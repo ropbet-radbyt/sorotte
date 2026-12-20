@@ -334,6 +334,60 @@ impl ClientSession {
             .and_then(|room_name| self.model.playlist.rooms.get(room_name))
     }
 
+    /// Return the best duration for the selected file and a conservative
+    /// end guard. If only alternate names disagree, avoid clamping remote
+    /// controls but still protect the longest player from a premature end.
+    fn room_media_durations(&self) -> Option<(Option<f64>, f64)> {
+        let room = self.room()?;
+        let target = self
+            .current_room_playlist()
+            .and_then(|list| list.index)
+            .and_then(|index| self.playlist_target_for_room_index(room, index))
+            .map(sorotte_protocol::syncplay_playlist_file_name);
+        let mut selected: Option<f64> = None;
+        let mut shortest = f64::INFINITY;
+        let mut longest = 0_f64;
+        for user in self
+            .model
+            .room
+            .users
+            .values()
+            .filter(|u| u.room.as_deref() == Some(room))
+        {
+            let Some(file) = &user.file else { continue };
+            let Some(length) = file
+                .duration
+                .map(FileDuration::as_seconds)
+                .filter(|s| s.is_finite() && *s > 0.)
+            else {
+                continue;
+            };
+            shortest = shortest.min(length);
+            longest = longest.max(length);
+            if let Some((key, name)) = target.as_deref().zip(file.name.as_deref())
+                && Self::same_filename(key, name)
+            {
+                selected = Some(selected.unwrap_or_default().max(length));
+            }
+        }
+        if longest == 0. {
+            return None;
+        }
+        let agreed = Self::same_fileduration(shortest, longest).then_some(longest);
+        Some((selected.or(agreed), selected.unwrap_or(longest)))
+    }
+
+    pub fn current_room_media_duration(&self) -> Option<f64> {
+        self.room_media_durations()?.0
+    }
+
+    /// A local binding allows viewing and manual navigation. It cannot
+    /// shorten a longer selection still reported by another player.
+    pub fn duration_can_complete_selection(&self, seconds: f64) -> bool {
+        self.room_media_durations()
+            .is_none_or(|(_, room)| seconds >= room || Self::same_fileduration(seconds, room))
+    }
+
     /// Identifies actual playback resets, including replay of the same row.
     /// Retiring the reset handshake or editing other rows cannot restore a
     /// predecessor's authority to complete this playback episode.
@@ -478,8 +532,8 @@ impl ClientSession {
             .copied()
     }
 
-    pub(crate) fn playlist_completion_scope(&self) -> Option<sorotte_protocol::PlaylistCompletion> {
-        Some(sorotte_protocol::PlaylistCompletion {
+    pub(crate) fn playback_scope(&self) -> Option<sorotte_protocol::PlaybackScope> {
+        Some(sorotte_protocol::PlaybackScope {
             room: self.room()?.to_owned(),
             membership_epoch: self
                 .canonical_participant_readiness(self.username()?)

@@ -4328,7 +4328,7 @@ fn natural_completion_advances_once_only_while_completed_file_is_canonical() {
     let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
-        scope: runtime.session.playlist_completion_scope(),
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
@@ -4391,7 +4391,7 @@ fn natural_completion_retains_legacy_unconditional_index_compatibility_without_e
         None
     );
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
-        scope: runtime.session.playlist_completion_scope(),
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
@@ -4442,7 +4442,7 @@ fn final_no_loop_natural_completion_publishes_one_bounded_terminal_pause() {
             runtime.session().current_room_playlist_selection_revision();
         let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
         runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
-            scope: runtime.session.playlist_completion_scope(),
+            scope: runtime.session.playback_scope(),
             terminal_position_seconds: None,
             attempt_id: Some(LoadAttemptId::new(4)),
             media_generation: Some(PlayerMediaGeneration::new(7)),
@@ -4538,7 +4538,7 @@ fn controlled_room_noncontroller_cannot_publish_terminal_pause() {
         .map(|playlist| (Some(playlist.revision), playlist.index))
         .expect("the controlled final selection should exist");
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
-        scope: runtime.session.playlist_completion_scope(),
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
@@ -4596,7 +4596,7 @@ fn natural_completion_uses_verified_path_when_published_name_is_lossy() {
         "the ordinary Next surface must retain its filename-projection guard"
     );
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
-        scope: runtime.session.playlist_completion_scope(),
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
@@ -4640,7 +4640,7 @@ fn late_natural_completion_cannot_skip_a_selection_advanced_by_a_peer() {
         .apply_message_json(r#"{"Set":{"playlistIndex":{"index":1,"user":"bob"}}}"#)
         .expect("the peer playlist advance should apply");
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
-        scope: runtime.session.playlist_completion_scope(),
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
@@ -4699,7 +4699,7 @@ fn late_natural_completion_cannot_advance_after_same_row_reselection() {
     );
 
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
-        scope: runtime.session.playlist_completion_scope(),
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
@@ -4765,7 +4765,7 @@ fn late_natural_completion_cannot_skip_a_duplicate_playlist_target() {
         .apply_message_json(r#"{"Set":{"playlistIndex":{"index":1,"user":"bob"}}}"#)
         .expect("peer should select the second duplicate row");
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
-        scope: runtime.session.playlist_completion_scope(),
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),

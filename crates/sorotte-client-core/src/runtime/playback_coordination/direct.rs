@@ -24,9 +24,10 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
         position: f64,
         seek: bool,
         pause: Option<bool>,
+        clock: f64,
     ) -> Vec<ProtocolMessage> {
         self.player
-            .request(&mut self.session, position, seek, pause)
+            .request(&mut self.session, position, seek, pause, clock)
     }
 
     pub fn direct_shuffle(&mut self, all: bool) -> Vec<ProtocolMessage> {
@@ -53,13 +54,13 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
                 .current_room_playstate_at(now)
                 .and_then(|s| s.position)
                 .unwrap_or(0.);
-            return self.request_direct_transport(position, false, Some(false));
+            return self.request_direct_transport(position, false, Some(false), position);
         }
         Vec::new()
     }
 
-    pub fn direct_undo_seek(&mut self) -> Option<Vec<ProtocolMessage>> {
-        self.player.undo_seek(&mut self.session)
+    pub fn direct_undo_seek(&mut self, clock: f64) -> Option<Vec<ProtocolMessage>> {
+        self.player.undo_seek(&mut self.session, clock)
     }
 
     pub fn direct_file_publication(&mut self, file: &Value) -> Vec<ProtocolMessage> {

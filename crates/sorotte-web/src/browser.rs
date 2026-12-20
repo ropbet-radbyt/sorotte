@@ -52,7 +52,9 @@ enum Request {
         ready: bool,
     },
     InitialReady,
-    UndoSeek,
+    UndoSeek {
+        now: Option<f64>,
+    },
     Ended {
         position: f64,
         now: f64,
@@ -483,7 +485,13 @@ impl Browser {
                 }
                 let status = self.runtime.playback_coordination_snapshot();
                 let seek = status.seek_preparation.map(|s|json!({"wait":s.can_keep_waiting,"join":s.can_join_nearest_buffered,"cancel":s.can_cancel_and_remain,"target":s.requested_target_seconds}));
-                json!({"seek":seek,"reply":replies,"people":people,"countdown":session.autoplay_timer_is_running().then(||session.autoplay_time_left_seconds().ceil()),"gate":session.playback_barrier_status().map(|s|s.phase)})
+                json!({
+                    "seek":seek,
+                    "reply":replies,
+                    "people":people,
+                    "countdown":session.autoplay_timer_is_running().then(||session.autoplay_time_left_seconds().ceil()),
+                    "gate":self.runtime.player().barrier_phase(session)
+                })
             }
             Request::InlinePassword { room } => {
                 json!(ClientSession::room_has_inline_password(&room))
@@ -511,7 +519,10 @@ impl Browser {
                 self.runtime.run_initial_readiness_intent(true).ok()?;
                 json!(self.runtime.drain_direct_messages())
             }
-            Request::UndoSeek => match self.runtime.direct_undo_seek() {
+            Request::UndoSeek { now } => match self
+                .runtime
+                .direct_undo_seek(self.canonical_position(now.unwrap_or(self.viewer.now)))
+            {
                 Some(messages) if messages.is_empty() => json!({"queued": true}),
                 Some(messages) => json!(messages),
                 None => json!({"error":"There is no seek to undo."}),
@@ -523,6 +534,7 @@ impl Browser {
                 if self.viewer.completed_at.is_some()
                     || *generation != session.playlist_playback_reset_generation()
                     || self.canonical_position(now) < position
+                    || !session.duration_can_complete_selection(position)
                     || session.local_can_control() != Some(true)
                     || session.current_room_playstate().and_then(|s| s.paused) != Some(false)
                 {
@@ -540,26 +552,35 @@ impl Browser {
                 {
                     return Some(json!([]));
                 }
-                self.viewer.completed_at = Some(position);
                 let revision = session.current_room_transport_revision();
                 let terminal = position;
                 if session
                     .current_room_playlist()
                     .is_none_or(|p| p.files.is_empty())
                 {
-                    return Some(json!(self.runtime.request_direct_transport(
+                    let messages = self.runtime.request_direct_transport(
                         terminal,
                         false,
-                        Some(true)
-                    )));
+                        Some(true),
+                        terminal,
+                    );
+                    if !messages.is_empty() {
+                        self.viewer.completed_at = Some(position);
+                    }
+                    return Some(json!(messages));
                 }
                 self.runtime
                     .observe_external_player_end_of_file(file.clone(), Some(terminal), now)
                     .ok()?;
-                self.runtime
+                if !self
+                    .runtime
                     .request_direct_advance_after_completion()
-                    .ok()?;
+                    .unwrap_or(false)
+                {
+                    return Some(json!([]));
+                }
                 let messages = self.runtime.drain_direct_messages();
+                self.viewer.completed_at = Some(position);
                 // Advances and terminal pauses share one conditional receipt.
                 self.viewer.completion_revision = revision.filter(|_| self.completion_receipts);
                 json!(messages)
@@ -761,7 +782,7 @@ impl Browser {
                 };
                 json!(
                     self.runtime
-                        .request_direct_transport(position, seek, change)
+                        .request_direct_transport(position, seek, change, clock)
                 )
             }
             Request::Select { index } => {
@@ -905,6 +926,12 @@ impl Browser {
                     .current_room_playstate_at(now)
                     .filter(|state| state.paused == Some(false))
                     .and_then(|state| state.position);
+            }
+            if msg.state.playstate.as_ref().is_some_and(|p| {
+                p.extra.get(sorotte_protocol::SOROTTE_TRANSPORT_REJECTED)
+                    == Some(&Value::Bool(true))
+            }) {
+                event["transportRejected"] = json!(true);
             }
             let reply = self.runtime.receive_direct_state(msg.state.clone(), now);
             if !reply.is_empty() {
@@ -1059,7 +1086,7 @@ impl Browser {
                     }
                     event["indexSnapshot"] = json!(set.playlist_index.is_some());
                     event["listSnapshot"] = json!(set.playlist_change.is_some());
-                    event["playlist"] = json!({"items": rows, "index": index, "reset":reset, "legacyEcho":legacy_echo});
+                    event["playlist"] = json!({"items": rows, "index": index, "canUndo": session.can_undo_playlist_change(), "reset":reset, "legacyEcho":legacy_echo});
                 }
             }
             Message::List(_) => {
@@ -1083,6 +1110,7 @@ impl Browser {
                     );
                 }
                 event["users"] = Value::Object(users);
+                event["duration"] = json!(session.current_room_media_duration());
             }
             Message::Chat(msg) => {
                 event = json!(Message::Chat(msg));

@@ -896,7 +896,7 @@ where
                         *index,
                         expected_index,
                         expected_epoch,
-                        self.session.playlist_completion_scope(),
+                        self.session.playback_scope(),
                     )
                     .map_err(client_effect_player_error)?;
             } else {

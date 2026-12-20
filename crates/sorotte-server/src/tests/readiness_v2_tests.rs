@@ -4139,3 +4139,43 @@ fn explicit_non_playing_remote_does_not_veto_an_all_eligible_start() {
         );
     }
 }
+
+#[test]
+fn remote_can_answer_a_pending_decision_without_becoming_a_player() {
+    let (mut runtime, _) = awaiting_controller_decision_runtime("decision", true);
+    runtime.handle_line_fanout("phone", r#"{"Hello":{"username":"phone","version":"1.7.5","room":{"name":"decision"},"features":{"sharedPlaylists":true,"sorotteReadinessV2":true,"sorotteRemoteOnly":true}}}"#).unwrap();
+    acknowledge_forced_state(&mut runtime, "phone");
+    assert!(
+        !runtime.room_playback_barriers["decision"]
+            .participants
+            .contains_key("phone")
+    );
+    let tick = runtime
+        .periodic_state_sync_message_for_client_at("phone", 0., true, None, 102.)
+        .unwrap();
+    assert!(
+        serde_json::to_string(&tick)
+            .unwrap()
+            .contains("sorotteAwaitingDecision")
+    );
+    let epoch = runtime.room_readiness["decision"].participants["phone"]
+        .record
+        .membership_epoch;
+    send_intent_with_source(
+        &mut runtime,
+        "phone",
+        "stay",
+        1,
+        epoch,
+        UserReadinessIntent::NotReady,
+        UserReadinessMutationSource::IndirectPlayer {
+            action: PlayerReadinessAction::Pause,
+            surface: PlayerInteractionSurface::SorottePlaybackControl,
+        },
+    );
+    assert_eq!(
+        runtime.room_playback_barriers["decision"].phase,
+        PlaybackBarrierPhase::Degraded
+    );
+    assert!(runtime.room_playback_state("decision").paused);
+}

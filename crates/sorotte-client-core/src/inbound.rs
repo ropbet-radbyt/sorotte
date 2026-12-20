@@ -229,6 +229,7 @@ pub(crate) enum ClientSetCommand {
     NewControlledRoom(ClientNewControlledRoom),
     Ready(ClientReadyUpdate),
     PlaylistChange {
+        renewal: Option<sorotte_protocol::PlaylistStart>,
         files: Vec<String>,
         user: Option<String>,
         canonical_epoch: Option<u64>,
@@ -269,6 +270,7 @@ impl std::fmt::Debug for ClientSetCommand {
                 files,
                 user,
                 canonical_epoch,
+                ..
             } => formatter
                 .debug_struct("PlaylistChange")
                 .field("files_count", &files.len())
@@ -653,6 +655,10 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                     "playlistChange" => set.playlist_change.take().map(|playlist| {
                         let canonical_epoch = playlist.playlist_epoch();
                         ClientSetCommand::PlaylistChange {
+                            renewal: playlist
+                                .extra
+                                .get(sorotte_protocol::SOROTTE_PLAYLIST_START)
+                                .and_then(|value| serde_json::from_value(value.clone()).ok()),
                             files: canonical_playlist_files_from_change(&playlist),
                             user: playlist.user,
                             canonical_epoch,

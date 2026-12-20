@@ -510,10 +510,25 @@ impl ServerRuntime {
                 return Err(ServerRuntimeError::MissingSession(client_id.to_owned()));
             };
             let clock = self.room_playback_state_at(&session.room, self.current_time_seconds());
-            if start.membership != self.client_room_join_order(client_id)
-                || Some(start.transport_revision)
-                    != self.transport_authority_revision_for_room(&session.room)
-                || start.playlist_epoch != self.room_playlist_state(&session.room).epoch
+            // The selector may already have sent the original prepare
+            // while the server was sending a renewed grant for a list edit.
+            let epoch = self.room_playlist_state(&session.room).epoch;
+            let valid = self
+                .room_participant_status_scopes
+                .get(&session.room)
+                .is_some_and(|scope| {
+                    scope.pending_start.is_some_and(|original| {
+                        original.membership == start.membership
+                            && ((start.transport_revision == scope.transport_revision
+                                && start.playlist_epoch == epoch)
+                                || (scope.retains(start.transport_revision)
+                                    && start.transport_revision >= original.transport_revision
+                                    && (original.playlist_epoch..epoch)
+                                        .contains(&start.playlist_epoch)))
+                    })
+                });
+            if !valid
+                || start.membership != self.client_room_join_order(client_id)
                 || !clock.paused
                 || clock.position != 0.0
             {
@@ -534,6 +549,13 @@ impl ServerRuntime {
                 policy,
                 had_prepare,
             )?);
+        }
+        if apply_buffering_policy
+            && extension.playlist_start.is_some()
+            && let Some(session) = self.sessions.get(client_id)
+            && let Some(scope) = self.room_participant_status_scopes.get_mut(&session.room)
+        {
+            scope.pending_start = None;
         }
         // Commit, barrier status, and buffering status are server-owned.
         Ok(outbound)
@@ -2349,7 +2371,8 @@ impl ServerRuntime {
     ) -> Vec<DirectedProtocolMessage> {
         let authorized = self.sessions.get(client_id).is_some_and(|session| {
             session.room == room_name
-                && session.capabilities.playback_barrier_v1
+                && (session.capabilities.playback_barrier_v1
+                    || session.capabilities.is_remote_only())
                 && self.user_can_control_playlist(&session.username, room_name)
         });
         if !authorized {

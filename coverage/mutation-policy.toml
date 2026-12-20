@@ -157,7 +157,7 @@ files = [
     "crates/sorotte-server/src/runtime_maintenance.rs",
     "crates/sorotte-server/src/runtime_playback_barrier.rs",
 ]
-mutant_filter = "(ingest_client_ping_metrics|record_ping_challenge|forward_delay_seconds|participant_status|ParticipantStatus|collect_due_periodic_updates_at|delete field (set_by|transport_revision|terminal|client_latency_calculation|client_ignoring_counter|server_rtt_seconds|latency_calculation_seconds) from struct StateSyncOptions expression in ServerRuntime::periodic_state_sync_message_for_client_at)"
+mutant_filter = "(ingest_client_ping_metrics|record_ping_challenge|forward_delay_seconds|participant_status|ParticipantStatus|collect_due_periodic_updates_at|delete field (set_by|transport_revision|terminal|awaiting_decision|client_latency_calculation|client_ignoring_counter|server_rtt_seconds|latency_calculation_seconds) from struct StateSyncOptions expression in ServerRuntime::periodic_state_sync_message_for_client_at)"
 test_target = "lib"
 test_filter = ""
 jobs = 2

@@ -461,6 +461,16 @@ impl ServerRuntime {
             .unwrap_or(u64::MAX)
     }
 
+    fn remote_start_decision(&self, client_id: &str) -> bool {
+        self.sessions.get(client_id).is_some_and(|s| {
+            s.capabilities.is_remote_only()
+                && self
+                    .room_playback_barriers
+                    .get(&s.room)
+                    .is_some_and(|b| b.phase == PlaybackBarrierPhase::AwaitingDecision)
+        })
+    }
+
     pub(crate) fn periodic_state_sync_message_for_client_at(
         &mut self,
         client_id: &str,
@@ -485,6 +495,7 @@ impl ServerRuntime {
             .room_participant_status_scopes
             .get(&room)
             .is_some_and(|s| s.terminal);
+        let awaiting_decision = self.remote_start_decision(client_id);
         let build_message = |participant_status| {
             state_sync_message(
                 position,
@@ -494,6 +505,7 @@ impl ServerRuntime {
                     set_by,
                     transport_revision,
                     terminal,
+                    awaiting_decision,
                     client_latency_calculation: pending_client_latency,
                     client_ignoring_counter: pending_client_ignoring,
                     server_rtt_seconds,
@@ -745,6 +757,7 @@ impl ServerRuntime {
             .filter(|generation| *generation > 0)
             .unwrap_or_else(|| scope.media_generation.saturating_add(1));
         scope.retained_since = None;
+        scope.pending_start = None;
         scope.terminal = false;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
@@ -757,6 +770,7 @@ impl ServerRuntime {
             .entry(room.to_owned())
             .or_default();
         scope.retained_since = None;
+        scope.pending_start = None;
         scope.terminal = false;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
@@ -1923,6 +1937,7 @@ impl ServerRuntime {
             StateSyncOptions {
                 set_by,
                 transport_revision,
+                awaiting_decision: self.remote_start_decision(client_id),
                 terminal: room
                     .as_ref()
                     .and_then(|r| self.room_participant_status_scopes.get(r))

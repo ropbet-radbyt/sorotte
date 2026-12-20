@@ -322,6 +322,9 @@ fn client_runtime_undo_playlist_change_toggles_initial_empty_snapshot_without_wa
         )
         .expect("hello should apply");
     session
+        .apply_message_json(r#"{"Set":{"playlistChange":{"files":[]}}}"#)
+        .expect("establish an empty membership baseline before the first edit");
+    session
         .apply_message_json(
             r#"{"Set":{"user":{"alice":{"room":{"name":"room1"},"file":{"name":"different-local-file.mkv"}}}}}"#,
         )
@@ -686,4 +689,35 @@ fn playlist_fisher_yates_shuffle_is_a_permutation_across_fixed_seed_stress() {
         shuffled.sort();
         assert_eq!(shuffled, expected, "permutation invariant for seed {seed}");
     }
+}
+
+#[test]
+fn playlist_and_seek_undo_do_not_cross_a_membership_or_selection() {
+    let mut session = ClientSession::default();
+    session
+        .apply_hello_json(
+            r#"{"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.5"}}"#,
+        )
+        .unwrap();
+    let first = r#"{"Set":{"playlistChange":{"files":["one","two"],"user":"alice"},"playlistIndex":{"index":0}}}"#;
+    let second =
+        r#"{"Set":{"playlistChange":{"files":["one","two","three"]},"playlistIndex":{"index":0}}}"#;
+    session.apply_message_json(first).unwrap();
+    assert!(!session.can_undo_playlist_change());
+    assert!(session.runtime_actions_for_local_playlist_undo().is_empty());
+    session.runtime_actions_for_local_seek(12.);
+    session.apply_message_json(second).unwrap();
+    assert!(session.can_undo_playlist_change());
+    assert!(session.last_seek_position_before_manual_seek().is_some());
+    session
+        .apply_message_json(r#"{"Set":{"playlistIndex":{"index":1}}}"#)
+        .unwrap();
+    assert!(session.runtime_actions_for_local_seek_undo().is_empty());
+    session.runtime_actions_for_local_seek(27.);
+    session.update_local_room("other".to_owned());
+    session.update_local_room("room1".to_owned());
+    session.apply_message_json(first).unwrap();
+    assert!(!session.can_undo_playlist_change());
+    assert!(session.runtime_actions_for_local_playlist_undo().is_empty());
+    assert!(session.runtime_actions_for_local_seek_undo().is_empty());
 }

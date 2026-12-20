@@ -64,14 +64,14 @@ impl Browser {
             }
             Action::SetPlaylistIndex(index) => Request::Select { index },
             Action::AdvancePlaylistIndex => {
-                let actions = session.runtime_actions_for_explicit_playlist_next();
+                let actions = session.runtime_actions_for_direct_playlist_next();
                 return Some(json!({"reply":session.direct_commands(&actions)}));
             }
             Action::DeletePlaylistIndex(index) => Request::Delete { index },
             Action::UndoPlaylistChange => Request::Undo,
             Action::ShuffleRemainingPlaylist => Request::Shuffle { all: false },
             Action::ShuffleEntirePlaylist => Request::Shuffle { all: true },
-            Action::UndoSeek => Request::UndoSeek,
+            Action::UndoSeek => Request::UndoSeek { now: Some(now) },
             Action::KeepWaitingForSeekPreparation => return Some(json!({"decision":"wait"})),
             Action::JoinNearestBufferedSeekPreparation => return Some(json!({"decision":"join"})),
             Action::CancelSeekPreparation => return Some(json!({"decision":"cancel"})),

@@ -271,6 +271,7 @@ impl ClientSession {
         if let Some(current_room) = self.model.room.name.clone()
             && let Some(pending_playlist) = self.model.playlist.pending.take()
         {
+            self.model.playlist.received_first_list = true;
             self.model.playlist.remote_revisions.insert(
                 current_room.clone(),
                 std::mem::take(&mut self.model.playlist.pending_remote_revision),
@@ -338,11 +339,12 @@ impl ClientSession {
                 ClientSetCommand::NewControlledRoom(value) => new_controlled_room = Some(value),
                 ClientSetCommand::Ready(value) => ready = Some(value),
                 ClientSetCommand::PlaylistChange {
+                    renewal,
                     files,
                     user,
                     canonical_epoch,
                 } => {
-                    playlist_change = Some((files, user, canonical_epoch));
+                    playlist_change = Some((files, user, canonical_epoch, renewal));
                 }
                 ClientSetCommand::PlaylistIndex {
                     start,
@@ -597,7 +599,7 @@ impl ClientSession {
                 }
             }
 
-            if let Some((playlist_change_files, playlist_change_user, canonical_epoch)) =
+            if let Some((playlist_change_files, playlist_change_user, canonical_epoch, renewal)) =
                 playlist_change
             {
                 let mut skip_playlist_change_apply = false;
@@ -646,6 +648,17 @@ impl ClientSession {
                                 .pending_local_index_echoes
                                 .remove(&room_name);
                         }
+                        // Only an unused local grant can be renewed. The
+                        // server separately accepts prepares still in flight.
+                        if let Some(grant) = renewal
+                            && Some(grant.playlist_epoch) == canonical_epoch
+                            && self.model.playlist.selection_start.is_some_and(|old| {
+                                old.membership == grant.membership
+                                    && old.transport_revision <= grant.transport_revision
+                            })
+                        {
+                            self.model.playlist.selection_start = Some(grant);
+                        }
                         let previous_active_target = self
                             .model
                             .playlist
@@ -676,11 +689,19 @@ impl ClientSession {
                             .unwrap_or_default();
                         let current_room_media_changed = current_files != playlist_change_files
                             && self.model.room.name.as_deref() == Some(room_name.as_str());
-                        self.capture_playlist_undo_snapshot(
-                            &room_name,
-                            &current_files,
-                            &playlist_change_files,
-                        );
+                        // A snapshot establishes the baseline for this membership.
+                        // The cache can still contain an earlier visit to this room.
+                        if self.model.playlist.received_first_list {
+                            self.capture_playlist_undo_snapshot(
+                                &room_name,
+                                &current_files,
+                                &playlist_change_files,
+                            );
+                        }
+                        self.model.playlist.received_first_list = true;
+                        if current_room_media_changed && playlist_change_files.is_empty() {
+                            self.model.playlist.last_seek_position_before_manual_seek = None;
+                        }
 
                         let acknowledges_local_change = matches!(
                             echo_disposition,
@@ -803,9 +824,11 @@ impl ClientSession {
                 } else {
                     !preserves_active_target_after_playlist_change
                 };
-                self.model.playlist.selection_start = start.filter(|s| {
-                    playlist_index_value.is_some() && canonical_epoch == Some(s.playlist_epoch)
-                });
+                if start.is_some() || !preserves_active_target_after_playlist_change {
+                    self.model.playlist.selection_start = start.filter(|s| {
+                        playlist_index_value.is_some() && canonical_epoch == Some(s.playlist_epoch)
+                    });
+                }
                 if should_queue_playlist_reset {
                     self.note_recent_rewind(
                         now_seconds.unwrap_or_else(unix_wall_clock_time_seconds),

@@ -2884,7 +2884,7 @@ where
         let playlist_selection_revision = self.session.current_room_playlist_selection_revision();
         let canonical_playlist_epoch = self.session.current_room_playlist_canonical_epoch();
         self.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
-            scope: self.session.playlist_completion_scope(),
+            scope: self.session.playback_scope(),
             attempt_id: None,
             media_generation: None,
             playlist_revision,

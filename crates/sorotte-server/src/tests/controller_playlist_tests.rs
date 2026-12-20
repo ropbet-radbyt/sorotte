@@ -1544,7 +1544,17 @@ fn a_remote_start_is_delegated_once_without_changing_the_selector() {
 
 #[test]
 fn a_scoped_start_cannot_overtake_play_or_be_reused_by_another_membership() {
-    for intervening in ["none", "peer", "play", "seek", "replay", "rejoin", "edit"] {
+    for intervening in [
+        "none",
+        "peer",
+        "play",
+        "seek",
+        "replay",
+        "rejoin",
+        "edit",
+        "renewed",
+        "in_flight",
+    ] {
         let mut runtime = completion_room();
         let selected = runtime
             .handle_line_fanout("alice", r#"{"Set":{"playlistIndex":{"index":2}}}"#)
@@ -1556,7 +1566,7 @@ fn a_scoped_start_cannot_overtake_play_or_be_reused_by_another_membership() {
             .collect();
         assert_eq!(grants.len(), 1);
         assert_eq!(grants[0].0, "alice");
-        let request = serde_json::json!({"Set":{"sorottePlaybackBarrierV1":{
+        let mut request = serde_json::json!({"Set":{"sorottePlaybackBarrierV1":{
             "playlistStart":grants[0].1,
             "prepare":{"mediaGeneration":0,"requestNonce":1,"loadIntent":"newPlayback",
                 "logicalMediaId":"youtube:video","targetPosition":0.,"policy":"allEligible","timeoutMs":5000},
@@ -1569,6 +1579,25 @@ fn a_scoped_start_cannot_overtake_play_or_be_reused_by_another_membership() {
             "seek" => runtime.room_playback_state_mut("room1").position = 16.,
             "replay" => runtime.advance_transport_authority_revision("room1"),
             "rejoin" => runtime.assign_room_join_order("alice"),
+            "renewed" | "in_flight" => {
+                let edit = runtime.handle_line_fanout("bob",
+                    r#"{"Set":{"playlistChange":{"files":["one","one","three","four"]},"playlistIndex":{"index":2}}}"#).unwrap();
+                let updates = playlist_change_payloads(&edit);
+                let grants: Vec<_> = updates
+                    .iter()
+                    .filter_map(|(id, p)| {
+                        p.extra.get("sorottePlaylistStart").map(|grant| (id, grant))
+                    })
+                    .collect();
+                assert_eq!(grants.len(), 1);
+                assert_eq!(grants[0].0, "alice");
+                let old = &mut request["Set"]["sorottePlaybackBarrierV1"]["playlistStart"];
+                assert_eq!(grants[0].1["membership"], old["membership"]);
+                assert_ne!(grants[0].1["transportRevision"], old["transportRevision"]);
+                if intervening == "renewed" {
+                    *old = grants[0].1.clone();
+                }
+            }
             "edit" => {
                 runtime.room_playlist_state_mut("room1").advance_epoch();
             }
@@ -1578,12 +1607,19 @@ fn a_scoped_start_cannot_overtake_play_or_be_reused_by_another_membership() {
         runtime
             .handle_line_fanout(sender, &request.to_string())
             .unwrap();
+        let valid = matches!(intervening, "none" | "in_flight" | "renewed");
         assert_eq!(
             runtime.room_playback_barriers.contains_key("room1"),
-            intervening == "none",
+            valid,
             "{intervening}"
         );
-        if intervening != "none" {
+        if valid {
+            assert!(
+                runtime.room_participant_status_scopes["room1"]
+                    .pending_start
+                    .is_none()
+            );
+        } else {
             assert!(!runtime.room_buffering_controls.contains_key("room1"));
             let after = runtime.room_playback_state_at("room1", runtime.current_time_seconds());
             assert_eq!(before.paused, after.paused);
@@ -1705,4 +1741,76 @@ fn only_verified_terminal_pauses_are_replayed_to_a_late_remote() {
             .any(|m| m.line.contains("sorottePlaylistEnded"))
     );
     assert!(!runtime.room_participant_status_scopes["room1"].terminal);
+}
+
+#[test]
+fn queued_controls_can_only_cross_edits_preserving_the_same_playback() {
+    for change in [
+        "none",
+        "append",
+        "membership",
+        "selection",
+        "transport",
+        "mismatch",
+    ] {
+        let mut runtime = completion_room();
+        let scope = completion_request(&runtime, "alice")["Set"]["playlistIndex"]["sorottePlaylistCompletion"].clone();
+        let mut control = serde_json::json!({"State":{"playstate":{
+            "sorotteTransportRevision":scope["transportRevision"], "sorotteQueuedTransport":scope,
+            "position":32., "doSeek":true, "paused":false}, "ignoringOnTheFly":{"client":1}}});
+        match change {
+            "membership" => {
+                control["State"]["playstate"]["sorotteQueuedTransport"]["membershipEpoch"] =
+                    99.into()
+            }
+            "mismatch" => {
+                control["State"]["playstate"]["sorotteQueuedTransport"]["transportRevision"] =
+                    99.into()
+            }
+            "transport" => runtime.advance_transport_authority_revision("room1"),
+            "selection" => {
+                runtime
+                    .handle_line_fanout("bob", r#"{"Set":{"playlistIndex":{"index":1}}}"#)
+                    .unwrap();
+            }
+            "append" => {
+                runtime.handle_line_fanout("bob",
+                    r#"{"Set":{"playlistChange":{"files":["one","one","three","four"]},"playlistIndex":{"index":0}}}"#).unwrap();
+            }
+            _ => {}
+        }
+        let expected = matches!(change, "append" | "none");
+        let before = runtime
+            .transport_authority_revision_for_room("room1")
+            .unwrap();
+        let reply = runtime
+            .handle_line_fanout("alice", &control.to_string())
+            .unwrap();
+        let after = runtime
+            .transport_authority_revision_for_room("room1")
+            .unwrap();
+        assert_eq!(after > before, expected, "{change}");
+        assert_eq!(
+            reply
+                .iter()
+                .any(|r| r.client_id == "alice" && r.line.contains("sorotteTransportRejected")),
+            !expected,
+            "{change}"
+        );
+        if expected {
+            assert_eq!(runtime.room_playback_state_mut("room1").position, 32.);
+        }
+    }
+}
+
+#[test]
+fn malformed_followup_cannot_become_an_unconditional_seek() {
+    let mut runtime = completion_room();
+    let before = runtime.transport_authority_revision_for_room("room1");
+    runtime.handle_line_fanout("alice",
+        r#"{"State":{"playstate":{"position":32,"doSeek":true,"sorotteQueuedTransport":false}}}"#).unwrap();
+    assert_eq!(
+        runtime.transport_authority_revision_for_room("room1"),
+        before
+    );
 }

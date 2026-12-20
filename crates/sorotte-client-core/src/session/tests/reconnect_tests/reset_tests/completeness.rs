@@ -100,6 +100,7 @@ struct PlaylistResetProjection {
     active_targets_before_index_update: BTreeMap<String, String>,
     undo_snapshots: BTreeMap<String, Vec<String>>,
     shuffle_nonce: u64,
+    received_first_list: bool,
     received_first_index: bool,
     selection_start: Option<sorotte_protocol::PlaylistStart>,
     pending_index_reset_pause_before_sync: Option<bool>,
@@ -152,6 +153,7 @@ impl PlaylistResetProjection {
             active_targets_before_index_update: playlist.active_targets_before_index_update.clone(),
             undo_snapshots: playlist.undo_snapshots.clone(),
             shuffle_nonce: playlist.shuffle_nonce,
+            received_first_list: playlist.received_first_list,
             received_first_index: playlist.received_first_index,
             selection_start: playlist.selection_start,
             pending_index_reset_pause_before_sync: playlist.pending_index_reset_pause_before_sync,
@@ -817,6 +819,7 @@ fn seed_playlist_state(session: &mut ClientSession, seed: u64) {
         vec![format!("undo-{seed}-a.mkv"), format!("undo-{seed}-b.mkv")],
     );
     playlist.shuffle_nonce = 307 + seed;
+    playlist.received_first_list = true;
     playlist.received_first_index = true;
     playlist.selection_start = Some(sorotte_protocol::PlaylistStart {
         membership: seed,

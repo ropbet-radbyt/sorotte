@@ -1453,7 +1453,7 @@ where
                             self.session.current_room_playlist_canonical_epoch();
                         self.pending_natural_playback_completion =
                             Some(PendingNaturalPlaybackCompletion {
-                                scope: self.session.playlist_completion_scope(),
+                                scope: self.session.playback_scope(),
                                 attempt_id: Some(attempt_id),
                                 media_generation: Some(media_generation),
                                 playlist_revision,

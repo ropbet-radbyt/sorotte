@@ -280,6 +280,9 @@ impl ClientSession {
     }
 
     pub(super) fn reset_playlist_index_transition_tracking(&mut self) {
+        self.model.playlist.received_first_list = false;
+        self.model.playlist.undo_snapshots.clear();
+        self.model.playlist.last_seek_position_before_manual_seek = None;
         self.model.playlist.received_first_index = false;
         self.model.playlist.selection_start = None;
         self.model.playlist.pending_index_reset_pause_before_sync = None;
@@ -310,6 +313,7 @@ impl ClientSession {
     }
 
     pub(super) fn queue_playlist_index_reset_intent(&mut self, pause_before_sync: bool) {
+        self.model.playlist.last_seek_position_before_manual_seek = None;
         self.model.playlist.playback_reset_generation = self
             .model
             .playlist

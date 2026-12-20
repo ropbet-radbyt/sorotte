@@ -98,6 +98,7 @@ pub(crate) fn readiness_syncplay_chat_message(
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StateSyncOptions<'a> {
     pub(crate) terminal: bool,
+    pub(crate) awaiting_decision: bool,
     pub(crate) set_by: Option<&'a str>,
     pub(crate) transport_revision: Option<u64>,
     pub(crate) server_ignoring_counter: Option<u32>,
@@ -121,6 +122,12 @@ pub(crate) fn state_sync_message(
         playstate = playstate.with_do_seek(do_seek);
     } else {
         playstate.extra.insert("doSeek".to_owned(), Value::Null);
+    }
+    if paused && options.awaiting_decision {
+        playstate.extra.insert(
+            sorotte_protocol::SOROTTE_AWAITING_DECISION.into(),
+            true.into(),
+        );
     }
     if paused && options.terminal {
         playstate

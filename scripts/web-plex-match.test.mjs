@@ -307,6 +307,7 @@ test("a pause owns the revision until accepted, then the latest seek uses its su
         if (actor === "Peer") assert.equal(reply.length, 1);
         else assert.deepEqual(reply[1].State.playstate, {
             paused: true, doSeek: true, position: 98, sorotteTransportRevision: 5,
+            sorotteQueuedTransport: { room: "Movies", membershipEpoch: null, transportRevision: 5 },
         });
     }
 });

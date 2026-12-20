@@ -83,11 +83,17 @@ pub const SOROTTE_REMOTE_ONLY: &str = "sorotteRemoteOnly";
 pub const SOROTTE_ACCEPTED_TRANSPORT_BASE: &str = "sorotteAcceptedTransportBase";
 /// Original seek input before projection, or null on rejection.
 pub const SOROTTE_ACCEPTED_SEEK: &str = "sorotteAcceptedSeek";
+/// Follow-up to an admitted command. The server may carry it across
+/// edits that preserved this membership, selection and transport.
+pub const SOROTTE_QUEUED_TRANSPORT: &str = "sorotteQueuedTransport";
+pub const SOROTTE_TRANSPORT_REJECTED: &str = "sorotteTransportRejected";
 /// Per-connection correlation for a playlist edit and the resulting snapshot.
 pub const SOROTTE_PLAYLIST_EDIT_ID: &str = "sorottePlaylistEditId";
 pub const SOROTTE_PLAYLIST_REJECTED: &str = "sorottePlaylistRejected";
 /// Present only on a natural completion, alongside the selected index and epoch.
 pub const SOROTTE_PLAYLIST_COMPLETION: &str = "sorottePlaylistCompletion";
+/// A spectator may answer a controller decision without joining the gate.
+pub const SOROTTE_AWAITING_DECISION: &str = "sorotteAwaitingDecision";
 /// The server accepted a natural terminal pause at this clock revision.
 pub const SOROTTE_PLAYLIST_ENDED: &str = "sorottePlaylistEnded";
 /// A rejected completion may be reconsidered only after this snapshot's clock.
@@ -109,11 +115,14 @@ pub const SOROTTE_DELEGATED_START: &str = "sorotteDelegatedStart";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PlaylistCompletion {
+pub struct PlaybackScope {
     pub room: String,
     pub membership_epoch: Option<u64>,
     pub transport_revision: u64,
 }
+
+/// A natural advance passes its playback scope alongside the expected index.
+pub type PlaylistCompletion = PlaybackScope;
 
 /// A terminal State has no playlist index envelope, so it carries the
 /// same expected occurrence alongside the automatic completion guard.

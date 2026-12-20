@@ -389,7 +389,7 @@ where
                 && completion.canonical_playlist_epoch == current_canonical_epoch
                 && completion.playlist_revision == Some(playlist.revision)
                 && completion.playlist_index == playlist.index
-                && completion.scope == self.session.playlist_completion_scope();
+                && completion.scope == self.session.playback_scope();
         if !completion_matches_selection_identity {
             // File names are not playlist-entry identities: duplicate rows,
             // loop wraparound, and a peer mutation may all select the same
@@ -407,7 +407,13 @@ where
             .completed_file
             .as_ref()
             .is_some_and(|file| local_file_matches_playlist_target(file, target));
-        if !completion_matches_selection {
+        if !completion_matches_selection
+            || completion
+                .completed_file
+                .as_ref()
+                .and_then(|file| file.duration_seconds)
+                .is_some_and(|duration| !self.session.duration_can_complete_selection(duration))
+        {
             // The canonical room has moved on (or the terminal could not be
             // tied to a publishable file). Either way, fail closed rather than
             // advancing an unrelated selection.
@@ -436,9 +442,12 @@ where
                     .filter(|position| position.is_finite() && *position >= 0.0)
             });
         let expected_epoch = completion.canonical_playlist_epoch;
-        let actions = self
-            .session
-            .runtime_actions_for_verified_local_playlist_next();
+        let actions = if await_confirmation {
+            self.session.runtime_actions_for_direct_playlist_next()
+        } else {
+            self.session
+                .runtime_actions_for_verified_local_playlist_next()
+        };
         let result = if actions.is_empty() {
             match self
                 .session

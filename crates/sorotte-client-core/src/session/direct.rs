@@ -9,6 +9,7 @@ pub struct DirectPlayback {
     pending: Option<DirectTransport>,
     last_receipt: Option<TransportReceipt>,
     terminal_revision: Option<u64>,
+    remote_decision: bool,
 }
 
 struct DirectTransport {
@@ -18,6 +19,9 @@ struct DirectTransport {
     generation: u64,
     followup_pause: Option<bool>,
     followup_seek: Option<f64>,
+    // A queued edit has not changed the room. Undo restores the previous
+    // queued target, or removes the edit if the first request suffices.
+    previous_followup_seek: Option<f64>,
 }
 
 impl DirectTransport {
@@ -62,6 +66,16 @@ impl DirectPlayback {
             })
     }
 
+    pub fn barrier_phase(
+        &self,
+        session: &ClientSession,
+    ) -> Option<sorotte_protocol::PlaybackBarrierPhase> {
+        if self.remote_decision {
+            return Some(sorotte_protocol::PlaybackBarrierPhase::AwaitingDecision);
+        }
+        session.playback_barrier_status().map(|s| s.phase)
+    }
+
     pub fn forward_delay_seconds(&self) -> f64 {
         self.ping.forward_delay_seconds().clamp(0.0, 1.0)
     }
@@ -79,6 +93,11 @@ impl DirectPlayback {
                     .get(sorotte_protocol::SOROTTE_PLAYLIST_ENDED)
                     .and_then(Value::as_bool)
                     == Some(true)
+        });
+        let decision = state.playstate.as_ref().is_some_and(|p| {
+            p.paused == Some(true)
+                && p.extra.get(sorotte_protocol::SOROTTE_AWAITING_DECISION)
+                    == Some(&Value::Bool(true))
         });
         let inbound = normalize_client_state_payload(state);
         let ping_requested = inbound.ping.is_some();
@@ -101,6 +120,7 @@ impl DirectPlayback {
             now,
         );
         if session.current_room_playstate_receipt_sequence() != before {
+            self.remote_decision = decision;
             self.terminal_revision = if terminal {
                 session.current_room_transport_revision()
             } else {
@@ -122,18 +142,30 @@ impl DirectPlayback {
             && acknowledgement.is_some_and(|r| r.admitted(session))
             && (pending.followup_seek.is_some() || pending.followup_pause.is_some())
         {
-            let position = pending.followup_seek.unwrap_or_else(|| {
-                session
-                    .current_room_playstate_at(now)
-                    .and_then(|p| p.position)
-                    .unwrap_or(pending.receipt.target_position)
-            });
-            messages.extend(self.request(
+            let clock = session
+                .current_room_playstate_at(now)
+                .and_then(|p| p.position)
+                .unwrap_or(pending.receipt.target_position);
+            let mut followup = self.request(
                 session,
-                position,
+                pending.followup_seek.unwrap_or(clock),
                 pending.followup_seek.is_some(),
                 pending.followup_pause,
-            ));
+                pending.previous_followup_seek.unwrap_or(clock),
+            );
+            if let Some(scope) = session.playback_scope() {
+                for message in &mut followup {
+                    if let ProtocolMessage::State(state) = message
+                        && let Some(sample) = &mut state.state.playstate
+                    {
+                        sample.extra.insert(
+                            sorotte_protocol::SOROTTE_QUEUED_TRANSPORT.into(),
+                            serde_json::json!(scope),
+                        );
+                    }
+                }
+            }
+            messages.extend(followup);
         }
         messages
     }
@@ -141,12 +173,24 @@ impl DirectPlayback {
     /// None means unavailable. An empty batch means the undo is queued
     /// behind an in-flight transport. Freeze its target now so subsequent
     /// relative controls build on the same position as an immediate undo.
-    pub fn undo_seek(&mut self, session: &mut ClientSession) -> Option<Vec<ProtocolMessage>> {
+    pub fn undo_seek(
+        &mut self,
+        session: &mut ClientSession,
+        clock: f64,
+    ) -> Option<Vec<ProtocolMessage>> {
         if !session.is_active() || session.local_can_control() != Some(true) {
             return None;
         }
+        if let Some(pending) = self.pending.as_mut()
+            && pending.current(session)
+            && session.current_room_transport_revision() == Some(pending.receipt.base_revision)
+            && pending.followup_seek.is_some()
+        {
+            pending.followup_seek = pending.previous_followup_seek.take();
+            return Some(Vec::new());
+        }
         let position = session.last_manual_seek_origin()?;
-        Some(self.request(session, position, true, None))
+        Some(self.request(session, position, true, None, clock))
     }
 
     /// A plain seek carries no pause mutation. Replay explicitly requests
@@ -157,6 +201,7 @@ impl DirectPlayback {
         position: f64,
         seek: bool,
         pause: Option<bool>,
+        clock: f64,
     ) -> Vec<ProtocolMessage> {
         let mut messages = Vec::new();
         let Some(position) = session.normalized_local_seek_target(position) else {
@@ -176,7 +221,7 @@ impl DirectPlayback {
                 pending.followup_pause = (paused != pending.receipt.paused).then_some(paused);
             }
             if seek {
-                pending.followup_seek = Some(position);
+                pending.previous_followup_seek = pending.followup_seek.replace(position);
             }
             return messages;
         }
@@ -191,7 +236,13 @@ impl DirectPlayback {
             && self.terminal_revision == session.current_room_transport_revision();
         let position = if replay { 0. } else { position };
         let change = pause.filter(|&value| Some(value) != previous);
-        if let Some(paused) = change {
+        // Stay paused answers Ask Controller through the same readiness
+        // intent as Pause. No artificial play/pause edge is needed.
+        let answer = pause == Some(true)
+            && previous == pause
+            && self.barrier_phase(session)
+                == Some(sorotte_protocol::PlaybackBarrierPhase::AwaitingDecision);
+        if let Some(paused) = change.or(answer.then_some(true)) {
             let actions = session.runtime_actions_for_local_pause_set(paused);
             messages.extend(session.direct_commands(&actions));
             if session.local_paused() != Some(paused) {
@@ -202,7 +253,8 @@ impl DirectPlayback {
             return messages;
         }
         let state = if seek || replay {
-            let actions = session.runtime_actions_for_local_seek(position);
+            let actions =
+                session.runtime_actions_for_local_seek_with_previous_position(position, clock);
             session.causal_state_for_local_seek_actions(&actions, change)
         } else {
             change.map(|paused| session.local_transport_state(position, paused, false))
@@ -223,6 +275,7 @@ impl DirectPlayback {
                     generation: session.playlist_playback_reset_generation(),
                     followup_pause: None,
                     followup_seek: None,
+                    previous_followup_seek: None,
                 });
             }
             messages.push(ProtocolMessage::state(state));
