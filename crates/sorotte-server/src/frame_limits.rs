@@ -310,15 +310,14 @@ impl ServerRuntime {
                 if isolate_rooms && recipient.room != source.room {
                     continue;
                 }
+                let file = source
+                    .file
+                    .as_ref()
+                    .map(|file| file.to_wire_value(recipient.capabilities.media_match))
+                    .unwrap_or_else(|| json!({}));
                 let mut entry = ListUserEntry::new()
                     .with_position(0.0)
-                    .with_file(
-                        source
-                            .file
-                            .as_ref()
-                            .map(|file| file.to_wire_value(recipient.capabilities.media_match))
-                            .unwrap_or_else(|| json!({})),
-                    )
+                    .with_file(file)
                     .with_controller(false)
                     .with_is_ready(false)
                     .with_features(source.capabilities.to_wire_value());

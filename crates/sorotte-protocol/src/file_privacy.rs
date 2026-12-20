@@ -199,11 +199,8 @@ pub struct FilePublication {
 
 impl FilePublication {
     pub fn next_order<'a>(active: impl Iterator<Item = &'a Self>) -> u64 {
-        active
-            .map(|p| p.order)
-            .max()
-            .unwrap_or_default()
-            .saturating_add(1)
+        let highest = active.map(|peer| peer.order).max();
+        highest.unwrap_or_default().saturating_add(1)
     }
 
     pub fn new(evidence: FileEvidence, order: u64) -> Self {
