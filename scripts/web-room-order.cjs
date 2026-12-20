@@ -107,6 +107,16 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         await at(host, 12, true);
     }
     await hold(host);
+    await seek(host, 33);
+    await at(peer, 33, true);
+    await command(host, "undo");
+    assert.doesNotMatch(await host.innerText("#notice"), /unavailable|available right now|no seek/i);
+    await host.click("#ahead");
+    await release(host);
+    await at(peer, 22, true);
+    await seek(peer, 12);
+    await at(host, 12, true);
+    await hold(host);
     await command(host, "play");
     await at(peer, 12, false);
     await command(host, "pause");
@@ -118,6 +128,24 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     await picker.setFiles(files("Wrong episode"));
     await host.locator("#notice").getByText(/selection changed/).waitFor();
     assert(!host.sent.some(m => m.Set?.file?.name === "Wrong episode.webm"));
+
+    await host.waitForSelector("#addSubtitle:visible");
+    const [captions] = await Promise.all([host.waitForEvent("filechooser"), host.click("#addSubtitle")]);
+    await hold(host);
+    await host.locator("#items button").first().click();
+    await row(peer, "One");
+    assert(await host.locator("#items button").last().isDisabled());
+    const firstPick = host.sent.length;
+    await command(host, "select 3");
+    assert.match(await host.innerText("#notice"), /confirm your playlist/);
+    assert(!host.sent.slice(firstPick).some(m => m.Set?.playlistIndex));
+    await release(host);
+    await row(host, "One");
+    await host.waitForSelector("#toggle:enabled");
+    await captions.setFiles({ name: "Two.srt", mimeType: "text/plain",
+        buffer: Buffer.from("1\n00:00:00,000 --> 00:00:04,000\nWrong episode\n") });
+    assert.equal(await host.inputValue("#subtitleTrack"), "");
+    assert.equal(await host.locator("#subtitleTrack option").count(), 1);
 
     const other = await guest("Other", "Other");
     await open(other, "One");
@@ -232,6 +260,64 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     await row(a, "Three");
     await policy(6);
     await Promise.all([a, b, remote].map(p => p.close()));
+
+    console.log("Rejoining and attaching a late copy cannot restart a live room");
+    const original = await guest("AlreadyPlaying", "First");
+    await open(original, "One", "Two");
+    const follower = await guest("AlreadyPlaying", "Second");
+    await row(follower, "One");
+    await open(follower, "One", "Two");
+    await seek(original, 25);
+    await at(follower, 25, true);
+    await original.click("#toggle");
+    await at(follower, 25, false);
+    await original.close();
+    await follower.locator("#people").getByText(/First/).waitFor({ state: "detached" });
+    const returning = await guest("AlreadyPlaying", "First", prefs);
+    await row(returning, "One");
+    await open(returning, "One");
+    await returning.waitForFunction(() => document.querySelector("video").currentTime >= 25);
+    await command(returning, "next");
+    await row(follower, "Two");
+    await row(returning, "Two");
+    await follower.waitForSelector("#toggle:enabled");
+    await follower.click("#toggle");
+    await at(follower, 0, false);
+    await seek(follower, 16);
+    await at(follower, 16, false);
+    await until("new clock at the late player", () =>
+        returning.received.some(m => m.State?.playstate?.position >= 16 && m.State.playstate.setBy === "Second"));
+    await open(returning, "Two");
+    await returning.waitForFunction(() => document.querySelector("video").currentTime >= 16);
+    assert(!returning.sent.some(m => m.Set?.sorottePlaybackBarrierV1?.prepare || m.Set?.sorottePlaybackBarrierV1?.bufferingPolicy));
+    await Promise.all([returning, follower].map(page => page.close()));
+
+    console.log("A terminal pause retries only after an unrelated edit, and a late remote can replay");
+    const final = await guest("LastRow", "Player");
+    await open(final, "One", "Two");
+    await command(final, "next");
+    await row(final, "Two");
+    await final.waitForSelector("#position:enabled");
+    const editor = await guest("LastRow", "Editor");
+    await row(editor, "Two");
+    await seek(final, 47);
+    await at(final, 47, true);
+    await final.click("#toggle");
+    await at(final, 47, false);
+    await hold(final);
+    await command(editor, "delete 1");
+    await editor.locator("#items button").nth(1).waitFor({ state: "detached" });
+    const endings = () => final.sent.filter(m => m.State?.playstate?.sorottePlaylistCompletion);
+    await until("conditional terminal pause", () => endings().length === 1);
+    await release(final);
+    await until("retried terminal pause", () => editor.received.some(m => m.State?.playstate?.sorottePlaylistEnded));
+    assert.deepEqual(endings().map(m => m.State.playstate.sorottePlaylistCompletion.index), [1, 0]);
+    const phone = await guest("LastRow", "Late", {}, true);
+    await phone.waitForSelector("#toggle:enabled");
+    await phone.click("#toggle");
+    await at(final, 0, false);
+    assert(phone.sent.some(m => m.State?.playstate?.doSeek && m.State.playstate.position === 0 && !m.State.playstate.paused));
+    await Promise.all([final, editor, phone].map(page => page.close()));
 
     console.log("Recover from a correlated quota refusal without reconnecting");
     const tcp = await port();
