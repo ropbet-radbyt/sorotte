@@ -451,11 +451,10 @@ impl ClientSession {
         if !Self::room_has_inline_password(&room) {
             return (room, None);
         }
-        let split = room
+        let (split, _) = room
             .match_indices(':')
-            .map(|(i, _)| i)
-            .find(|&i| Self::is_controlled_room_name(&room[..i]))
-            .or_else(|| room.match_indices(':').nth(1).map(|(i, _)| i))
+            .find(|&(i, _)| Self::is_controlled_room_name(&room[..i]))
+            .or_else(|| room.match_indices(':').nth(1))
             .expect("inline password has a second delimiter");
         let canonical_room = room[..split].to_owned();
         let normalized_password = Self::normalize_control_password(

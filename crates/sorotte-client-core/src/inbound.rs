@@ -276,10 +276,10 @@ impl std::fmt::Debug for ClientSetCommand {
                 .field("has_canonical_epoch", &canonical_epoch.is_some())
                 .finish(),
             Self::PlaylistIndex {
-                delegated: _,
                 index,
                 user,
                 canonical_epoch,
+                ..
             } => formatter
                 .debug_struct("PlaylistIndex")
                 .field("index", index)

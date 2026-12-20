@@ -39,19 +39,16 @@ impl DirectPlayback {
     /// Rapid relative gestures build on the last requested seek. An
     /// unconfirmed pause alone does not pin the projected room clock.
     pub fn seek_anchor(&self, session: &ClientSession, projected: f64) -> f64 {
-        self.current_intent(session)
-            .and_then(|pending| {
-                pending
-                    .followup_seek
-                    .map(|(position, _)| position)
-                    .or_else(|| {
-                        pending
-                            .receipt
-                            .is_seek
-                            .then_some(pending.receipt.target_position)
-                    })
-            })
-            .unwrap_or(projected)
+        let Some(pending) = self.current_intent(session) else {
+            return projected;
+        };
+        if let Some((position, _)) = pending.followup_seek {
+            position
+        } else if pending.receipt.is_seek {
+            pending.receipt.target_position
+        } else {
+            projected
+        }
     }
 
     pub fn desired_pause(&self, session: &ClientSession) -> Option<bool> {
@@ -228,11 +225,8 @@ impl ClientSession {
         deleted: i64,
         actions: &[ClientRuntimeAction],
     ) -> bool {
-        let [
-            ClientRuntimeAction::SetPlaylist { files },
-            ClientRuntimeAction::SetPlaylistIndex { index },
-        ] = actions
-        else {
+        use ClientRuntimeAction::{SetPlaylist, SetPlaylistIndex};
+        let [SetPlaylist { files }, SetPlaylistIndex { index }] = actions else {
             return false;
         };
         self.current_room_playlist().is_some_and(|playlist| {

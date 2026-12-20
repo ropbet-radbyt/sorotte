@@ -1548,9 +1548,11 @@ impl ServerRuntime {
                             self.release_persistent_room_ownership(&session.room);
                         }
                         self.persist_room_if_needed(&session.room)?;
-                        let delegate = selection_changed
-                            .then(|| self.playback_delegate(&session))
-                            .flatten();
+                        let delegate = if selection_changed {
+                            self.playback_delegate(&session)
+                        } else {
+                            None
+                        };
                         for peer_client in self.clients_in_room(&session.room) {
                             let mut playlist_message = self.playlist_change_message_for_client(
                                 &peer_client,

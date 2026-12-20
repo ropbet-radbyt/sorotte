@@ -608,12 +608,9 @@ impl Browser {
                                     .room
                                     .as_ref()
                                     .or_else(|| {
-                                        msg.set
-                                            .user
-                                            .as_ref()?
-                                            .get(self.runtime.session().username()?)?
-                                            .room
-                                            .as_ref()
+                                        let name = self.runtime.session().username()?;
+                                        let user = msg.set.user.as_ref()?.get(name)?;
+                                        user.room.as_ref()
                                     })
                                     .is_some_and(|room| room.name == *destination) => {}
                             Message::Error(_) => {
