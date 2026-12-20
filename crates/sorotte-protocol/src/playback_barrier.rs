@@ -662,6 +662,9 @@ pub struct PlaybackBarrierStatusPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackBarrierSetExtension {
+    /// Conditional start and buffering request for a server-selected row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_start: Option<crate::PlaylistStart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepare: Option<PrepareMediaPayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

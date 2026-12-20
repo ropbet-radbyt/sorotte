@@ -78,7 +78,7 @@ el("preferences").onsubmit = event => {
     }
     el("settings").close();
 };
-let pendingStart, phaseTimer, receivedPlaylist = false;
+let legacyStart, phaseTimer, receivedPlaylist = false;
 // Room edits and clock updates are separate WebSocket messages. The sender
 // can receive both after the other viewers have already seen the new order.
 let pendingEdit = null;
@@ -112,7 +112,7 @@ function beginSwitch(room) {
     if (player.selection) send(call("publish"));
     switching = { room };
     ++selectionGeneration;
-    pendingStart = pendingEdit = null;
+    legacyStart = pendingEdit = null;
     cancelLookup();
     player.suspend();
     retireMedia("");
@@ -152,10 +152,16 @@ function send(message) {
     // a separate same-row replay that must never outlive a blocked edit.
     if (pendingEdit && frames.some(m => m.Set?.playlistChange || m.Set?.playlistIndex)) return note(waitingForEdit);
     const change = frames.find(m => m.Set?.playlistChange)?.Set.playlistChange;
-    if (change && features.readinessV2) {
+    const choice = frames.find(m => m.Set?.playlistIndex)?.Set.playlistIndex;
+    if (!change && choice && (!choice.sorottePlaylistCompletion || !features.scopedStarts)) {
+        // A second compare-and-set cannot use the previous index. Wait for
+        // the accepted selection or a competing snapshot before enabling it.
+        pendingEdit = { selection: true, index: choice.index, since: performance.now() };
+        setControls();
+    } else if (change && features.readinessV2) {
         const id = ++editSequence;
         change.sorottePlaylistEditId = id;
-        pendingEdit = { id, since: performance.now() };
+        pendingEdit = { id, index: choice?.index, since: performance.now() };
         setControls();
     }
     for (const frame of frames) {
@@ -384,8 +390,8 @@ function mediaEvents() {
     return {
         attach(media) {
             if (!connected()) return;
-            const initiate = Boolean(pendingStart && pendingStart === media.roomKey);
-            pendingStart = null;
+            const initiate = Boolean(legacyStart && legacyStart === media.roomKey);
+            legacyStart = null;
             const target = roomTarget();
             const file = { name: target?.name || media.name, size: target?.size || media.size };
             send(call("attach", { file, key: media.roomKey, streaming: Boolean(media.plex), youtube: Boolean(media.youtube),
@@ -858,7 +864,7 @@ function handle(message) {
     if (message.Error) {
         pendingEdit = null;
         if (joined) setControls();
-        pendingStart = null;
+        legacyStart = null;
         const error = message.Error.message || "The server rejected this request.";
         if (el("listDialog").open) el("editMessage").textContent = error;
         if (!joined) leave(error);
@@ -872,7 +878,7 @@ function handle(message) {
             copies.clear();
             player.suspend();
             retireMedia("");
-            pendingStart = null;
+            legacyStart = null;
             selected = null;
             receivedPlaylist = false;
             playlist = [];
@@ -924,8 +930,11 @@ function handle(message) {
     }
     // The shared session can accept a playlist snapshot before Hello.
     if (message.playlist) {
+        const legacyAccepted = message.playlist.legacyEcho && pendingEdit?.index === message.playlist.index;
         if (pendingEdit) {
-            if (message.editId === pendingEdit.id) {
+            if (pendingEdit.selection) {
+                if (message.indexSnapshot || message.listSnapshot) pendingEdit = null;
+            } else if (message.editId === pendingEdit.id) {
                 if (message.editRejected) editFailed(message.editRejected);
                 else pendingEdit.confirmed = true;
             } else if (message.editId == null && message.editAck) {
@@ -941,8 +950,8 @@ function handle(message) {
             previous?.key !== message.playlist.items[message.playlist.index]?.key) ++selectionGeneration;
         playlist = message.playlist.items;
         selected = message.playlist.index;
-        if (message.playlist.reset || previous?.key !== playlist[selected]?.key) pendingStart = null;
-        if (message.playlist.initiated) pendingStart = playlist[selected]?.key;
+        if (message.playlist.reset || previous?.key !== playlist[selected]?.key) legacyStart = null;
+        if (legacyAccepted) legacyStart = playlist[selected]?.key;
         if (playlist.length) receivedPlaylist = true;
         showPlaylist();
         if (connected()) followSelection(message.playlist.reset);
@@ -979,6 +988,7 @@ function handle(message) {
         return;
     }
     if (message.playback) {
+        if (!message.playback.paused || message.playback.position !== 0 || message.playback.doSeek) legacyStart = null;
         if (pendingEdit?.confirmed) pendingEdit = null;
         else if (pendingEdit?.resynced) editFailed();
         // A terminal player cannot acknowledge a new seek. Start a fresh
@@ -1022,7 +1032,7 @@ function connect() {
         joined = false;
         pendingEdit = null;
         clearInterval(phaseTimer);
-        pendingStart = null;
+        legacyStart = null;
         playlist = [];
         selected = null;
         haveRoster = false;
@@ -1051,7 +1061,7 @@ function leave(error = "") {
     joined = false;
     pendingEdit = null;
     clearInterval(phaseTimer);
-    pendingStart = null;
+    legacyStart = null;
     rememberSession();
     el("listDialog").close();
     el("roomsDialog").close();
@@ -1139,6 +1149,7 @@ for (const choice of ["wait", "join", "cancel"]) el("seek" + choice).onclick = (
 function command(text) {
     const action = call("command", {text, editing: Boolean(pendingEdit), now: performance.now() / 1000});
     if (action.waiting) return note(waitingForEdit);
+    if (action.queued) return note("");
     if (action.error) return note(action.error);
     if (action.help) {
         chat({ username: "Commands · only you", message: "/play, /pause, /seek 1:30, /seek +10, /undo, /offset 2, /toggle, /list, /room NAME, /playlist, /select 2, /next, /delete 2, /undoplaylist, /shuffleremainingplaylist, /shuffleentireplaylist, /queue YOUTUBE_LINK. Start with // to send a slash." });
@@ -1228,9 +1239,9 @@ el("resume").onclick = () => { player.sound.enable(); player.enable(); };
 el("toggle").onclick = () => toggle();
 el("undoSeek").onclick = () => {
     const messages = call("undoSeek");
-    if (!messages.length) return note("There is no seek to undo.");
+    if (messages.error) return note(messages.error);
     note("");
-    send(messages);
+    if (!messages.queued) send(messages);
 };
 el("back").onclick = () => skip(-seekStep());
 el("ahead").onclick = () => skip(seekStep());

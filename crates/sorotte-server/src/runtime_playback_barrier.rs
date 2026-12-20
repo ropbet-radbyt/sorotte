@@ -503,6 +503,23 @@ impl ServerRuntime {
         if self.playback_barrier_fenced_clients.contains(client_id) {
             return Ok(Vec::new());
         }
+        // Check both halves of the policy before either can mutate the room.
+        // A player may have prepared locally just before a peer took control.
+        if let Some(start) = extension.playlist_start {
+            let Some(session) = self.sessions.get(client_id) else {
+                return Err(ServerRuntimeError::MissingSession(client_id.to_owned()));
+            };
+            let clock = self.room_playback_state_at(&session.room, self.current_time_seconds());
+            if start.membership != self.client_room_join_order(client_id)
+                || Some(start.transport_revision)
+                    != self.transport_authority_revision_for_room(&session.room)
+                || start.playlist_epoch != self.room_playlist_state(&session.room).epoch
+                || !clock.paused
+                || clock.position != 0.0
+            {
+                return Ok(Vec::new());
+            }
+        }
         let mut outbound = Vec::new();
         let had_prepare = extension.prepare.is_some();
         let mut apply_buffering_policy = extension.prepare.is_none();

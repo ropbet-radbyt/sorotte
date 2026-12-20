@@ -88,9 +88,23 @@ pub const SOROTTE_PLAYLIST_EDIT_ID: &str = "sorottePlaylistEditId";
 pub const SOROTTE_PLAYLIST_REJECTED: &str = "sorottePlaylistRejected";
 /// Present only on a natural completion, alongside the selected index and epoch.
 pub const SOROTTE_PLAYLIST_COMPLETION: &str = "sorottePlaylistCompletion";
+/// The server accepted a natural terminal pause at this clock revision.
+pub const SOROTTE_PLAYLIST_ENDED: &str = "sorottePlaylistEnded";
 /// A rejected completion may be reconsidered only after this snapshot's clock.
 pub const SOROTTE_COMPLETION_RETRY: &str = "sorotteCompletionRetry";
-/// The recipient should apply its start and buffering settings for this selection.
+/// Only the player chosen by the server gets this on an accepted index.
+/// A historical index on join or a corrective snapshot never carries it.
+pub const SOROTTE_PLAYLIST_START: &str = "sorottePlaylistStart";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistStart {
+    pub membership: u64,
+    pub playlist_epoch: u64,
+    pub transport_revision: u64,
+}
+
+/// Compatibility hint for clients predating scoped playlist starts.
 pub const SOROTTE_DELEGATED_START: &str = "sorotteDelegatedStart";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -99,6 +113,17 @@ pub struct PlaylistCompletion {
     pub room: String,
     pub membership_epoch: Option<u64>,
     pub transport_revision: u64,
+}
+
+/// A terminal State has no playlist index envelope, so it carries the
+/// same expected occurrence alongside the automatic completion guard.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalCompletion {
+    #[serde(flatten)]
+    pub playback: PlaylistCompletion,
+    pub index: i64,
+    pub playlist_epoch: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

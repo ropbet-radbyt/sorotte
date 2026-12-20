@@ -80,12 +80,26 @@ impl ClientSession {
             return None;
         }
 
-        let playstate = self.with_current_transport_revision(
+        let mut playstate = self.with_current_transport_revision(
             PlaystatePayload::new()
                 .with_position(terminal_position_seconds)
                 .with_paused(true)
                 .with_do_seek(false),
         );
+        if let Some((playback, playlist_epoch)) = self
+            .playlist_completion_scope()
+            .zip(self.current_room_playlist_canonical_epoch())
+        {
+            let terminal = sorotte_protocol::TerminalCompletion {
+                playback,
+                index: expected_index,
+                playlist_epoch,
+            };
+            playstate.extra.insert(
+                sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION.into(),
+                serde_json::json!(terminal),
+            );
+        }
         Some(StatePayload::new().with_playstate(playstate))
     }
 

@@ -108,6 +108,14 @@ impl RuntimePlaybackCoordination {
 
         let mut intent = self.barrier.pending_media_coordination.clone()?;
         let room = session.room()?.to_owned();
+        if intent
+            .playlist_start
+            .is_some_and(|start| !session.playlist_start_is_current(start))
+        {
+            // RetryLater cannot grant a new start on a superseding clock.
+            self.barrier.pending_media_coordination = None;
+            return None;
+        }
         if intent.room.as_deref() != Some(room.as_str()) {
             // The old serialized scope is cancelled by the control outbox.
             // The current-media semantic intent remains useful in the new
@@ -222,7 +230,9 @@ impl RuntimePlaybackCoordination {
         if room_config.policy == RoomBufferingPolicy::Quorum {
             buffering = buffering.with_quorum_percent(room_config.quorum_percent);
         }
+        extension.playlist_start = intent.playlist_start;
         let operation = PlaybackBarrierOperation {
+            playlist_start: intent.playlist_start,
             local_media_generation: local_generation,
             load_intent,
             include_start_barrier: start_requested,
@@ -305,6 +315,11 @@ impl RuntimePlaybackCoordination {
         if self.barrier.initiated_barrier.is_some()
             || self.barrier.accepted_barrier.is_some()
             || self.barrier.pending_barrier_recovery.is_some()
+            || self
+                .barrier
+                .pending_media_coordination
+                .as_ref()
+                .is_some_and(|p| p.playlist_start.is_some())
         {
             self.discard_room_scoped_playback_barrier_intent();
         } else if let Some(pending) = self.barrier.pending_media_coordination.as_mut() {
@@ -385,6 +400,7 @@ impl RuntimePlaybackCoordination {
                     self.barrier.accepted_barrier_terminal = false;
                     self.barrier.pending_media_coordination =
                         Some(PendingMediaCoordinationIntent {
+                            playlist_start: operation.playlist_start,
                             local_media_generation: operation.local_media_generation,
                             load_intent: if was_terminal {
                                 MediaLoadIntent::TransportRefresh
@@ -905,6 +921,7 @@ pub(super) struct RoomBufferingObservation {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct PendingMediaCoordinationIntent {
+    pub(super) playlist_start: Option<sorotte_protocol::PlaylistStart>,
     pub(super) local_media_generation: u64,
     pub(super) load_intent: MediaLoadIntent,
     pub(super) include_start_barrier: bool,
@@ -917,6 +934,7 @@ pub(super) struct PendingMediaCoordinationIntent {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct PlaybackBarrierOperation {
+    pub(super) playlist_start: Option<sorotte_protocol::PlaylistStart>,
     pub(super) local_media_generation: u64,
     pub(super) load_intent: MediaLoadIntent,
     pub(super) include_start_barrier: bool,

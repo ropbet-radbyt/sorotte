@@ -1541,3 +1541,168 @@ fn a_remote_start_is_delegated_once_without_changing_the_selector() {
         assert!(delegates.iter().all(|(id, _)| id == "alice"));
     }
 }
+
+#[test]
+fn a_scoped_start_cannot_overtake_play_or_be_reused_by_another_membership() {
+    for intervening in ["none", "peer", "play", "seek", "replay", "rejoin", "edit"] {
+        let mut runtime = completion_room();
+        let selected = runtime
+            .handle_line_fanout("alice", r#"{"Set":{"playlistIndex":{"index":2}}}"#)
+            .unwrap();
+        let indices = playlist_index_payloads(&selected);
+        let grants: Vec<_> = indices
+            .iter()
+            .filter_map(|(id, p)| p.extra.get("sorottePlaylistStart").map(|start| (id, start)))
+            .collect();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].0, "alice");
+        let request = serde_json::json!({"Set":{"sorottePlaybackBarrierV1":{
+            "playlistStart":grants[0].1,
+            "prepare":{"mediaGeneration":0,"requestNonce":1,"loadIntent":"newPlayback",
+                "logicalMediaId":"youtube:video","targetPosition":0.,"policy":"allEligible","timeoutMs":5000},
+            "bufferingPolicy":{"mediaGeneration":0,"requestNonce":1,"policy":"pauseAnyEligible"}
+        }}});
+        let mut sender = "alice";
+        match intervening {
+            "peer" => sender = "bob",
+            "play" => runtime.room_playback_state_mut("room1").paused = false,
+            "seek" => runtime.room_playback_state_mut("room1").position = 16.,
+            "replay" => runtime.advance_transport_authority_revision("room1"),
+            "rejoin" => runtime.assign_room_join_order("alice"),
+            "edit" => {
+                runtime.room_playlist_state_mut("room1").advance_epoch();
+            }
+            _ => {}
+        }
+        let before = runtime.room_playback_state_at("room1", runtime.current_time_seconds());
+        runtime
+            .handle_line_fanout(sender, &request.to_string())
+            .unwrap();
+        assert_eq!(
+            runtime.room_playback_barriers.contains_key("room1"),
+            intervening == "none",
+            "{intervening}"
+        );
+        if intervening != "none" {
+            assert!(!runtime.room_buffering_controls.contains_key("room1"));
+            let after = runtime.room_playback_state_at("room1", runtime.current_time_seconds());
+            assert_eq!(before.paused, after.paused);
+            assert!(after.position >= before.position);
+        }
+    }
+}
+
+#[test]
+fn terminal_state_requires_the_playing_occurrence_and_retries_only_list_edits() {
+    for change in [
+        "delete",
+        "rewind",
+        "pause",
+        "malformed",
+        "membership",
+        "scope",
+    ] {
+        let mut runtime = completion_room();
+        let mut scope = completion_request(&runtime, "bob")["Set"]["playlistIndex"]["sorottePlaylistCompletion"].clone();
+        scope["index"] = 0.into();
+        scope["playlistEpoch"] = runtime.room_playlist_state("room1").epoch.into();
+        let mut request = serde_json::json!({"State":{"playstate":{
+            "paused":true,"doSeek":false,"position":50.,"sorotteTransportRevision":scope["transportRevision"],
+            "sorottePlaylistCompletion":scope
+        }}});
+        let end = &mut request["State"]["playstate"]["sorottePlaylistCompletion"];
+        match change {
+            "rewind" => runtime.advance_transport_authority_revision("room1"),
+            "pause" => runtime.room_playback_state_mut("room1").paused = true,
+            "malformed" => *end = true.into(),
+            "membership" => end["membershipEpoch"] = serde_json::Value::Null,
+            "scope" => end["transportRevision"] = 0.into(),
+            _ => {}
+        }
+        runtime
+            .handle_line_fanout(
+                "alice",
+                r#"{"Set":{"playlistChange":{"files":["one","one"]},"playlistIndex":{"index":0}}}"#,
+            )
+            .unwrap();
+        let correction = runtime
+            .handle_line_fanout("bob", &request.to_string())
+            .unwrap();
+        assert_eq!(
+            correction
+                .iter()
+                .any(|line| line.line.contains("sorotteCompletionRetry")),
+            change == "delete",
+            "{change}"
+        );
+        assert_eq!(
+            runtime
+                .room_playback_state_at("room1", runtime.current_time_seconds())
+                .paused,
+            change == "pause"
+        );
+        assert!(!runtime.room_participant_status_scopes["room1"].terminal);
+    }
+}
+
+#[test]
+fn only_verified_terminal_pauses_are_replayed_to_a_late_remote() {
+    let mut runtime = completion_room();
+    let last = runtime
+        .handle_line_fanout("alice", r#"{"Set":{"playlistIndex":{"index":2}}}"#)
+        .unwrap();
+    acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&last));
+    runtime.room_playback_state_mut("room1").paused = false;
+    let playlist = runtime.room_playlist_state("room1");
+    let proof = completion_request(&runtime, "alice");
+    let mut scope = proof["Set"]["playlistIndex"]["sorottePlaylistCompletion"].clone();
+    scope["index"] = serde_json::json!(playlist.index);
+    scope["playlistEpoch"] = playlist.epoch.into();
+    let state = serde_json::json!({"State":{"playstate":{
+        "position":50., "paused":true, "doSeek":false, "sorotteTransportRevision":scope["transportRevision"],
+        "sorottePlaylistCompletion":scope
+    }}});
+    let committed = runtime
+        .handle_line_fanout("alice", &state.to_string())
+        .unwrap();
+    assert!(
+        committed
+            .iter()
+            .any(|m| m.line.contains("sorottePlaylistEnded"))
+    );
+    assert!(runtime.room_participant_status_scopes["room1"].terminal);
+    let late = runtime.handle_line_fanout("phone", r#"{"Hello":{"username":"phone","version":"1.7.5","room":{"name":"room1"},"features":{"sharedPlaylists":true,"sorotteReadinessV2":true,"sorotteRemoteOnly":true}}}"#).unwrap();
+    // A join's playlist predates Hello. Its clock is the first periodic State.
+    let snapshots = playlist_index_payloads(&late);
+    assert_eq!(snapshots.len(), 1);
+    assert!(!snapshots[0].1.extra.contains_key("sorottePlaylistStart"));
+    acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&late));
+    let now = runtime.current_time_seconds();
+    let clock = runtime.room_playback_state_at("room1", now);
+    assert_eq!((clock.position, clock.paused), (50., true));
+    let tick = runtime
+        .periodic_state_sync_message_for_client_at(
+            "phone",
+            clock.position,
+            clock.paused,
+            clock.set_by.as_deref(),
+            now,
+        )
+        .unwrap();
+    assert!(
+        serde_json::to_string(&tick)
+            .unwrap()
+            .contains("sorottePlaylistEnded")
+    );
+    let seek = serde_json::json!({"State":{"playstate":{"position":23.,"paused":true,"doSeek":true,
+        "sorotteTransportRevision":runtime.transport_authority_revision_for_room("room1")}}});
+    let moved = runtime
+        .handle_line_fanout("alice", &seek.to_string())
+        .unwrap();
+    assert!(
+        !moved
+            .iter()
+            .any(|m| m.line.contains("sorottePlaylistEnded"))
+    );
+    assert!(!runtime.room_participant_status_scopes["room1"].terminal);
+}

@@ -525,7 +525,7 @@ pub struct PlaylistState {
     pub(crate) undo_snapshots: BTreeMap<String, Vec<String>>,
     pub(crate) shuffle_nonce: u64,
     pub(crate) received_first_index: bool,
-    pub(crate) delegated_start: bool,
+    pub(crate) selection_start: Option<sorotte_protocol::PlaylistStart>,
     pub(crate) pending_index_reset_pause_before_sync: Option<bool>,
     pub(crate) pending_index_reset_room: Option<String>,
     pub(crate) pending_index_reset_base_transport_revision: Option<u64>,

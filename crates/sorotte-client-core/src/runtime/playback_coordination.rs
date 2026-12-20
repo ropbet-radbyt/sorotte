@@ -551,6 +551,7 @@ impl RuntimePlaybackCoordination {
             self.barrier.pending_media_coordination = (plan.load_intent
                 != MediaLoadIntent::TransportRefresh)
                 .then(|| PendingMediaCoordinationIntent {
+                    playlist_start: None,
                     local_media_generation: plan.media_generation,
                     load_intent: plan.load_intent,
                     include_start_barrier: true,
@@ -2958,12 +2959,27 @@ where
         kind: MediaTransportKind,
         now_seconds: f64,
     ) -> MediaLoadPlan {
-        // Both native and direct players consume at most one delegation,
-        // when the selected file has a real logical media identity.
-        if std::mem::take(&mut self.session.model.playlist.delegated_start)
+        // A join snapshot is only participation. Only the connection given
+        // this selection by the server can install its policy, and only once.
+        let start = self.session.pending_playlist_start();
+        self.session.model.playlist.selection_start = None;
+        if let Some(start) = start
             && self.session.local_can_control() == Some(true)
         {
-            return self.prepare_playback_media(logical_id, kind, now_seconds);
+            let plan = self.playback_coordination.prepare_media_with_intent(
+                logical_id,
+                kind,
+                MediaLoadIntent::NewPlayback,
+                now_seconds,
+            );
+            if let Some(intent) = &mut self
+                .playback_coordination
+                .barrier
+                .pending_media_coordination
+            {
+                intent.playlist_start = Some(start);
+            }
+            return self.finish_prepared_playback_media(plan, now_seconds);
         }
         let plan = self
             .playback_coordination

@@ -806,6 +806,42 @@ impl ServerRuntime {
             .map(|(id, _)| id.clone())
     }
 
+    fn selection_for_player(
+        &self,
+        mut message: ProtocolMessage,
+        recipient: &str,
+        owner: Option<&str>,
+        delegated: bool,
+    ) -> ProtocolMessage {
+        if owner == Some(recipient)
+            && let Some(session) = self.sessions.get(recipient)
+            && session.capabilities.playback_barrier_v1
+            && let ProtocolMessage::Set(msg) = &mut message
+            && let Some(index) = &mut msg.set.playlist_index
+            && index.index_value().is_some()
+            && let Some(playlist_epoch) = index.playlist_epoch()
+            && let Some(transport_revision) =
+                self.transport_authority_revision_for_room(&session.room)
+        {
+            let start = sorotte_protocol::PlaylistStart {
+                membership: self.client_room_join_order(recipient),
+                playlist_epoch,
+                transport_revision,
+            };
+            index.extra.insert(
+                sorotte_protocol::SOROTTE_PLAYLIST_START.into(),
+                serde_json::json!(start),
+            );
+            if delegated {
+                index.extra.insert(
+                    sorotte_protocol::SOROTTE_DELEGATED_START.into(),
+                    true.into(),
+                );
+            }
+        }
+        message
+    }
+
     /// EOF is a conditional operation on a playing episode. A row and
     /// playlist epoch alone can survive a seek or collide across rooms.
     fn accept_completion(
@@ -1513,19 +1549,21 @@ impl ServerRuntime {
                             Trigger::RemoteEvent,
                         );
                         if playlist_changed || selection_changed {
-                            let retained_since = self
+                            let previous_scope = self
                                 .room_participant_status_scopes
                                 .get(&session.room)
-                                .map(|scope| {
-                                    scope.retained_since.unwrap_or(scope.transport_revision)
-                                });
+                                .copied();
                             self.advance_participant_status_media_generation(&session.room, None);
                             if lifecycle_authority
                                 && !selection_changed
+                                && let Some(previous) = previous_scope
                                 && let Some(scope) =
                                     self.room_participant_status_scopes.get_mut(&session.room)
                             {
-                                scope.retained_since = retained_since;
+                                scope.retained_since = previous
+                                    .retained_since
+                                    .or(Some(previous.transport_revision));
+                                scope.terminal = previous.terminal;
                             }
                             self.clear_participant_status_for_room(&session.room);
                         }
@@ -1568,13 +1606,16 @@ impl ServerRuntime {
                             if selection_changed || compound_index.is_some() {
                                 outbound_messages.push(DirectedProtocolMessage::new(
                                     &peer_client,
-                                    delegate_selection(
+                                    self.selection_for_player(
                                         playlist_snapshot_index_message(
                                             canonical_index,
                                             Some(&session.username),
                                             playlist_epoch,
                                         ),
-                                        delegate.as_ref() == Some(&peer_client),
+                                        &peer_client,
+                                        selection_changed
+                                            .then_some(delegate.as_deref().unwrap_or(client_id)),
+                                        delegate.is_some(),
                                     ),
                                 ));
                             }
@@ -1812,9 +1853,12 @@ impl ServerRuntime {
                         for peer_client in self.clients_in_room(&session.room) {
                             outbound_messages.push(DirectedProtocolMessage::new(
                                 &peer_client,
-                                delegate_selection(
+                                self.selection_for_player(
                                     playlist_message.clone(),
-                                    delegate.as_ref() == Some(&peer_client),
+                                    &peer_client,
+                                    reset_transport
+                                        .then_some(delegate.as_deref().unwrap_or(client_id)),
+                                    delegate.is_some(),
                                 ),
                             ));
                         }
@@ -2031,7 +2075,8 @@ impl ServerRuntime {
                     .transport_revision
                     .is_some_and(|revision| revision != 0)
         });
-        if self.server_ignoring_counter(client_id) > 0 && !revisioned_seek {
+        let terminal = state.playstate.as_ref().and_then(|p| p.terminal.as_ref());
+        if self.server_ignoring_counter(client_id) > 0 && !revisioned_seek && terminal.is_none() {
             return Ok(barrier_outbound);
         }
         // Barrier observations are acknowledgements, not playback-control
@@ -2053,6 +2098,24 @@ impl ServerRuntime {
         };
 
         self.ensure_room_state(&session.room);
+        if let Some(end) = &playstate.terminal {
+            let playlist = self.room_playlist_state(&session.room);
+            let expected = ServerPlaylistIndexPrecondition::Expected {
+                index: end.index,
+                epoch: end.playlist_epoch,
+            };
+            if !self.accept_completion(
+                client_id,
+                &session,
+                &end.playback,
+                expected,
+                &playlist,
+                &mut barrier_outbound,
+            ) || usize::try_from(end.index).ok() != playlist.files.len().checked_sub(1)
+            {
+                return Ok(barrier_outbound);
+            }
+        }
         let now_seconds = self.current_time_seconds();
         let room_state_before = self.room_playback_state_at(&session.room, now_seconds);
         let current_transport_revision = self.transport_authority_revision_for_room(&session.room);
@@ -2217,6 +2280,11 @@ impl ServerRuntime {
                 room_state.set_by = Some(session.username.clone());
             }
             self.advance_transport_authority_revision(&session.room);
+            if playstate.terminal.is_some()
+                && let Some(scope) = self.room_participant_status_scopes.get_mut(&session.room)
+            {
+                scope.terminal = true;
+            }
             let transport_revision = self
                 .transport_authority_revision_for_room(&session.room)
                 .unwrap_or_default();
@@ -2388,17 +2456,4 @@ fn annotate_playlist_reply(message: &mut ProtocolMessage, id: Option<u64>, rejec
             );
         }
     }
-}
-
-fn delegate_selection(mut message: ProtocolMessage, delegated: bool) -> ProtocolMessage {
-    if delegated
-        && let ProtocolMessage::Set(msg) = &mut message
-        && let Some(payload) = &mut msg.set.playlist_index
-    {
-        payload.extra.insert(
-            sorotte_protocol::SOROTTE_DELEGATED_START.into(),
-            true.into(),
-        );
-    }
-    message
 }

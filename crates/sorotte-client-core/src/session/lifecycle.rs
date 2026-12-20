@@ -281,7 +281,7 @@ impl ClientSession {
 
     pub(super) fn reset_playlist_index_transition_tracking(&mut self) {
         self.model.playlist.received_first_index = false;
-        self.model.playlist.delegated_start = false;
+        self.model.playlist.selection_start = None;
         self.model.playlist.pending_index_reset_pause_before_sync = None;
         self.model.playlist.pending_index_reset_room = None;
         self.model

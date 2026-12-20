@@ -234,7 +234,7 @@ pub(crate) enum ClientSetCommand {
         canonical_epoch: Option<u64>,
     },
     PlaylistIndex {
-        delegated: bool,
+        start: Option<sorotte_protocol::PlaylistStart>,
         index: Option<i64>,
         user: Option<String>,
         canonical_epoch: Option<u64>,
@@ -661,11 +661,10 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                     "playlistIndex" => set.playlist_index.take().map(|playlist| {
                         let canonical_epoch = playlist.playlist_epoch();
                         ClientSetCommand::PlaylistIndex {
-                            delegated: playlist
+                            start: playlist
                                 .extra
-                                .get(sorotte_protocol::SOROTTE_DELEGATED_START)
-                                .and_then(Value::as_bool)
-                                == Some(true),
+                                .get(sorotte_protocol::SOROTTE_PLAYLIST_START)
+                                .and_then(|value| serde_json::from_value(value.clone()).ok()),
                             index: playlist.index_value(),
                             user: playlist.user,
                             canonical_epoch,

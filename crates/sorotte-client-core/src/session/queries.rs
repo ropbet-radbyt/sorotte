@@ -488,6 +488,29 @@ impl ClientSession {
         })
     }
 
+    /// The index can arrive just before its initial paused-zero clock.
+    /// Never promote an older selection after a new transport action.
+    pub fn pending_playlist_start(&self) -> Option<sorotte_protocol::PlaylistStart> {
+        self.model
+            .playlist
+            .selection_start
+            .filter(|start| self.playlist_start_is_current(*start))
+    }
+
+    pub(crate) fn playlist_start_is_current(&self, start: sorotte_protocol::PlaylistStart) -> bool {
+        if self.current_room_playlist_canonical_epoch() != Some(start.playlist_epoch) {
+            return false;
+        }
+        let Some(revision) = self.current_room_transport_revision() else {
+            return true;
+        };
+        revision < start.transport_revision
+            || (revision == start.transport_revision
+                && self
+                    .current_room_playstate()
+                    .is_some_and(|state| state.paused == Some(true) && state.position == Some(0.)))
+    }
+
     pub fn current_room_transport_revision(&self) -> Option<u64> {
         let room_name = self.model.room.name.as_deref()?;
         self.model

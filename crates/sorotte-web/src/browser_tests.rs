@@ -118,7 +118,7 @@ fn direct_session_applies_the_room_clock_and_keeps_personal_offset_private() {
             .iter()
             .any(|m| m["State"]["playstate"]["paused"] == false)
     );
-    assert_eq!(call(json!({"op":"undoSeek"})), json!([]));
+    assert_eq!(call(json!({"op":"undoSeek"})), json!({"queued":true}));
     let played = receive(
         json!({"State":{"playstate":{"position":23.01,"paused":false,
         "doSeek":false,"setBy":"Viewer","sorotteTransportRevision":5},
@@ -179,9 +179,9 @@ fn room_actions_keep_server_authority_and_reject_duplicate_or_unsafe_entries() {
     assert_eq!(cmd("select 2")["reply"]["Set"]["playlistIndex"]["index"], 1);
     assert_eq!(cmd("chat Hi")["reply"]["Chat"], "Hi");
     assert_eq!(cmd("offset 2")["offset"], 2.);
+    assert_eq!(cmd("undo")["error"], "There is no seek to undo.");
     for entry in [
         "toggle",
-        "undo",
         "next",
         "shuffleremainingplaylist",
         "shuffleentireplaylist",
@@ -421,7 +421,7 @@ fn only_a_preserved_occurrence_may_retry_an_unconfirmed_completion() {
         let index = receive(
             json!({"Set":{"playlistIndex":{"user":"Peer","index":0,"sorottePlaylistEpoch":6}}}),
         );
-        assert_eq!(index["playlist"]["initiated"], false);
+        assert_eq!(index["playlist"]["legacyEcho"], false);
         let retry = call(json!({"op":"ended","position":100.,"now":3.}));
         if replaced {
             assert_eq!(retry, json!([]));
@@ -674,5 +674,90 @@ fn deleting_a_duplicate_replays_only_when_the_active_occurrence_was_removed() {
         let commands = call(json!({"op":"delete","index":deleted}));
         assert_eq!(commands[0]["Set"]["playlistIndex"]["index"], 0);
         assert_eq!(commands[1]["Set"]["playlistIndex"]["index"] == 0, replay);
+    }
+}
+
+#[test]
+fn remote_play_restarts_only_the_confirmed_terminal_revision() {
+    for (ended, seek_after_end) in [(true, false), (false, false), (true, true)] {
+        join();
+        playlist();
+        receive(json!({"State":{"playstate":{"position":50., "paused":true,
+            "sorotteTransportRevision":7, "sorottePlaylistEnded":ended}}}));
+        if seek_after_end {
+            receive(json!({"State":{"playstate":{"position":23., "paused":true,
+                "doSeek":true, "sorotteTransportRevision":8}}}));
+            receive(json!({"State":{"playstate":{"position":50., "paused":true,
+                "sorotteTransportRevision":7, "sorottePlaylistEnded":true}}}));
+        }
+        let play = call(json!({"op":"transport","position":0.,"seek":false,"now":1.}));
+        let state = &play.as_array().unwrap().last().unwrap()["State"]["playstate"];
+        assert_eq!(state["doSeek"], ended && !seek_after_end);
+        assert_eq!(state["paused"], false);
+        let target = if seek_after_end {
+            23.
+        } else if ended {
+            0.
+        } else {
+            50.
+        };
+        assert_eq!(state["position"], target);
+    }
+}
+
+#[test]
+fn a_queued_undo_has_a_real_relative_seek_anchor_and_an_explicit_result() {
+    join();
+    receive(
+        json!({"State":{"playstate":{"position":12.,"paused":true,"sorotteTransportRevision":4}}}),
+    );
+    let request = |position, relative| {
+        call(json!({"op":"transport","position":position,"seek":true,
+        "roomTime":true,"relative":relative,"now":1.}))
+    };
+    assert_eq!(
+        request(33., false)[0]["State"]["playstate"]["position"],
+        33.
+    );
+    assert_eq!(
+        call(json!({"op":"command","text":"undo","now":1.})),
+        json!({"queued":true})
+    );
+    assert_eq!(request(10., true), json!([]));
+    let ack = receive(
+        json!({"State":{"playstate":{"position":33.,"paused":true,"setBy":"Viewer",
+        "doSeek":true,"sorotteTransportRevision":5,"sorotteAcceptedTransportBase":4,"sorotteAcceptedSeek":33.},
+        "ignoringOnTheFly":{"client":1,"server":3}}}),
+    );
+    assert_eq!(ack["reply"][1]["State"]["playstate"]["position"], 22.);
+}
+
+#[test]
+fn a_parked_player_needs_a_fresh_room_crossing_after_a_pause_or_seek() {
+    for paused in [true, false] {
+        call(json!({"op":"join","name":"Viewer","room":"Movies"}));
+        receive(
+            json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+            "features":{"sharedPlaylists":true,"sorottePlaylistCompletion":true}}}),
+        );
+        configure(5.);
+        playlist();
+        attach();
+        let state = |paused, position, revision| {
+            receive(json!({"State":{"playstate":{
+            "position":position,"paused":paused,"sorotteTransportRevision":revision}}}))
+        };
+        let end = |now| call(json!({"op":"ended","position":100.,"now":now}));
+        state(false, 99., 7);
+        assert!(end(2.)[0]["Set"]["playlistIndex"].is_object());
+        state(paused, 97., 8);
+        assert_eq!(end(3.), json!([]));
+        if paused {
+            assert_eq!(end(9.), json!([]));
+            state(false, 97., 9);
+        }
+        assert_eq!(end(3.9), json!([]));
+        assert!(end(4.1)[0]["Set"]["playlistIndex"].is_object());
+        assert_eq!(end(5.), json!([]));
     }
 }

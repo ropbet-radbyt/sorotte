@@ -97,6 +97,7 @@ pub(crate) fn readiness_syncplay_chat_message(
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StateSyncOptions<'a> {
+    pub(crate) terminal: bool,
     pub(crate) set_by: Option<&'a str>,
     pub(crate) transport_revision: Option<u64>,
     pub(crate) server_ignoring_counter: Option<u32>,
@@ -120,6 +121,11 @@ pub(crate) fn state_sync_message(
         playstate = playstate.with_do_seek(do_seek);
     } else {
         playstate.extra.insert("doSeek".to_owned(), Value::Null);
+    }
+    if paused && options.terminal {
+        playstate
+            .extra
+            .insert(sorotte_protocol::SOROTTE_PLAYLIST_ENDED.into(), true.into());
     }
     if let Some(set_by) = options.set_by {
         playstate = playstate.with_set_by(set_by);
@@ -229,6 +235,7 @@ pub(crate) fn server_feature_list(
         SOROTTE_READINESS_V2: readiness_enabled,
         (sorotte_protocol::SOROTTE_REMOTE_ONLY): readiness_enabled,
         (sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION): true,
+        (sorotte_protocol::SOROTTE_PLAYLIST_START): true,
         SOROTTE_PARTICIPANT_STATUS_V1: true,
         SOROTTE_LARGE_PROTOCOL_FRAMES_V1: true,
         "uiMode": SYNCPLAY_UI_MODE_UNKNOWN,

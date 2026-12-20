@@ -118,7 +118,7 @@ impl Browser {
             }
         };
         let reply = self.run(task)?;
-        if reply.get("error").is_some() {
+        if reply.get("error").is_some() || reply.get("queued").is_some() {
             return Some(reply);
         }
         Some(json!({"reply":reply.get("message").unwrap_or(&reply)}))

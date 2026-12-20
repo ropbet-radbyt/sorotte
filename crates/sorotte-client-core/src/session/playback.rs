@@ -5,15 +5,7 @@ impl ClientSession {
         &mut self,
         target_position: f64,
     ) -> Vec<ClientRuntimeAction> {
-        let previous_position = self
-            .model
-            .playback
-            .local_position
-            .or_else(|| {
-                self.current_room_playstate()
-                    .and_then(|playstate| playstate.position)
-            })
-            .unwrap_or(0.0);
+        let previous_position = self.manual_seek_position().unwrap_or(0.0);
         self.runtime_actions_for_local_seek_with_previous_position(
             target_position,
             previous_position,
@@ -108,20 +100,22 @@ impl ClientSession {
         self.runtime_actions_for_local_seek(baseline_position + offset_seconds)
     }
 
+    fn manual_seek_position(&self) -> Option<f64> {
+        self.model.playback.local_position.or_else(|| {
+            self.current_room_playstate()
+                .and_then(|playstate| playstate.position)
+        })
+    }
+
+    pub(super) fn last_manual_seek_origin(&self) -> Option<f64> {
+        self.model.playlist.last_seek_position_before_manual_seek
+    }
+
     pub fn runtime_actions_for_local_seek_undo(&mut self) -> Vec<ClientRuntimeAction> {
-        let Some(target_position) = self.model.playlist.last_seek_position_before_manual_seek
-        else {
+        let Some(target_position) = self.last_manual_seek_origin() else {
             return Vec::new();
         };
-        let current_position = self
-            .model
-            .playback
-            .local_position
-            .or_else(|| {
-                self.current_room_playstate()
-                    .and_then(|playstate| playstate.position)
-            })
-            .unwrap_or(target_position);
+        let current_position = self.manual_seek_position().unwrap_or(target_position);
         self.runtime_actions_for_local_seek_with_previous_position(
             target_position,
             current_position,

@@ -58,7 +58,7 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
         Vec::new()
     }
 
-    pub fn direct_undo_seek(&mut self) -> Vec<ProtocolMessage> {
+    pub fn direct_undo_seek(&mut self) -> Option<Vec<ProtocolMessage>> {
         self.player.undo_seek(&mut self.session)
     }
 

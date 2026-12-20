@@ -117,6 +117,7 @@ fn participant_status_accepted_barrier_fixture() -> (RuntimePlaybackCoordination
         )
         .media_generation;
     coordination.barrier.accepted_barrier = Some(PlaybackBarrierOperation {
+        playlist_start: None,
         local_media_generation,
         load_intent: MediaLoadIntent::NewPlayback,
         include_start_barrier: true,
@@ -4479,6 +4480,19 @@ fn final_no_loop_natural_completion_publishes_one_bounded_terminal_pause() {
         assert_eq!(terminal.paused, Some(true));
         assert_eq!(terminal.do_seek, Some(false));
         assert_eq!(terminal.transport_revision().unwrap(), Some(9));
+        let end: sorotte_protocol::TerminalCompletion = serde_json::from_value(
+            terminal.extra[sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION].clone(),
+        )
+        .unwrap();
+        assert_eq!(end.playback.room, "room1");
+        assert_eq!(
+            (
+                end.index,
+                end.playlist_epoch,
+                end.playback.transport_revision
+            ),
+            (2, 2, 9)
+        );
         assert!(runtime.pending_natural_playback_completion.is_none());
         assert!(
             !runtime
@@ -8240,6 +8254,7 @@ fn server_enforced_prepare_timeout_action_is_captured_once_for_controller_ui() {
         90.0,
     );
     coordination.barrier.initiated_barrier = Some(PlaybackBarrierOperation {
+        playlist_start: None,
         local_media_generation: plan.media_generation,
         load_intent: MediaLoadIntent::NewPlayback,
         include_start_barrier: true,
@@ -13745,5 +13760,110 @@ fn failed_transport_during_active_recovery_is_temporarily_blocked() {
         assert_eq!(report.phase, TechnicalPlayabilityPhase::TemporarilyBlocked);
         assert_eq!(report.reason, Some(TechnicalBlockCause::Recovery));
         assert_eq!(report.recovery, Some(RecoveryStage::Retrying));
+    }
+}
+
+#[test]
+fn native_participation_consumes_only_a_current_selection_grant_once() {
+    for (revision, paused, position, grant, should_start) in [
+        (5, true, 0., false, false),
+        (4, true, 31., true, true), // New index before the new clock
+        (5, true, 0., true, true),
+        (5, false, 1., true, false),
+        (6, true, 0., true, false),
+        (7, false, 16., true, false),
+    ] {
+        let mut session = barrier_session();
+        session
+            .apply_message_json(
+                r#"{"Set":{"playlistChange":{"files":["one","two"],"sorottePlaylistEpoch":1}}}"#,
+            )
+            .unwrap();
+        session
+            .apply_message_json(r#"{"Set":{"playlistIndex":{"index":0,"sorottePlaylistEpoch":1}}}"#)
+            .unwrap();
+        let mut update = serde_json::json!({"Set":{"playlistIndex":{"index":1, "user":"alice", "sorottePlaylistEpoch":2}}});
+        let scope = sorotte_protocol::PlaylistStart {
+            membership: 11,
+            playlist_epoch: 2,
+            transport_revision: 5,
+        };
+        if grant {
+            update["Set"]["playlistIndex"]["sorottePlaylistStart"] = serde_json::json!(scope);
+        }
+        session.apply_message_json(&update.to_string()).unwrap();
+        session
+            .apply_message_json(
+                &serde_json::json!({"State":{"playstate":{
+                    "position":position, "paused":paused, "sorotteTransportRevision":revision
+                }}})
+                .to_string(),
+            )
+            .unwrap();
+        let mut runtime =
+            ClientRuntime::new(session, DisconnectedPlayer, QueuedRuntimeControl::default());
+        runtime.set_playback_barrier_start_config(PlaybackBarrierStartConfig {
+            policy: Some(PlaybackBarrierPolicy::AllEligible),
+            ..Default::default()
+        });
+        for now in [100., 101.] {
+            runtime.prepare_playback_media_for_room_participation(
+                LogicalMediaId::new("youtube:two").unwrap(),
+                MediaTransportKind::NetworkVod,
+                now,
+            );
+            assert!(runtime.session().pending_playlist_start().is_none());
+        }
+        let requests: Vec<_> = runtime
+            .control()
+            .outbound_messages()
+            .iter()
+            .filter_map(|msg| {
+                let ProtocolMessage::Set(set) = msg else {
+                    return None;
+                };
+                set.set.playback_barrier_v1().ok().flatten()
+            })
+            .collect();
+        assert_eq!(
+            requests.len(),
+            usize::from(should_start),
+            "revision {revision}"
+        );
+        if should_start {
+            assert_eq!(requests[0].playlist_start, Some(scope));
+            assert!(requests[0].prepare.is_some() && requests[0].buffering_policy.is_some());
+            let sent = requests[0].prepare.as_ref().unwrap();
+            let result = sorotte_protocol::PlaybackBarrierRequestResultPayload::retry_later(
+                sent.request_id.clone().unwrap(),
+                sent.request_nonce,
+                1_000,
+            );
+            runtime
+                .session_mut()
+                .apply_protocol_message_at(
+                    ProtocolMessage::set(SetPayload::new().with_playback_barrier_v1(
+                        PlaybackBarrierSetExtension::new().with_request_result(result),
+                    )),
+                    102.,
+                )
+                .unwrap();
+            assert_eq!(
+                runtime.pending_playback_barrier_retry_delay_at(102.),
+                Some(1.)
+            );
+            runtime.session_mut().apply_message_json(
+                r#"{"State":{"playstate":{"position":16,"paused":false,"sorotteTransportRevision":7}}}"#,
+            ).unwrap();
+            runtime.run_pending_playback_barrier_retry_at(104.).unwrap();
+            assert!(
+                runtime
+                    .pending_playback_barrier_retry_delay_at(104.)
+                    .is_none()
+            );
+            assert!(!runtime.control().outbound_messages().iter().any(|msg| {
+                matches!(msg, ProtocolMessage::Set(set) if set.set.playback_barrier_v1().ok().flatten().is_some())
+            }));
+        }
     }
 }

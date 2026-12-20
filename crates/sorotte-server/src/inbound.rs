@@ -231,6 +231,7 @@ impl std::fmt::Debug for ServerSetCommand {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ServerPlaystateCommand {
+    pub(crate) terminal: Option<sorotte_protocol::TerminalCompletion>,
     pub(crate) position: Option<f64>,
     pub(crate) paused: Option<bool>,
     pub(crate) do_seek: Option<bool>,
@@ -545,15 +546,37 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                 .map(|report| ParticipantStatusStateExtension::new().with_report(report));
             let ignoring = state.ignoring_on_the_fly.unwrap_or_default();
             ServerInboundCommand::State(Box::new(ServerStateCommand {
-                playstate: state.playstate.map(|playstate| {
+                playstate: state.playstate.and_then(|playstate| {
                     let transport_revision = playstate.transport_revision().unwrap_or(Some(0));
-                    ServerPlaystateCommand {
+                    // A malformed scoped pause must never become a manual pause.
+                    let terminal = match playstate
+                        .extra
+                        .get(sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION)
+                    {
+                        Some(value) => Some(
+                            serde_json::from_value::<sorotte_protocol::TerminalCompletion>(
+                                value.clone(),
+                            )
+                            .ok()?,
+                        ),
+                        None => None,
+                    };
+                    if let Some(end) = &terminal
+                        && (playstate.paused != Some(true)
+                            || playstate.do_seek != Some(false)
+                            || !playstate.position.is_some_and(|p| p.is_finite() && p >= 0.)
+                            || transport_revision != Some(end.playback.transport_revision))
+                    {
+                        return None;
+                    }
+                    Some(ServerPlaystateCommand {
+                        terminal,
                         position: playstate.position,
                         paused: playstate.paused,
                         do_seek: playstate.do_seek,
                         set_by: playstate.set_by,
                         transport_revision,
-                    }
+                    })
                 }),
                 ping: state.ping.map(|ping| ServerPingCommand {
                     latency_calculation: ping.latency_calculation,

@@ -197,6 +197,7 @@ pub(crate) struct Browser {
     pub viewer: crate::Viewer,
     controller_destination: Option<String>,
     completion_receipts: bool,
+    scoped_starts: bool,
     switching_to: Option<String>,
     switch_clock: Option<Message>,
     forward_delay: f64,
@@ -216,6 +217,7 @@ impl Default for Browser {
             viewer: crate::Viewer::default(),
             controller_destination: None,
             completion_receipts: false,
+            scoped_starts: false,
             switching_to: None,
             switch_clock: None,
             forward_delay: 0.0,
@@ -433,7 +435,13 @@ impl Browser {
                 initiate,
                 now,
             } => {
-                self.attach(file, streaming, youtube, initiate, now);
+                self.attach(
+                    file,
+                    streaming,
+                    youtube,
+                    !self.scoped_starts && initiate,
+                    now,
+                );
                 if let Some((_, file)) = &mut self.viewer.binding {
                     file.path = key;
                 }
@@ -503,12 +511,16 @@ impl Browser {
                 self.runtime.run_initial_readiness_intent(true).ok()?;
                 json!(self.runtime.drain_direct_messages())
             }
-            Request::UndoSeek => json!(self.runtime.direct_undo_seek()),
+            Request::UndoSeek => match self.runtime.direct_undo_seek() {
+                Some(messages) if messages.is_empty() => json!({"queued": true}),
+                Some(messages) => json!(messages),
+                None => json!({"error":"There is no seek to undo."}),
+            },
             Request::Ended { position, now } => {
                 let Some((generation, file)) = self.viewer.binding.as_ref() else {
                     return Some(json!([]));
                 };
-                if self.viewer.completion_sent
+                if self.viewer.completed_at.is_some()
                     || *generation != session.playlist_playback_reset_generation()
                     || self.canonical_position(now) < position
                     || session.local_can_control() != Some(true)
@@ -528,7 +540,7 @@ impl Browser {
                 {
                     return Some(json!([]));
                 }
-                self.viewer.completion_sent = true;
+                self.viewer.completed_at = Some(position);
                 let revision = session.current_room_transport_revision();
                 let terminal = position;
                 if session
@@ -548,10 +560,8 @@ impl Browser {
                     .request_direct_advance_after_completion()
                     .ok()?;
                 let messages = self.runtime.drain_direct_messages();
-                // A terminal pause (no successor) is a State, with no index
-                // receipt. A strict append can introduce a new successor.
-                self.viewer.completion_revision = revision.filter(|_| self.completion_receipts
-                    && messages.iter().any(|message| matches!(message, Message::Set(msg) if msg.set.playlist_index.is_some())));
+                // Advances and terminal pauses share one conditional receipt.
+                self.viewer.completion_revision = revision.filter(|_| self.completion_receipts);
                 json!(messages)
             }
             Request::Shuffle { all } => json!(self.runtime.direct_shuffle(all)),
@@ -832,13 +842,16 @@ impl Browser {
             return Some(json!(frame));
         }
         if let Message::Hello(msg) = &frame {
-            self.completion_receipts = msg
-                .hello
-                .features
-                .as_ref()
-                .and_then(|f| f.get(sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION))
-                .and_then(Value::as_bool)
-                == Some(true);
+            let supports = |key: &str| {
+                msg.hello
+                    .features
+                    .as_ref()
+                    .and_then(|features| features.get(key))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            };
+            self.completion_receipts = supports(sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION);
+            self.scoped_starts = supports(sorotte_protocol::SOROTTE_PLAYLIST_START);
         }
         let old_room = self.runtime.session().room().map(str::to_owned);
         if let Message::Set(msg) = &frame
@@ -929,6 +942,7 @@ impl Browser {
                     "controlled": session.room().is_some_and(ClientSession::is_controlled_room_name),
                     "chat": caps.chat,
                     "sharedPlaylists": caps.shared_playlists,
+                    "scopedStarts": self.scoped_starts,
                     "sorottePlexPlaylistUris": caps.plex_playlist_uris,
                     "readiness": session.server_readiness_supported(),
                     "maxChatMessageLength": session.chat_config().max_chat_message_length,
@@ -1005,16 +1019,19 @@ impl Browser {
                         p.index
                     });
                     let reset = reset != session.playlist_playback_reset_generation();
-                    let initiated = set.playlist_index.as_ref().is_some_and(|update| {
-                        update.user.is_some()
-                            && update.user.as_deref() == session.username()
-                            && update.index_value() == index
-                            && index.is_some()
-                            && (reset || index != previous_index)
-                    });
+                    // Legacy servers lack selection grants. The adapter must
+                    // also correlate the echo with a pending local request.
+                    let legacy_echo = !self.scoped_starts
+                        && set.playlist_index.as_ref().is_some_and(|update| {
+                            update.user.is_some()
+                                && update.user.as_deref() == session.username()
+                                && update.index_value() == index
+                                && index.is_some()
+                                && (reset || index != previous_index)
+                        });
                     // Wait for the matching clock after a rejected end. A
                     // filename cannot distinguish replay or duplicate rows.
-                    if self.viewer.completion_sent
+                    if self.viewer.completed_at.is_some()
                         && !reset
                         && let Some(retry) = set
                             .playlist_index
@@ -1030,7 +1047,7 @@ impl Browser {
                     {
                         self.viewer.retry_revision = Some(retry.transport_revision);
                     }
-                    // A legacy server or terminal pause has no index retry receipt.
+                    // A legacy server has no conditional retry receipt.
                     if !reset
                         && self.viewer.completion_revision.is_none()
                         && index == previous_index
@@ -1038,11 +1055,11 @@ impl Browser {
                         && new.files.len() > old.files.len()
                         && new.files.starts_with(&old.files)
                     {
-                        self.viewer.completion_sent = false;
+                        self.viewer.completed_at = None;
                     }
                     event["indexSnapshot"] = json!(set.playlist_index.is_some());
                     event["listSnapshot"] = json!(set.playlist_change.is_some());
-                    event["playlist"] = json!({"items": rows, "index": index, "reset":reset, "initiated":initiated});
+                    event["playlist"] = json!({"items": rows, "index": index, "reset":reset, "legacyEcho":legacy_echo});
                 }
             }
             Message::List(_) => {
@@ -1077,11 +1094,25 @@ impl Browser {
                     && let Some(p) = session.current_room_playstate()
                     && let (Some(position), Some(paused)) = (p.position, p.paused)
                 {
-                    if let Some(revision) = self.viewer.retry_revision.take()
-                        && !paused
-                        && session.current_room_transport_revision() == Some(revision)
-                    {
-                        self.viewer.completion_sent = false;
+                    let revision = session.current_room_transport_revision();
+                    let retry = self
+                        .viewer
+                        .retry_revision
+                        .take()
+                        .is_some_and(|r| Some(r) == revision && !paused);
+                    // A positive offset can leave the decoder parked at EOF
+                    // throughout a rewind. A new room boundary crossing must
+                    // still be observed before the next end can be sent.
+                    let rewound = self.viewer.completed_at.is_some_and(|end| position < end)
+                        && revision
+                            .zip(self.viewer.completion_revision)
+                            .is_some_and(|(new, old)| new > old);
+                    if retry || rewound {
+                        self.viewer.completed_at = None;
+                        self.viewer.completion_revision = None;
+                        if rewound {
+                            self.viewer.ended_at = None;
+                        }
                     }
                     self.forward_delay = if paused {
                         0.0

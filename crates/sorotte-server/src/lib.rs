@@ -815,6 +815,7 @@ struct RoomParticipantStatusScope {
     // Earliest transport revision connected to this one solely by edits
     // preserving the selected occurrence. All other transitions break the chain.
     retained_since: Option<u64>,
+    terminal: bool,
     media_generation: u64,
     transport_revision: u64,
 }
@@ -823,6 +824,7 @@ impl Default for RoomParticipantStatusScope {
     fn default() -> Self {
         Self {
             retained_since: None,
+            terminal: false,
             media_generation: 1,
             transport_revision: 1,
         }

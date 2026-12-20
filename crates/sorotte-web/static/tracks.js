@@ -186,7 +186,7 @@ function styled(video, entry) {
 
 export function createTracks() {
     const audio = el("audioTrack"), subtitles = el("subtitleTrack");
-    let video, controller, selected, defaultAudio, style;
+    let video, controller, selected, defaultAudio, style, picker;
     function close() {
         controller?.abort();
         style?.close();
@@ -276,11 +276,17 @@ export function createTracks() {
                 }
             }).catch(() => { /* External and native tracks remain available. */ });
         }
+        // The input survives a player replacement, including while the
+        // system file picker is still open. Check ownership before any read.
+        el("subtitleFile").onclick = () => { picker = signal; };
+        el("subtitleFile").oncancel = () => { picker = null; };
         el("addSubtitle").onclick = () => el("subtitleFile").click();
         el("subtitleFile").onchange = async event => {
             const file = event.target.files[0];
             event.target.value = "";
-            if (!file) return;
+            const owner = picker;
+            picker = null;
+            if (!file || signal.aborted || (owner && owner !== signal)) return;
             try {
                 if (/\.sup$/i.test(file.name)) {
                     if (file.size > 64 * 1024 * 1024) throw Error();

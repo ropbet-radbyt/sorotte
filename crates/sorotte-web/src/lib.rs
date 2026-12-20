@@ -38,7 +38,7 @@ struct Viewer {
     attached: bool,
     binding: Option<(u64, LocalFileUpdate)>,
     initiated: bool,
-    completion_sent: bool,
+    completed_at: Option<f64>,
     completion_revision: Option<u64>,
     retry_revision: Option<u64>,
     ended_at: Option<f64>,
@@ -89,7 +89,7 @@ impl browser::Browser {
         self.viewer = Viewer {
             youtube,
             attached: true,
-            initiated: initiate,
+            initiated: initiate || self.runtime.session().pending_playlist_start().is_some(),
             binding: Some((
                 self.runtime.session().playlist_playback_reset_generation(),
                 physical,

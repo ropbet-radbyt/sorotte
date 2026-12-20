@@ -481,6 +481,10 @@ impl ServerRuntime {
             self.participant_status_snapshot_for_client_at(client_id, now_seconds);
         let transport_revision = self.transport_authority_revision_for_room(&room);
         let ping_timestamp = self.record_ping_challenge(client_id, now_seconds);
+        let terminal = self
+            .room_participant_status_scopes
+            .get(&room)
+            .is_some_and(|s| s.terminal);
         let build_message = |participant_status| {
             state_sync_message(
                 position,
@@ -489,6 +493,7 @@ impl ServerRuntime {
                 StateSyncOptions {
                     set_by,
                     transport_revision,
+                    terminal,
                     client_latency_calculation: pending_client_latency,
                     client_ignoring_counter: pending_client_ignoring,
                     server_rtt_seconds,
@@ -740,6 +745,7 @@ impl ServerRuntime {
             .filter(|generation| *generation > 0)
             .unwrap_or_else(|| scope.media_generation.saturating_add(1));
         scope.retained_since = None;
+        scope.terminal = false;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
     }
@@ -751,6 +757,7 @@ impl ServerRuntime {
             .entry(room.to_owned())
             .or_default();
         scope.retained_since = None;
+        scope.terminal = false;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
     }
@@ -1916,6 +1923,10 @@ impl ServerRuntime {
             StateSyncOptions {
                 set_by,
                 transport_revision,
+                terminal: room
+                    .as_ref()
+                    .and_then(|r| self.room_participant_status_scopes.get(r))
+                    .is_some_and(|s| s.terminal),
                 server_ignoring_counter: Some(server_ignoring_counter),
                 client_latency_calculation: pending_client_latency,
                 client_ignoring_counter: pending_client_ignoring,
