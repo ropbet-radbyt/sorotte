@@ -39,6 +39,7 @@ pub struct ServerCapabilities {
     pub shared_playlists: bool,
     pub playlist_edit_ids: bool,
     pub playlist_completion: bool,
+    pub file_completion: bool,
     pub playlist_start: bool,
     pub managed_rooms: bool,
     pub media_match: bool,

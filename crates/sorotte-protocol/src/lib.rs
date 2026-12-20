@@ -92,6 +92,8 @@ pub const SOROTTE_PLAYLIST_EDIT_ID: &str = "sorottePlaylistEditId";
 pub const SOROTTE_PLAYLIST_REJECTED: &str = "sorottePlaylistRejected";
 /// Present only on a natural completion, alongside the selected index and epoch.
 pub const SOROTTE_PLAYLIST_COMPLETION: &str = "sorottePlaylistCompletion";
+/// A natural pause in a room without a playlist carries a PlaybackScope.
+pub const SOROTTE_FILE_COMPLETION: &str = "sorotteFileCompletion";
 /// A spectator may answer a controller decision without joining the gate.
 pub const SOROTTE_AWAITING_DECISION: &str = "sorotteAwaitingDecision";
 /// The server accepted a natural terminal pause at this clock revision.

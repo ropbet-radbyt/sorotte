@@ -229,9 +229,15 @@ impl std::fmt::Debug for ServerSetCommand {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TerminalPause {
+    Playlist(sorotte_protocol::TerminalCompletion),
+    File(sorotte_protocol::PlaybackScope),
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ServerPlaystateCommand {
-    pub(crate) terminal: Option<sorotte_protocol::TerminalCompletion>,
+    pub(crate) terminal: Option<TerminalPause>,
     pub(crate) followup: Option<sorotte_protocol::PlaybackScope>,
     pub(crate) position: Option<f64>,
     pub(crate) paused: Option<bool>,
@@ -550,25 +556,37 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                 playstate: state.playstate.and_then(|playstate| {
                     let transport_revision = playstate.transport_revision().unwrap_or(Some(0));
                     // A malformed scoped pause must never become a manual pause.
-                    let terminal = match playstate
-                        .extra
-                        .get(sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION)
-                    {
-                        Some(value) => Some(
-                            serde_json::from_value::<sorotte_protocol::TerminalCompletion>(
-                                value.clone(),
-                            )
-                            .ok()?,
-                        ),
-                        None => None,
+                    let terminal = match (
+                        playstate
+                            .extra
+                            .get(sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION),
+                        playstate
+                            .extra
+                            .get(sorotte_protocol::SOROTTE_FILE_COMPLETION),
+                    ) {
+                        (Some(value), None) => {
+                            let end = serde_json::from_value(value.clone()).ok()?;
+                            Some(TerminalPause::Playlist(end))
+                        }
+                        (None, Some(value)) => {
+                            let scope = serde_json::from_value(value.clone()).ok()?;
+                            Some(TerminalPause::File(scope))
+                        }
+                        (None, None) => None,
+                        _ => return None,
                     };
-                    if let Some(end) = &terminal
-                        && (playstate.paused != Some(true)
+                    if let Some(end) = &terminal {
+                        let scope = match end {
+                            TerminalPause::File(scope) => scope,
+                            TerminalPause::Playlist(end) => &end.playback,
+                        };
+                        if playstate.paused != Some(true)
                             || playstate.do_seek != Some(false)
                             || !playstate.position.is_some_and(|p| p.is_finite() && p >= 0.)
-                            || transport_revision != Some(end.playback.transport_revision))
-                    {
-                        return None;
+                            || transport_revision != Some(scope.transport_revision)
+                        {
+                            return None;
+                        }
                     }
                     let followup = match playstate
                         .extra

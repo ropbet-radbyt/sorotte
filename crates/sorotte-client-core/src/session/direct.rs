@@ -14,6 +14,8 @@ pub struct DirectPlayback {
 
 struct DirectTransport {
     receipt: TransportReceipt,
+    // Visible to a queued Undo, committed to session history only on admission.
+    seek_origin: Option<f64>,
     room: Option<String>,
     playlist_epoch: Option<u64>,
     generation: u64,
@@ -66,31 +68,48 @@ impl DirectPlayback {
             })
     }
 
-    /// Resolve a toggle before considering EOF. A decoder can only supply
-    /// replay evidence when the room has no playlist end confirmations.
+    fn confirmed_end(&self, session: &ClientSession) -> bool {
+        self.terminal_revision.is_some()
+            && self.terminal_revision == session.current_room_transport_revision()
+    }
+
+    /// A decoder can supply replay evidence on older servers. A remote
+    /// at an unconfirmed file boundary must ask for an explicit seek.
     pub(crate) fn request_pause(
         &mut self,
         session: &mut ClientSession,
         paused: Option<bool>,
         local_end: Option<f64>,
         clock: f64,
-    ) -> Vec<ProtocolMessage> {
+    ) -> Option<Vec<ProtocolMessage>> {
         let previous = self.desired_pause(session);
         let pause = paused.or_else(|| previous.map(|value| !value));
-        let legacy_replay = previous == Some(true)
+        let resume = previous == Some(true)
             && pause == Some(false)
-            && self.current_intent(session).is_none()
-            && (!session
-                .server_capabilities()
-                .is_some_and(|caps| caps.playlist_completion)
-                || session
-                    .current_room_playlist()
-                    .is_none_or(|list| list.files.is_empty()))
+            && self.current_intent(session).is_none();
+        let file_only = session
+            .current_room_playlist()
+            .is_none_or(|list| list.files.is_empty());
+        let supported = session.server_capabilities().is_some_and(|caps| {
+            if file_only {
+                caps.file_completion
+            } else {
+                caps.playlist_completion
+            }
+        });
+        let legacy_replay = resume
+            && !supported
             && local_end.is_some_and(|end| {
                 end > 0. && clock >= end && session.duration_can_complete_selection(end)
             });
+        if file_only && resume && !legacy_replay && !self.confirmed_end(session) {
+            let boundary = session.selection_end_position(0.);
+            if boundary > 0. && clock >= boundary {
+                return None;
+            }
+        }
         let position = if legacy_replay { 0. } else { clock };
-        self.request(session, position, legacy_replay, pause, clock)
+        Some(self.request(session, position, legacy_replay, pause, clock))
     }
 
     pub fn barrier_phase(
@@ -167,8 +186,13 @@ impl DirectPlayback {
             && let Some(pending) = self.pending.take()
             && pending.current(session)
             && acknowledgement.is_some_and(|r| r.admitted(session))
-            && (pending.followup_seek.is_some() || pending.followup_pause.is_some())
         {
+            if let Some(position) = pending.seek_origin {
+                session.record_seek_origin(position);
+            }
+            if pending.followup_seek.is_none() && pending.followup_pause.is_none() {
+                return messages;
+            }
             let clock = session
                 .current_room_playstate_at(now)
                 .and_then(|p| p.position)
@@ -216,7 +240,10 @@ impl DirectPlayback {
             pending.followup_seek = pending.previous_followup_seek.take();
             return Some(Vec::new());
         }
-        let position = session.last_manual_seek_origin()?;
+        let position = self
+            .current_intent(session)
+            .and_then(|p| p.seek_origin)
+            .or_else(|| session.last_manual_seek_origin())?;
         Some(self.request(session, position, true, None, clock))
     }
 
@@ -257,9 +284,7 @@ impl DirectPlayback {
         let previous = state.and_then(|p| p.paused);
         // Use the accepted endpoint, never the duration of an alternate
         // copy. A clamped skip must not replace replay or seek undo history.
-        let ended = previous == Some(true)
-            && self.terminal_revision.is_some()
-            && self.terminal_revision == session.current_room_transport_revision();
+        let ended = previous == Some(true) && self.confirmed_end(session);
         if ended
             && seek
             && pause.is_none()
@@ -289,8 +314,7 @@ impl DirectPlayback {
             return messages;
         }
         let state = if seek || replay {
-            let actions =
-                session.runtime_actions_for_local_seek_with_previous_position(position, clock);
+            let actions = session.stage_manual_seek(position);
             session.causal_state_for_local_seek_actions(&actions, change)
         } else {
             change.map(|paused| session.local_transport_state(position, paused, false))
@@ -305,6 +329,7 @@ impl DirectPlayback {
             {
                 self.last_receipt = Some(receipt);
                 self.pending = Some(DirectTransport {
+                    seek_origin: receipt.is_seek.then_some(clock),
                     receipt,
                     room: session.room().map(str::to_owned),
                     playlist_epoch: session.current_room_playlist_canonical_epoch(),
@@ -313,6 +338,9 @@ impl DirectPlayback {
                     followup_seek: None,
                     previous_followup_seek: None,
                 });
+            } else if (seek || replay) && session.current_room_transport_revision().is_none() {
+                // Legacy servers have no admission receipts.
+                session.record_seek_origin(clock);
             }
             messages.push(ProtocolMessage::state(state));
         }

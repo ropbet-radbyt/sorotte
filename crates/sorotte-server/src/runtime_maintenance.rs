@@ -672,6 +672,7 @@ impl ServerRuntime {
             &[("membership-epoch", membership_epoch)],
         );
         let session = self.sessions.remove(client_id)?;
+        self.retire_abandoned_file_end(&session.room);
         self.playback_barrier_fenced_clients.remove(client_id);
         let _ = self
             .room_roster
@@ -734,6 +735,24 @@ impl ServerRuntime {
             && retained_room != Some(room)
         {
             self.participant_status_snapshot_cache.remove(room);
+        }
+    }
+
+    pub(crate) fn retire_abandoned_file_end(&mut self, room: &str) {
+        if self
+            .room_participant_status_scopes
+            .get(room)
+            .is_some_and(|s| s.terminal)
+            && self
+                .room_playlists
+                .get(room)
+                .is_none_or(|list| list.files.is_empty())
+            && !self
+                .sessions
+                .values()
+                .any(|peer| peer.room == room && peer.file.is_some())
+        {
+            self.advance_transport_authority_revision(room);
         }
     }
 

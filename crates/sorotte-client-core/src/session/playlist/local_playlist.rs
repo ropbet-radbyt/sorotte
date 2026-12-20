@@ -94,12 +94,7 @@ impl ClientSession {
             return None;
         }
 
-        let mut playstate = self.with_current_transport_revision(
-            PlaystatePayload::new()
-                .with_position(terminal_position_seconds)
-                .with_paused(true)
-                .with_do_seek(false),
-        );
+        let mut playstate = self.terminal_playstate(terminal_position_seconds);
         if let Some((playback, playlist_epoch)) = self
             .playback_scope()
             .zip(self.current_room_playlist_canonical_epoch())

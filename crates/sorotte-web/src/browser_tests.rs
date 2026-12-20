@@ -1119,3 +1119,152 @@ fn a_skip_at_a_confirmed_end_preserves_replay_and_undo() {
         assert_eq!(sample["paused"], false);
     }
 }
+
+#[test]
+fn a_rejected_seek_never_creates_or_replaces_undo_history() {
+    for accepted in [false, true] {
+        join();
+        playlist();
+        let seek = |position| {
+            call(json!({"op":"transport","position":position,"seek":true,"roomTime":true,"now":1.}))
+        };
+        receive(
+            json!({"State":{"playstate":{"position":11.,"paused":true,"sorotteTransportRevision":3}}}),
+        );
+        if accepted {
+            seek(22.);
+            receive(
+                json!({"State":{"playstate":{"position":22.,"paused":true,"doSeek":true,
+              "setBy":"Viewer","sorotteTransportRevision":4,"sorotteAcceptedTransportBase":3,"sorotteAcceptedSeek":22.},
+              "ignoringOnTheFly":{"client":1,"server":2}}}),
+            );
+        }
+        seek(41.);
+        receive(
+            json!({"State":{"playstate":{"position":35.,"paused":true,"doSeek":true,
+            "setBy":"Peer","sorotteTransportRevision":5,"sorotteAcceptedSeek":null},
+            "ignoringOnTheFly":{"server":3}}}),
+        );
+        let undo = call(json!({"op":"undoSeek","now":1.}));
+        if accepted {
+            assert_eq!(undo[0]["State"]["playstate"]["position"], 11.);
+        } else {
+            assert!(undo["error"].is_string());
+        }
+    }
+}
+
+#[test]
+fn file_completion_rearms_only_after_an_accepted_rewind_even_with_a_parked_decoder() {
+    for supported in [false, true] {
+        join_with_features(json!({"sharedPlaylists":true, "sorotteFileCompletion":supported}));
+        configure(12.);
+        receive(json!({"List":{"Movies":{
+            "Host":{"file":{"name":"One.webm","duration":50.}},
+            "Viewer":{"file":{"name":"Alt.webm","duration":38.}}
+        }}}));
+        attach();
+        let state = |paused, position, revision| {
+            receive(json!({"State":{"playstate":{
+            "position":position,"paused":paused,"sorotteTransportRevision":revision}}}))
+        };
+        let end = |now| call(json!({"op":"ended","position":38.,"now":now}));
+        state(false, 48., 7);
+        assert_eq!(end(2.), json!([]));
+        let first = end(3.1);
+        let sample = &first.as_array().unwrap().last().unwrap()["State"]["playstate"];
+        assert_eq!(sample["position"], 50.);
+        assert_eq!(sample["paused"], true);
+        assert_eq!(sample["sorotteFileCompletion"].is_object(), supported);
+        if supported {
+            assert_eq!(sample["sorotteFileCompletion"]["transportRevision"], 7);
+        }
+        state(false, 48., 7);
+        assert_eq!(end(5.), json!([]));
+        // A legacy pause is a regular transport command. Its counter
+        // must be acknowledged before the player will adopt later states.
+        if supported {
+            state(true, 50., 8);
+        } else {
+            let counter =
+                &first.as_array().unwrap().last().unwrap()["State"]["ignoringOnTheFly"]["client"];
+            receive(
+                json!({"State":{"playstate":{"position":50.,"paused":true,"sorotteTransportRevision":8},
+                "ignoringOnTheFly":{"client":counter,"server":3}}}),
+            );
+        }
+        state(true, 48., 9);
+        assert_eq!(end(6.), json!([]));
+        state(false, 48., 10);
+        assert_eq!(end(2.9), json!([]));
+        let second = end(3.1);
+        assert_eq!(
+            second.as_array().unwrap().last().unwrap()["State"]["playstate"]["position"],
+            50.
+        );
+        assert_eq!(end(5.), json!([]));
+    }
+}
+
+#[test]
+fn a_file_only_remote_replays_only_a_confirmed_end_on_the_current_revision() {
+    for rewind in [false, true] {
+        join_with_features(json!({"sharedPlaylists":true,"sorotteFileCompletion":true}));
+        receive(json!({"State":{"playstate":{"position":50., "paused":true,
+            "sorotteTransportRevision":8,"sorottePlaylistEnded":true}}}));
+        if rewind {
+            receive(
+                json!({"State":{"playstate":{"position":48., "paused":true,"doSeek":true,
+                "sorotteTransportRevision":9}}}),
+            );
+        }
+        let play = call(json!({"op":"transport","position":0.,"seek":false,"now":1.}));
+        let state = &play.as_array().unwrap().last().unwrap()["State"]["playstate"];
+        assert_eq!(state["paused"], false);
+        assert_eq!(state["doSeek"], !rewind);
+        assert_eq!(state["position"], if rewind { 48. } else { 0. });
+    }
+}
+
+#[test]
+fn a_legacy_seek_still_has_undo_and_a_scoped_end_requires_a_revision() {
+    join_with_features(json!({"sharedPlaylists":true,"sorotteFileCompletion":true}));
+    attach();
+    receive(json!({"State":{"playstate":{"position":15.,"paused":false}}}));
+    assert_eq!(
+        call(json!({"op":"ended","position":15.,"now":1.})),
+        json!([])
+    );
+    let seek = call(json!({"op":"transport","position":21.,"seek":true,"roomTime":true,"now":1.}));
+    assert_eq!(seek[0]["State"]["playstate"]["position"], 21.);
+    let undo = call(json!({"op":"undoSeek","now":1.}));
+    assert_eq!(undo[0]["State"]["playstate"]["position"], 15.);
+}
+
+#[test]
+fn an_unconfirmed_file_boundary_needs_an_explicit_seek_or_legacy_decoder_end() {
+    for supported in [false, true] {
+        join_with_features(json!({"sharedPlaylists":true,"sorotteFileCompletion":supported}));
+        receive(json!({"List":{"Movies":{"Host":{"file":{"name":"One.webm","duration":50.}}}}}));
+        receive(
+            json!({"State":{"playstate":{"position":50., "paused":true,"sorotteTransportRevision":7}}}),
+        );
+        let mut play = json!({"op":"transport","position":0.,"seek":false,"now":1.});
+        assert!(
+            call(play.clone())["error"]
+                .as_str()
+                .unwrap()
+                .contains("/seek 0")
+        );
+        if supported {
+            play["seek"] = true.into();
+        } else {
+            play["ended"] = 50.into();
+        }
+        let restart = call(play);
+        let sample = &restart.as_array().unwrap().last().unwrap()["State"]["playstate"];
+        assert_eq!(sample["doSeek"], true);
+        assert_eq!(sample["position"], 0.);
+        assert_eq!(sample["paused"], supported);
+    }
+}

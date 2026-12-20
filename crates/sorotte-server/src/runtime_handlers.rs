@@ -801,6 +801,71 @@ impl ServerRuntime {
             && playback.transport_revision != 0
     }
 
+    // An ordinary paused clock has no EOF in flight. Withdrawing the
+    // previous row's file after a clear must not stale a fresh room seek.
+    fn file_change_retires_playback(
+        &self,
+        session: &ServerSession,
+        file: Option<&ServerSharedFile>,
+    ) -> bool {
+        let room = &session.room;
+        if session.file.as_ref() == file
+            || self
+                .room_playlists
+                .get(room)
+                .is_some_and(|list| !list.files.is_empty())
+        {
+            return false;
+        }
+        let clock = self.room_playback_state(room);
+        let ended = self
+            .room_participant_status_scopes
+            .get(room)
+            .is_some_and(|s| s.terminal);
+        if session.file.is_some() {
+            return ended || !clock.paused;
+        }
+        // Another player can open a copy of the ended video. Only a
+        // longer duration disproves the existing boundary.
+        ended
+            && file
+                .and_then(|f| f.duration)
+                .is_some_and(|d| d > clock.position + 0.001)
+    }
+
+    // A file-only room has no selected row. Only a player sharing media
+    // can finish it, at the longest known boundary, never at a shorter
+    // alternate copy's endpoint. Membership and revision fence delayed EOF.
+    fn valid_file_completion(
+        &self,
+        session: &ServerSession,
+        scope: &sorotte_protocol::PlaybackScope,
+        end: Option<f64>,
+    ) -> bool {
+        let room = &session.room;
+        if !self.current_playback_membership(session, scope)
+            || self.room_playback_state(room).paused
+            || self
+                .room_playlists
+                .get(room)
+                .is_some_and(|list| !list.files.is_empty())
+            || session
+                .file
+                .as_ref()
+                .and_then(|f| f.duration)
+                .is_none_or(|d| d <= 0.)
+        {
+            return false;
+        }
+        let longest = self
+            .sessions
+            .values()
+            .filter(|peer| &peer.room == room)
+            .filter_map(|peer| peer.file.as_ref()?.duration)
+            .fold(0_f64, f64::max);
+        end.is_some_and(|position| (position - longest).abs() <= 0.001)
+    }
+
     // A spectator cannot prepare media. Prefer an active, authorized player
     // and use stable membership order to pick exactly one. The selector's
     // username stays on the index for all peers, including the delegate.
@@ -1189,6 +1254,7 @@ impl ServerRuntime {
                         self.local_time_for_wall_sample(now_seconds)
                             + SERVER_STATE_INTERVAL_SECONDS,
                     );
+                    self.retire_abandoned_file_end(&previous_room);
                     self.cleanup_room_if_empty(&previous_room)?;
 
                     let room_set_by = room_playback.set_by.clone();
@@ -1285,6 +1351,9 @@ impl ServerRuntime {
                     let Some(file_update) = file.take() else {
                         continue;
                     };
+                    if self.file_change_retires_playback(&session, file_update.as_ref()) {
+                        self.advance_transport_authority_revision(&session.room);
+                    }
                     session.file = file_update.clone();
                     self.sessions.insert(client_id.to_owned(), session.clone());
                     // A file transition retires the prior player sample for
@@ -1571,7 +1640,7 @@ impl ServerRuntime {
                                 scope.retained_since = previous
                                     .retained_since
                                     .or(Some(previous.transport_revision));
-                                scope.terminal = previous.terminal;
+                                scope.terminal = previous.terminal && canonical_index.is_some();
                                 scope.pending_start = previous.pending_start;
                             }
                             self.clear_participant_status_for_room(&session.room);
@@ -2126,7 +2195,7 @@ impl ServerRuntime {
         };
 
         self.ensure_room_state(&session.room);
-        if let Some(end) = &playstate.terminal {
+        if let Some(inbound::TerminalPause::Playlist(end)) = &playstate.terminal {
             let playlist = self.room_playlist_state(&session.room);
             let expected = ServerPlaylistIndexPrecondition::Expected {
                 index: end.index,
@@ -2154,7 +2223,15 @@ impl ServerRuntime {
             .transport_revision
             .is_none_or(|revision| revision != 0 && Some(revision) == current_transport_revision);
         let valid = match &playstate.followup {
-            None => current,
+            None => {
+                current
+                    && match &playstate.terminal {
+                        Some(inbound::TerminalPause::File(scope)) => {
+                            self.valid_file_completion(&session, scope, playstate.position)
+                        }
+                        _ => true,
+                    }
+            }
             Some(scope) => {
                 playstate.terminal.is_none()
                     && playstate.transport_revision == Some(scope.transport_revision)
@@ -2220,8 +2297,8 @@ impl ServerRuntime {
         let automatic_v2_transport_owner = if !v2_transport_change {
             None
         } else if playstate.terminal.is_some() {
-            // The final-row pause already passed the playing, membership,
-            // playlist and revision checks above. A separate readiness
+            // The terminal pause already passed the playing, membership,
+            // media and revision checks above. A separate readiness
             // sample may still describe the seek that reached the end.
             Some(RoomPauseOwner::EndOfPlaylist)
         } else {

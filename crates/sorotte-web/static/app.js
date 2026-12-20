@@ -83,7 +83,8 @@ function applyPlaybackPreferences(previous) {
         if (Number(previous.offset || 0) !== Number(preferences.offset)) player.realign();
     }
 }
-let legacyStart, phaseTimer, receivedPlaylist = false;
+let legacyStart, phaseTimer, resumeCopy, awaitingRoster;
+const clearedFiles = new Map();
 // Room edits and clock updates are separate WebSocket messages. The sender
 // can receive both after the other viewers have already seen the new order.
 let pendingEdit = null;
@@ -278,7 +279,7 @@ el("controllerForm").onsubmit = event => {
 };
 
 function setControls() {
-    const active = connected() && (remote ? [...members.values()].some(member => member.file) : Boolean(player.media));
+    const active = connected() && (remote ? sharedFiles().length > 0 : Boolean(player.media) && !resumeCopy);
     const ready = Boolean(members.get(identity.name)?.isReady);
     el("ready").textContent = ready ? "Ready ✓" : "Ready";
     el("ready").setAttribute("aria-pressed", String(ready));
@@ -308,13 +309,14 @@ function setControls() {
 }
 
 function shareMedia() {
-    if (!connected() || !player.media) return;
+    if (!connected() || !player.media || resumeCopy) return;
     const { name, size } = player.media;
     send(call("publish", { file: { name, size, duration: player.video.duration } }));
     requestRoster();
 }
 
-function openMedia(media) {
+function openMedia(media, { replay = false } = {}) {
+    resumeCopy = null;
     if (!media.automatic) cancelLookup();
     note("");
     dragging = false;
@@ -325,7 +327,9 @@ function openMedia(media) {
     el("usingSource").textContent = media.youtube ? "YouTube · Use the room controls below the video to play, pause and seek." :
         media.plex ? (media.transcoding ? "Plex · Converting" : "Plex") : media.folder ? "Local · " + media.folder : "Local file";
     el("status").textContent = "Opening video…";
-    if (player.media && connected()) send(call("publish"));
+    // Reopening the same decoder after EOF does not withdraw its file.
+    // A false change here would stale controls sent just after replay.
+    if (!replay && player.media && connected()) send(call("publish"));
     player.open(media);
     el("mute").textContent = player.sound.muted ? "Unmute" : "Mute";
     setControls();
@@ -338,6 +342,7 @@ function retireMedia(message) {
 }
 
 function clearMedia(warning) {
+    resumeCopy = null;
     el("video").hidden = true;
     el("empty").hidden = false;
     el("transport").hidden = true;
@@ -352,7 +357,9 @@ function requestPlayback({ paused, position = 0, seek = false, relative = false,
     if (pendingEdit) return note(waitingForEdit);
     if (!canControl || !connected() || !player.target || (remote ? el("toggle").disabled : !player.media)) return;
     const ended = !seek && !remote && player.video.ended ? player.video.duration : undefined;
-    send(call("transport", { paused, position, seek, relative, roomTime, ended, now: performance.now() / 1000 }));
+    const result = call("transport", { paused, position, seek, relative, roomTime, ended, now: performance.now() / 1000 });
+    if (result.error) return note(result.error);
+    send(result);
 }
 
 function toggle(paused) {
@@ -532,7 +539,11 @@ function loadCopy(item, copy) {
     if (remote) return;
     const quality = preferences.quality || "auto";
     const transcoding = Boolean(copy.plex && ["720", "1080"].includes(quality));
-    openMedia({ ...copy, quality, transcoding, roomKey: item?.key, url: copy.file ? URL.createObjectURL(copy.file) : copy.url });
+    // A file-only copy belongs to the room and the peers sharing that
+    // video, independently of the name or privacy of our own file.
+    const fileOnly = playlist.length ? null : { room: identity.room, peers: fileEvidence() };
+    openMedia({ ...copy, quality, transcoding, fileOnly, roomKey: item?.key,
+        url: copy.file ? URL.createObjectURL(copy.file) : copy.url });
 }
 
 function addToRoom(sources) {
@@ -552,10 +563,13 @@ function useCopies(sources) {
     if (!connected() || !sources.length) return;
     if (pendingEdit) return note(waitingForEdit);
     if (!playlist.length) {
+        // Never infer an empty room from an absent or ambiguous match.
+        if (!haveRoster) {
+            awaitingRoster = sources;
+            return;
+        }
+        if (!sharedFiles().length && !player.selection && features.sharedPlaylists) return addToRoom(sources);
         const target = roomTarget();
-        // A file-only host has a room clock even without playlist rows.
-        // Changing an attached copy must also stay local if the host left.
-        if (!target && !player.selection && features.sharedPlaylists) return addToRoom(sources);
         if (sources.length !== 1) return note("Choose one video to open as your local copy.");
         return loadCopy(target, sources[0]);
     }
@@ -589,13 +603,13 @@ function followSelection(reset = false, previousIndex) {
     const item = playlist[selected];
     if (!item) {
         cancelLookup();
-        if (player.selection?.roomKey) {
+        if (player.selection && (!player.selection.fileOnly || playlist.length)) {
             player.suspend();
             retireMedia("");
         }
         return;
     }
-    const sameCopy = item.key === player.selection?.roomKey;
+    const sameCopy = !player.selection?.fileOnly && item.key === player.selection?.roomKey;
     if (sameCopy && !reset) return;
     // Restarting the same row creates a new playback episode, but keeps
     // this tab's open copy and caption choices. A different index can
@@ -617,12 +631,27 @@ function followSelection(reset = false, previousIndex) {
     }
 }
 
+function sharedFiles() {
+    return [...members].filter(([name, peer]) =>
+        name !== identity?.name && peer.file && !clearedFiles.has(name));
+}
+
+function fileEvidence() {
+    return sharedFiles().map(([name, peer]) => [name, JSON.stringify(peer.file)]);
+}
+
+function sameFileHost(binding) {
+    const current = new Map(fileEvidence());
+    return binding.room === identity.room && (binding.peers.length
+        ? binding.peers.some(([name, file]) => current.get(name) === file)
+        : !current.size);
+}
+
 function roomTarget() {
     const item = playlist[selected];
     if (item?.youtube) return null;
-    if (!item && (playlist.length || receivedPlaylist)) return null;
-    const peers = [...members].filter(([name]) => name !== identity?.name).map(([, peer]) => peer.file);
-    return roomVideo(item, peers);
+    if (!item && playlist.length) return null;
+    return roomVideo(item, sharedFiles().map(([, peer]) => peer.file));
 }
 
 function cancelLookup() {
@@ -696,9 +725,11 @@ function resolveCurrent(skipLocal = false) {
 // A file-only host can leave or change videos without a playlist event.
 function copySelection(item) {
     const owner = identity, generation = selectionGeneration;
+    const evidence = !playlist.length && haveRoster ? JSON.stringify(fileEvidence()) : null;
     return () => {
         const current = roomTarget();
         return connected() && owner === identity && generation === selectionGeneration &&
+            (evidence === null || evidence === JSON.stringify(fileEvidence())) &&
             current?.key === item?.key && current?.legacy === item?.legacy;
     };
 }
@@ -735,11 +766,13 @@ function describeSelection() {
     }
     const current = roomTarget();
     if (!current) el("retryMatch").hidden = true;
-    if (!player.selection) el("title").textContent = current ? "Waiting for your copy" : "No video selected";
-    el("waiting").textContent = current?.name || (playlist.length ? "Choose a playlist item" : "Choose what to watch");
-    el("choose").textContent = current || playlist.length ? "Open local copy" : "Open videos";
+    const fileOnly = !playlist.length && sharedFiles().length > 0;
+    if (!player.selection) el("title").textContent = current || fileOnly ? "Waiting for your copy" : "No video selected";
+    el("waiting").textContent = current?.name || (playlist.length ? "Choose a playlist item" :
+        fileOnly ? "Choose your copy of the room video" : "Choose what to watch");
+    el("choose").textContent = fileOnly || playlist.length ? "Open local copy" : "Open videos";
     el("empty").querySelector(".plex").textContent = current?.plex ? "Open with Plex" : current ? "Find on Plex" : "Browse Plex";
-    el("sourceHint").textContent = current || playlist.length
+    el("sourceHint").textContent = fileOnly || playlist.length
         ? "Open your copy or find it on Plex. Adjust what you share in Settings."
         : "Everyone plays their own copy. Add videos to share their names in the room playlist.";
 }
@@ -896,7 +929,7 @@ function handle(message) {
             retireMedia("");
             legacyStart = null;
             selected = null;
-            receivedPlaylist = false;
+            clearedFiles.clear();
             playlist = [];
             members.clear();
             el("message").value = "";
@@ -939,7 +972,8 @@ function handle(message) {
             setControls();
             return;
         }
-        if (player.selection && player.selection.roomKey === playlist[selected]?.key) mediaEvents().attach(player.selection);
+        if (player.selection?.fileOnly && !playlist.length) resumeCopy = {};
+        else if (player.selection && player.selection.roomKey === playlist[selected]?.key) mediaEvents().attach(player.selection);
         followSelection();
         shareMedia();
         setControls();
@@ -968,11 +1002,15 @@ function handle(message) {
             invalidateSelection();
         }
         el("undoList").disabled = !message.playlist.canUndo;
+        // The last playlist copies can still be in the roster when the
+        // clear arrives. Ignore just those announcements until they change.
+        if (playlist.length && !message.playlist.items.length) {
+            for (const [name, file] of fileEvidence()) clearedFiles.set(name, file);
+        } else if (message.playlist.items.length) clearedFiles.clear();
         playlist = message.playlist.items;
         selected = message.playlist.index;
         if (message.playlist.reset || previous?.key !== playlist[selected]?.key) legacyStart = null;
         if (legacyAccepted) legacyStart = playlist[selected]?.key;
-        if (playlist.length) receivedPlaylist = true;
         showPlaylist();
         if (connected()) followSelection(message.playlist.reset, previousIndex);
         if (switching && message.indexSnapshot) switching.index = true;
@@ -999,7 +1037,17 @@ function handle(message) {
     if (message.users) {
         haveRoster = true;
         members = new Map(Object.entries(message.users));
+        for (const [name, file] of clearedFiles) {
+            if (JSON.stringify(members.get(name)?.file) !== file) clearedFiles.delete(name);
+        }
         remoteDuration = message.duration || 0;
+        const binding = player.selection?.fileOnly;
+        if (binding && !resumeCopy && sharedFiles().length && !sameFileHost(binding)) retireMedia("");
+        if (awaitingRoster) {
+            const sources = awaitingRoster;
+            awaitingRoster = null;
+            useCopies(sources);
+        }
         roster();
     }
     if (message.reply) send(message.reply);
@@ -1007,6 +1055,22 @@ function handle(message) {
         if (message.playback) switching.clock = message.playback;
         finishSwitch();
         return;
+    }
+    // Either snapshot may arrive first. Do not publish the old private
+    // copy, or start its clock, until we know it still belongs here.
+    if (resumeCopy) {
+        if (message.playback) resumeCopy.clock = message.playback;
+        if (haveRoster && resumeCopy.clock) {
+            message.playback = resumeCopy.clock;
+            resumeCopy = null;
+            if (sameFileHost(player.selection.fileOnly)) {
+                mediaEvents().attach(player.selection);
+                shareMedia();
+            } else {
+                retireMedia("");
+                resolveCurrent();
+            }
+        } else if (message.playback) return;
     }
     if (message.playback) {
         if (!message.playback.paused || message.playback.position !== 0 || message.playback.doSeek) legacyStart = null;
@@ -1018,7 +1082,7 @@ function handle(message) {
             !player.atRoomEnd() && player.position() < player.video.duration - 0.05) {
             const media = player.media;
             player.suspend();
-            openMedia({ ...media, url: media.file ? URL.createObjectURL(media.file) : media.url });
+            openMedia({ ...media, url: media.file ? URL.createObjectURL(media.file) : media.url }, { replay: true });
         }
         player.receive(message.playback);
         setControls();
@@ -1106,7 +1170,7 @@ function leave(error = "") {
     members.clear();
     roomLogs.clear();
     copies.clear();
-    receivedPlaylist = false;
+    clearedFiles.clear();
     youtubeTitles.clear();
     el("youtubeDialog").close();
     playlist = [];
@@ -1279,6 +1343,7 @@ el("ahead").onclick = () => skip(seekStep());
 const scrubber = el("position");
 let scrubGeneration;
 function invalidateSelection() {
+    awaitingRoster = null;
     ++selectionGeneration;
     el("undoList").disabled = true;
     dragging = false;

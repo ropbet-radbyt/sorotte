@@ -46,6 +46,47 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
             && document.querySelector("video").readyState >= 2);
     }
 
+    console.log("Rejected seeks cannot manufacture or replace the last accepted Undo");
+    {
+        const first = await guest("Undo", "Host");
+        await open(first, "One");
+        const second = await guest("Undo", "Viewer");
+        await row(second, "One");
+        await open(second, "One");
+        const both = value => Promise.all([first, second].map(p => at(p, value, true)));
+        await command(first, "seek 11");
+        await both(11);
+        for (const previous of [false, true]) {
+            if (previous) {
+                await command(second, "seek 22");
+                await both(22);
+            }
+            await hold(second);
+            const before = second.received.length;
+            if (previous) {
+                await first.setInputFiles("#moreFiles", files("Two"));
+                await until("append received", () => second.received.slice(before).some(m =>
+                    m.Set?.playlistChange?.files?.length === 2));
+            } else {
+                await command(first, "seek 35");
+                await at(first, 35, true);
+            }
+            await command(second, "seek 41");
+            await until("explicit rejection", () => second.received.slice(before).some(m =>
+                m.State?.playstate?.sorotteAcceptedSeek === null));
+            await release(second);
+            await both(previous ? 22 : 35);
+            const start = second.sent.length;
+            await second.click("#undoSeek");
+            if (!previous) {
+                await second.locator("#notice").filter({ hasText: "no seek to undo" }).waitFor();
+                assert(!second.sent.slice(start).some(m => m.State?.playstate?.doSeek));
+            }
+            await both(35);
+        }
+        await Promise.all([first.close(), second.close()]);
+    }
+
     console.log("Queued controls, including stale revisions");
     const host = await guest("Controls", "First");
     await open(host, "One", "Two");

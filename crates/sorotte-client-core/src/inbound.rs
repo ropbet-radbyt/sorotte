@@ -525,6 +525,11 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                 )
                 .unwrap_or(playlist_completion),
                 playlist_completion,
+                file_completion: feature_bool(
+                    hello.features.as_ref(),
+                    sorotte_protocol::SOROTTE_FILE_COMPLETION,
+                )
+                .unwrap_or(false),
                 playlist_start: feature_bool(
                     hello.features.as_ref(),
                     sorotte_protocol::SOROTTE_PLAYLIST_START,

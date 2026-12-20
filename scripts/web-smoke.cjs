@@ -535,15 +535,16 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
         return route.abort();
     });
     try {
+        const disconnectable = page => page.addInitScript(() => {
+            window.WebSocket = class extends WebSocket {
+                constructor(...args) {
+                    super(...args);
+                    window.disconnectRoom = () => this.close();
+                }
+            };
+        });
         if (history) {
-            await guest.addInitScript(() => {
-                window.WebSocket = class extends WebSocket {
-                    constructor(...args) {
-                        super(...args);
-                        window.disconnectRoom = () => this.close();
-                    }
-                };
-            });
+            await disconnectable(guest);
             await guest.goto(link);
             await guest.fill("#name", "History");
             await guest.click("#settingsButton");
@@ -625,8 +626,8 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await once(host.connect(tcp, "127.0.0.1"), "connect");
             host.write(JSON.stringify({ Hello: { username: "First", room: { name: roomName }, version: "1.7.5" } }) + "\n");
             const announce = name => host.write(JSON.stringify({ Set: { file: { name, size: bytes.length, duration: 50 } } }) + "\n");
-            announce(name);
             const local = await newPage();
+            await disconnectable(local);
             const frames = [];
             local.on("pageerror", error => errors.push(error.message));
             local.on("websocket", ws => ws.on("framesent", f => frames.push(JSON.parse(f.payload))));
@@ -642,6 +643,23 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
                 return picker;
             };
             const copy = { name: "Personal.webm", mimeType, buffer: bytes };
+            // Witness a playlist clear. Its last roster must not reopen
+            // the removed row or prevent a new file-only announcement.
+            const editor = await newPage();
+            await editor.goto(link);
+            await editor.fill("#name", "Editor");
+            await editor.click("#connect");
+            await editor.waitForSelector("#session");
+            await editor.setInputFiles("#file", { ...copy, name: "Past.webm" });
+            await editor.waitForSelector("#toggle:enabled");
+            await local.waitForSelector("#items button[aria-current=true]");
+            await local.locator("#people").filter({ hasText: "Past.webm" }).waitFor({ state: "attached" });
+            await editor.fill("#message", "/delete 1");
+            await editor.press("#message", "Enter");
+            await local.waitForSelector("#items button", { state: "detached" });
+            await local.getByRole("button", { name: "Open videos" }).waitFor();
+            await editor.close();
+            announce(name);
             await waiting(name);
             const stale = await choose();
             announce("Other.webm");
@@ -660,7 +678,82 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             assert.doesNotMatch(JSON.stringify(frames), /Personal\.webm|Extra\.webm/);
             assert(!frames.some(m => m.Set?.playlistChange || m.Set?.playlistIndex ||
                 m.Set?.sorottePlaybackBarrierV1 || m.State?.playstate));
+            // Disagreeing names make automatic resolution ambiguous. The
+            // private picker still attaches without publishing a playlist.
+            const other = await newPage();
+            const announcements = [];
+            other.on("websocket", ws => ws.on("framesent", f => announcements.push(JSON.parse(f.payload))));
+            await other.goto(link);
+            await other.fill("#name", "Second");
+            await other.click("#connect");
+            await other.getByRole("button", { name: "Open local copy" }).waitFor();
+            await other.setInputFiles("#file", { ...copy, name: "Alternate.webm" });
+            await other.waitForSelector("#toggle:enabled");
+            assert(!announcements.some(m => m.Set?.playlistChange || m.Set?.playlistIndex));
+            await other.close();
+
+            const command = async (page, text) => {
+                await page.fill("#message", "/" + text);
+                await page.press("#message", "Enter");
+            };
+            const at = time => local.waitForFunction(time => {
+                const video = document.querySelector("video");
+                return !video.seeking && Math.abs(video.currentTime - time) < 0.5;
+            }, time);
+            await command(local, "seek 17");
+            await at(17);
+            await local.setInputFiles("#subtitleFile", { name: "Track.srt", mimeType: "text/plain",
+                buffer: Buffer.from("1\n00:00:01,000 --> 00:00:45,500\nStay here\n") });
+            const track = local.locator("#subtitleTrack option:checked");
+            await until("selected external subtitle", async () => (await track.textContent()) === "Track.srt");
+            await local.evaluate(() => { window.originalVideo = document.querySelector("video"); window.disconnectRoom(); });
+            await local.waitForSelector("#connection.offline");
+            await local.waitForSelector("#toggle:enabled");
+            await command(local, "seek 23");
+            await at(23);
+            assert(await local.evaluate(() => document.querySelector("video") === window.originalVideo));
+            assert.equal(await track.textContent(), "Track.srt");
+
+            // With a positive offset the decoder stays on its last frame
+            // across the rewind. Both pauses must wait for the room clock.
+            await command(local, "offset 12");
+            for (const count of [1, 2]) {
+                const start = frames.length;
+                await command(local, "seek 48");
+                await until("seek to 48", () => frames.slice(start).some(m => m.State?.playstate?.position === 48));
+                await at(50);
+                await local.click("#toggle");
+                await until("file-only completion " + count, () =>
+                    frames.filter(m => m.State?.playstate?.sorotteFileCompletion).length === count);
+                await local.locator("#toggle").filter({ hasText: "Play" }).waitFor();
+            }
+            const phone = await newPage();
+            await phone.goto(link);
+            await phone.fill("#name", "Late");
+            await phone.check("#remoteOnly");
+            await phone.click("#connect");
+            const replayStart = frames.length;
+            await phone.click("#toggle:enabled");
+            await local.waitForFunction(() => {
+                const video = document.querySelector("video");
+                return !video.paused && video.currentTime > 11 && video.currentTime < 16;
+            });
+            assert(!frames.slice(replayStart).some(m => m.Set?.file && !m.Set.file.name));
+            await phone.click("#toggle");
+            await local.locator("#toggle").filter({ hasText: "Play" }).waitFor();
+            await phone.close();
+
+            // A different host file while away must release both the old
+            // video and its private captions without announcing that copy.
+            await local.evaluate(() => window.disconnectRoom());
+            await local.waitForSelector("#connection.offline");
+            const start = frames.length;
+            announce("Changed.webm");
+            await waiting("Changed.webm");
+            assert.equal(await local.locator("#subtitleTrack option").count(), 1);
+            assert(!frames.slice(start).some(m => m.Set?.file?.name));
             await local.close();
+            announce(name);
         } else {
             // A different Plex library has different tokens and item IDs.
             // Only the selected filename, size and duration are common.

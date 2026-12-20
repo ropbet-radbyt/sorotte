@@ -1,6 +1,15 @@
 use super::*;
 
 impl ClientSession {
+    pub(crate) fn terminal_playstate(&self, position: f64) -> PlaystatePayload {
+        self.with_current_transport_revision(
+            PlaystatePayload::new()
+                .with_position(position)
+                .with_paused(true)
+                .with_do_seek(false),
+        )
+    }
+
     pub fn runtime_actions_for_local_seek(
         &mut self,
         target_position: f64,
@@ -24,16 +33,26 @@ impl ClientSession {
         Some(target_position.max(0.0))
     }
 
-    pub(super) fn runtime_actions_for_local_seek_with_previous_position(
+    fn runtime_actions_for_local_seek_with_previous_position(
         &mut self,
         target_position: f64,
         previous_position: f64,
     ) -> Vec<ClientRuntimeAction> {
+        let actions = self.stage_manual_seek(target_position);
+        if !actions.is_empty() {
+            self.record_seek_origin(previous_position);
+        }
+        actions
+    }
+
+    pub(super) fn record_seek_origin(&mut self, position: f64) {
+        self.model.playlist.last_seek_position_before_manual_seek = Some(position);
+    }
+
+    pub(super) fn stage_manual_seek(&mut self, target_position: f64) -> Vec<ClientRuntimeAction> {
         let Some(target_position) = self.normalized_local_seek_target(target_position) else {
             return Vec::new();
         };
-
-        self.model.playlist.last_seek_position_before_manual_seek = Some(previous_position);
         self.model.playback.local_position = Some(target_position);
         vec![ClientRuntimeAction::SetPosition(target_position)]
     }

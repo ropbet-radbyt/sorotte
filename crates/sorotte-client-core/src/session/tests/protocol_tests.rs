@@ -56,6 +56,7 @@ fn active_connection_owns_concrete_server_capabilities() {
             shared_playlists: true,
             playlist_edit_ids: false,
             playlist_completion: false,
+            file_completion: false,
             playlist_start: false,
             managed_rooms: false,
             media_match: true,

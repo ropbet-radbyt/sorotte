@@ -1897,3 +1897,117 @@ fn playlist_edits_receive_private_replies_and_ordered_clocks_without_readiness()
         acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&lines));
     }
 }
+
+#[test]
+fn file_end_requires_a_playing_member_at_the_longest_boundary_and_expires_with_the_file() {
+    for case in [
+        "ok",
+        "wrong-room",
+        "wrong-member",
+        "stale",
+        "malformed",
+        "mixed",
+        "paused",
+        "short",
+        "playlist",
+        "no-file",
+        "last-left",
+        "same-file",
+        "longer",
+    ] {
+        let mut runtime = completion_room();
+        if case != "playlist" {
+            runtime.room_playlist_state_mut("room1").files.clear();
+            runtime.room_playlist_state_mut("room1").index = None;
+        }
+        for (id, name, duration) in [("alice", "One", 50), ("bob", "Alt", 38)] {
+            if id == "bob" && case == "no-file" {
+                continue;
+            }
+            let request = serde_json::json!({"Set":{"file":{"name":name,"duration":duration}}});
+            runtime
+                .handle_line_fanout(id, &request.to_string())
+                .unwrap();
+        }
+        runtime.room_playback_state_mut("room1").paused = case == "paused";
+        let mut scope = completion_request(&runtime,"bob")["Set"]["playlistIndex"]["sorottePlaylistCompletion"].clone();
+        match case {
+            "wrong-room" => scope["room"] = "elsewhere".into(),
+            "wrong-member" => scope["membershipEpoch"] = 999.into(),
+            "stale" => runtime.advance_transport_authority_revision("room1"),
+            _ => (),
+        }
+        let mut request = serde_json::json!({"State":{"playstate":{
+            "position":if case=="short" {38.} else {50.}, "paused":true,"doSeek":false,
+            "sorotteTransportRevision":scope["transportRevision"],"sorotteFileCompletion":scope
+        }}});
+        if case == "malformed" {
+            request["State"]["playstate"]["sorotteFileCompletion"] = false.into();
+        } else if case == "mixed" {
+            request["State"]["playstate"]["sorottePlaylistCompletion"] = scope;
+        }
+        let replies = runtime
+            .handle_line_fanout("bob", &request.to_string())
+            .unwrap();
+        let admitted = matches!(case, "ok" | "last-left" | "same-file" | "longer");
+        assert_eq!(
+            runtime.room_participant_status_scopes["room1"].terminal, admitted,
+            "{case}"
+        );
+        assert_eq!(
+            runtime.room_playback_state("room1").paused,
+            admitted || case == "paused",
+            "{case}"
+        );
+        if !admitted {
+            continue;
+        }
+        assert!(
+            replies
+                .iter()
+                .any(|r| r.client_id == "alice" && r.line.contains("sorottePlaylistEnded"))
+        );
+        let revision = runtime
+            .transport_authority_revision_for_room("room1")
+            .unwrap();
+        let late = runtime.handle_line_fanout("late",
+            r#"{"Hello":{"username":"late","room":{"name":"room1"},"version":"1.7.5","features":{"sharedPlaylists":true,"sorotteReadinessV2":true}}}"#).unwrap();
+        acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&late));
+        let now = runtime.current_time_seconds();
+        let tick = runtime
+            .periodic_state_sync_message_for_client_at("late", 50., true, Some("bob"), now)
+            .unwrap();
+        assert!(
+            serde_json::to_string(&tick)
+                .unwrap()
+                .contains("sorottePlaylistEnded")
+        );
+        match case {
+            "last-left" => {
+                runtime.handle_transport_disconnect_fanout("alice").unwrap();
+                runtime.handle_transport_disconnect_fanout("bob").unwrap();
+            }
+            "longer" => {
+                runtime
+                    .handle_line_fanout("late", r#"{"Set":{"file":{"name":"Long","duration":60}}}"#)
+                    .unwrap();
+            }
+            _ => {
+                let name = if case == "same-file" { "One" } else { "Two" };
+                let file = serde_json::json!({"Set":{"file":{"name":name,"duration":50}}});
+                runtime
+                    .handle_line_fanout("alice", &file.to_string())
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            runtime.room_participant_status_scopes["room1"].terminal,
+            case == "same-file",
+            "{case}"
+        );
+        assert_eq!(
+            runtime.transport_authority_revision_for_room("room1"),
+            Some(revision + u64::from(case != "same-file"))
+        );
+    }
+}

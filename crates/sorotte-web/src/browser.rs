@@ -554,14 +554,10 @@ impl Browser {
                     .current_room_playlist()
                     .is_none_or(|p| p.files.is_empty())
                 {
-                    let messages = self.runtime.request_direct_transport(
-                        terminal,
-                        false,
-                        Some(true),
-                        terminal,
-                    );
+                    let messages = self.runtime.request_direct_file_completion(terminal);
                     if !messages.is_empty() {
                         self.viewer.completed_at = Some(terminal);
+                        self.viewer.completion_revision = revision;
                     }
                     return Some(json!(messages));
                 }
@@ -756,9 +752,14 @@ impl Browser {
             } => {
                 let clock = self.canonical_position(now.unwrap_or(self.viewer.now));
                 if !seek {
-                    return Some(json!(
-                        self.runtime.request_direct_pause(paused, ended, clock)
-                    ));
+                    return Some(
+                        match self.runtime.request_direct_pause(paused, ended, clock) {
+                            Some(messages) => json!(messages),
+                            None => {
+                                json!({"error":"The room is at the end of the video. Use /seek 0 to restart, then press Play."})
+                            }
+                        },
+                    );
                 }
                 let position = if relative || room_time {
                     let target = if relative {

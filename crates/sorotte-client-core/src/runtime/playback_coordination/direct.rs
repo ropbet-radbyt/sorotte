@@ -30,12 +30,36 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
             .request(&mut self.session, position, seek, pause, clock)
     }
 
+    /// Only an observed natural end can supply this proof. On older
+    /// servers use the normal readiness and pause path.
+    pub fn request_direct_file_completion(&mut self, end: f64) -> Vec<ProtocolMessage> {
+        if !self
+            .session
+            .server_capabilities()
+            .is_some_and(|caps| caps.file_completion)
+        {
+            return self.request_direct_transport(end, false, Some(true), end);
+        }
+        let Some(scope) = self.session.playback_scope() else {
+            return Vec::new();
+        };
+        let mut state = self.session.terminal_playstate(end);
+        state.extra.insert(
+            sorotte_protocol::SOROTTE_FILE_COMPLETION.into(),
+            serde_json::json!(scope),
+        );
+        vec![ProtocolMessage::state(
+            StatePayload::new().with_playstate(state),
+        )]
+    }
+
+    /// None means playback is parked at an unconfirmed file endpoint.
     pub fn request_direct_pause(
         &mut self,
         paused: Option<bool>,
         local_end: Option<f64>,
         clock: f64,
-    ) -> Vec<ProtocolMessage> {
+    ) -> Option<Vec<ProtocolMessage>> {
         self.player
             .request_pause(&mut self.session, paused, local_end, clock)
     }
