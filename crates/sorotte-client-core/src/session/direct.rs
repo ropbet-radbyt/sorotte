@@ -9,7 +9,15 @@ pub struct DirectPlayback {
     pending: Option<DirectTransport>,
     last_receipt: Option<TransportReceipt>,
     terminal_revision: Option<u64>,
+    pending_file_end: Option<PendingFileEnd>,
     remote_decision: bool,
+}
+
+struct PendingFileEnd {
+    revision: u64,
+    generation: u64,
+    position: f64,
+    corrected: bool,
 }
 
 struct DirectTransport {
@@ -126,6 +134,42 @@ impl DirectPlayback {
         self.ping.forward_delay_seconds().clamp(0.0, 1.0)
     }
 
+    /// A report is not a receipt. If a roster correction changes the
+    /// longest duration, allow one replacement on the very same clock.
+    /// Repeated decoder callbacks and duplicate lists cannot flood the room.
+    pub(crate) fn begin_file_completion(
+        &mut self,
+        session: &ClientSession,
+        position: f64,
+        revision: u64,
+    ) -> bool {
+        if self.current_intent(session).is_some()
+            || session.current_room_playstate().and_then(|p| p.paused) != Some(false)
+        {
+            return false;
+        }
+        let generation = session.playlist_playback_reset_generation();
+        let mut corrected = false;
+        if let Some(prior) = &self.pending_file_end
+            && prior.generation == generation
+        {
+            if prior.revision != revision
+                || prior.corrected
+                || (position - prior.position).abs() <= 0.001
+            {
+                return false;
+            }
+            corrected = true;
+        }
+        self.pending_file_end = Some(PendingFileEnd {
+            revision,
+            generation,
+            position,
+            corrected,
+        });
+        true
+    }
+
     pub fn receive(
         &mut self,
         session: &mut ClientSession,
@@ -167,6 +211,19 @@ impl DirectPlayback {
         );
         if session.current_room_playstate_receipt_sequence() != before {
             self.remote_decision = decision;
+            if terminal
+                || self.pending_file_end.as_ref().is_some_and(|pending| {
+                    session
+                        .current_room_transport_revision()
+                        .is_some_and(|r| r > pending.revision)
+                        && session
+                            .current_room_playstate()
+                            .and_then(|state| state.position)
+                            .is_some_and(|p| p < pending.position)
+                })
+            {
+                self.pending_file_end = None;
+            }
             self.terminal_revision = if terminal {
                 session.current_room_transport_revision()
             } else {
@@ -369,28 +426,62 @@ impl ClientSession {
         })
     }
 
-    /// Both players must send the same transaction. An explicit replay after
-    /// removal distinguishes a same-label successor from a simple reorder.
-    pub(crate) fn send_compound_playlist_edit(
+    /// Use the same pre-edit snapshot for native and direct players, before
+    /// native optimistic state or any intervening echo can change the index.
+    pub(crate) fn send_playlist_edit(
         &self,
         actions: &[ClientRuntimeAction],
         sink: &mut impl ClientEffectSink,
         reset: bool,
-    ) -> Result<Option<i64>, PlayerError> {
+    ) -> Result<bool, PlayerError> {
         use ClientRuntimeAction::{SetPlaylist, SetPlaylistIndex};
-        if !self.playback_barrier_v1_negotiated() && !self.server_readiness_v2_supported() {
-            return Ok(None);
-        }
-        let [SetPlaylist { files }, SetPlaylistIndex { index }] = actions else {
-            return Ok(None);
+        let (files, index) = match actions {
+            [SetPlaylist { files }] => (files, None),
+            [SetPlaylist { files }, SetPlaylistIndex { index }] => (files, Some(*index)),
+            _ => return Ok(false),
         };
-        sink.emit_playlist_edit(files.clone(), *index)
+        let base = self
+            .server_capabilities()
+            .filter(|caps| caps.playlist_edit_base)
+            .map(|_| {
+                // Before the first snapshot, only a pristine room can match.
+                let epoch = self
+                    .current_room_playlist_canonical_epoch()
+                    .unwrap_or_default();
+                let current = self.current_room_playlist();
+                let append_from = current
+                    .filter(|list| {
+                        index.is_none()
+                            && !list.files.is_empty()
+                            && files.len() > list.files.len()
+                            && files.starts_with(&list.files)
+                    })
+                    .map(|list| list.files.len());
+                sorotte_protocol::PlaylistEditBase {
+                    epoch,
+                    index: current.and_then(|list| list.index),
+                    replay: reset,
+                    append_from,
+                }
+            });
+        if base.is_none()
+            && (index.is_none()
+                || (!self.playback_barrier_v1_negotiated()
+                    && !self.server_readiness_v2_supported()))
+        {
+            return Ok(false);
+        }
+        sink.emit_playlist_edit(files.clone(), index, base)
             .map_err(client_effect_player_error)?;
-        if reset {
-            sink.emit(ClientEffect::SetPlaylistIndex(*index))
+        if reset
+            && base.is_none()
+            && let Some(index) = index
+        {
+            // Older lifecycle-aware servers need a standalone replay.
+            sink.emit(ClientEffect::SetPlaylistIndex(index))
                 .map_err(client_effect_player_error)?;
         }
-        Ok(Some(*index))
+        Ok(true)
     }
 
     /// A direct player follows the accepted room state, so dispatch only the
@@ -406,10 +497,10 @@ impl ClientSession {
     ) -> Vec<ProtocolMessage> {
         use ClientRuntimeAction as Action;
         let mut sink = QueuedRuntimeControl::default();
-        match self.send_compound_playlist_edit(actions, &mut sink, reset) {
+        match self.send_playlist_edit(actions, &mut sink, reset) {
             Err(_) => return Vec::new(),
-            Ok(Some(_)) => {}
-            Ok(None) => {
+            Ok(true) => {}
+            Ok(false) => {
                 let expected = self.current_room_playlist().and_then(|p| p.index);
                 let epoch = self.current_room_playlist_canonical_epoch();
                 let result = if let [Action::SetPlaylistIndex { index }] = actions

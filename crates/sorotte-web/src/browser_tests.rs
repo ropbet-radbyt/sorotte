@@ -1366,3 +1366,184 @@ fn file_copy_reconnect_needs_consistent_evidence_from_an_original_host() {
         );
     }
 }
+
+#[test]
+fn file_control_lifetime_depends_on_the_complete_roster_not_notification_shape() {
+    for case in [
+        "withdraw", "leave", "move", "replace", "list", "disjoint", "metadata", "held", "peer",
+        "self",
+    ] {
+        join();
+        let file = json!({"name":"One","duration":50});
+        let mut users = json!({"Host":{"file":file}});
+        if case == "peer" {
+            users["Other"] = json!({"file":file});
+        }
+        if case == "self" {
+            users["Viewer"] = json!({"file":{"name":"Personal","duration":50}});
+        }
+        receive(json!({"List":{"Movies":users}}));
+        receive(json!({"State":{"playstate":{"position":11.,"paused":true}}}));
+        call(json!({"op":"transport","position":22.,"seek":true,"roomTime":true,"now":1.}));
+        let event = receive(match case {
+            "leave" => json!({"Set":{"user":{"Host":{"event":{"left":true}}}}}),
+            "move" => json!({"Set":{"user":{"Host":{"room":{"name":"Other"}}}}}),
+            "replace" => json!({"Set":{"user":{"Host":{"event":{"joined":true}}}}}),
+            "metadata" => json!({"Set":{"user":{"Host":{"controller":true}}}}),
+            "list" => json!({"List":{"Movies":{"Host":{"file":{}}}}}),
+            "disjoint" => json!({"List":{"Movies":{"Next":{"file":{"name":"Two","duration":50}}}}}),
+            "held" => json!({"List":{"Movies":users}}),
+            "self" => json!({"List":{"Movies":{"Viewer":users["Viewer"]}}}),
+            _ => json!({"Set":{"user":{"Host":{"event":{"sorotteFileWithdrawn":true}}}}}),
+        });
+        let same = matches!(case, "metadata" | "held" | "peer" | "self");
+        assert_eq!(event["fileChanged"] == true, !same, "{case}");
+        let published = receive(
+            json!({"Set":{"user":{"Host":{"room":{"name":"Movies"},"file":{"name":"Alternate","duration":50}}}}}),
+        );
+        assert_eq!(
+            published["fileChanged"] == true,
+            matches!(case, "metadata" | "held"),
+            "{case}"
+        );
+        let undo = call(json!({"op":"undoSeek","now":1.}));
+        assert_eq!(undo.is_array(), matches!(case, "peer" | "self"), "{case}");
+    }
+}
+
+#[test]
+fn a_live_copy_can_follow_new_hosts_but_a_reconnect_needs_a_previously_confirmed_peer() {
+    for order in ["before", "after"] {
+        join();
+        let f = json!({"file":{"name":"One","size":234,"duration":50}});
+        receive(json!({"List":{"Movies":{"First":f,"Viewer":f}}}));
+        assert_eq!(call(json!({"op":"bindFile","hosts":["First"]})), 1);
+        let same = |reconnect| call(json!({"op":"sameFileHost","reconnect":reconnect}));
+        if order == "before" {
+            receive(json!({"List":{"Movies":{"First":f,"Viewer":f,"Second":f}}}));
+        } else {
+            receive(json!({"List":{"Movies":{"Viewer":f}}}));
+        }
+        assert_eq!(same(false), true);
+        assert!(
+            receive(json!({"List":{"Movies":{"Viewer":f,"Second":f}}}))["fileChanged"].is_null()
+        );
+        assert_eq!(same(false), true);
+        receive(json!({"List":{"Movies":{"Second":f}}}));
+        assert_eq!(same(true), true);
+        receive(json!({"List":{"Movies":{"Stranger":f}}}));
+        assert_eq!(same(true), false);
+    }
+}
+
+#[test]
+fn a_pending_file_end_can_correct_the_endpoint_once_on_the_same_playing_revision() {
+    for case in [
+        "withdraw",
+        "list",
+        "late-list",
+        "pause",
+        "rewind",
+        "switch",
+        "longer",
+    ] {
+        join_with_features(json!({"sharedPlaylists":true,"sorotteFileCompletion":true}));
+        let roster = |length| {
+            receive(json!({"List":{"Movies":{
+                "Host":{"file":{"name":"Long","duration":length}},
+                "Viewer":{"file":{"name":"One","duration":50}}
+            }}}))
+        };
+        roster(54);
+        attach();
+        let clock = |position: f64, paused, revision| {
+            receive(json!({"State":{"playstate":{
+            "position":position,"paused":paused,"sorotteTransportRevision":revision}}}))
+        };
+        let finish = || call(json!({"op":"ended","position":50.,"now":1.}));
+        clock(55., false, 7);
+        assert_eq!(finish()[0]["State"]["playstate"]["position"], 54.);
+        assert_eq!(finish(), json!([]));
+        if case == "late-list" {
+            clock(56., false, 7);
+        }
+        if matches!(case, "list" | "late-list") {
+            receive(json!({"List":{"Movies":{"Viewer":{"file":{"name":"One","duration":50}}}}}));
+        } else if case == "switch" {
+            roster(52);
+        } else {
+            receive(json!({"Set":{"user":{"Host":{"event":{"sorotteFileWithdrawn":true}}}}}));
+        }
+        match case {
+            "pause" => {
+                clock(55., true, 8);
+            }
+            "rewind" => {
+                clock(20., false, 8);
+            }
+            "longer" => {
+                roster(58);
+                assert_eq!(finish(), json!([]));
+                clock(59., false, 7);
+            }
+            _ => {
+                clock(56., false, 7);
+            }
+        }
+        let retry = finish();
+        if matches!(case, "pause" | "rewind" | "switch") {
+            assert_eq!(retry, json!([]), "{case}");
+        } else {
+            let report = &retry[0]["State"]["playstate"];
+            assert_eq!(
+                report["position"],
+                if case == "longer" { 58. } else { 50. },
+                "{case}"
+            );
+            assert_eq!(report["sorotteFileCompletion"]["transportRevision"], 7);
+            receive(json!({"Set":{"user":{"Host":{"event":{"sorotteFileWithdrawn":true}}}}}));
+            roster(57);
+            clock(60., false, 7);
+            assert_eq!(finish(), json!([]), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_late_withdrawal_echo_cannot_unload_the_last_viewers_new_copy() {
+    for delayed_list in [true, false] {
+        join();
+        let previous = json!({"List":{"Movies":{"Viewer":{"file":{"name":"Old","duration":50}}}}});
+        receive(previous.clone());
+        receive(json!({"State":{"playstate":{"position":11.,"paused":true}}}));
+        call(json!({"op":"transport","position":22.,"seek":true,"roomTime":true,"now":1.}));
+        call(json!({"op":"publish"}));
+        assert!(call(json!({"op":"undoSeek","now":1.}))["error"].is_string());
+        attach();
+        if delayed_list {
+            receive(previous);
+        }
+        let echo =
+            receive(json!({"Set":{"user":{"Viewer":{"event":{"sorotteFileWithdrawn":true}}}}}));
+        assert!(echo["fileChanged"].is_null());
+        receive(
+            json!({"List":{"Movies":{"Viewer":{"file":{"name":"New","duration":50}},"Guest":{"file":{"name":"New","duration":50}}}}}),
+        );
+        assert_eq!(call(json!({"op":"sameFileHost","reconnect":false})), true);
+    }
+}
+
+#[test]
+fn a_parked_decoder_cannot_finish_over_a_pending_seek() {
+    join_with_features(json!({"sharedPlaylists":true,"sorotteFileCompletion":true}));
+    attach();
+    receive(
+        json!({"State":{"playstate":{"position":50.,"paused":false,"sorotteTransportRevision":7}}}),
+    );
+    let seek = call(json!({"op":"transport","position":3.,"seek":true,"roomTime":true,"now":1.}));
+    assert_eq!(seek[0]["State"]["playstate"]["position"], 3.);
+    assert_eq!(
+        call(json!({"op":"ended","position":50.,"now":1.})),
+        json!([])
+    );
+}

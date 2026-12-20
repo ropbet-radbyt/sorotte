@@ -811,8 +811,27 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await phone.click("#undoSeek");
             await phone.locator("#notice").filter({ hasText: "no seek to undo" }).waitFor();
             assert.equal(controls.length, 1);
-            await phone.close();
+
+            // Hiding a focused range when the last copy leaves can fire
+            // change immediately. The drag belongs to the departed video.
+            await command(phone, "seek 7");
+            await until("new seek settled", async () => Number(await slider.inputValue()) === 7);
+            controls.length = 0;
+            await move(0.14);
+            await phone.mouse.down();
+            await move(0.66);
+            assert(Number(await slider.inputValue()) > 25);
+            host.write(JSON.stringify({ Set: { file: {} } }) + "\n");
+            await phone.locator("#people").filter({ hasText: "Next.webm" }).waitFor({ state: "detached" });
+            assert.deepEqual(controls, []);
             announce(name);
+            await phone.locator("#people").filter({ hasText: name }).waitFor({ state: "attached" });
+            await phone.mouse.up();
+            await phone.click("#undoSeek");
+            await phone.locator("#notice").filter({ hasText: "no seek to undo" }).waitFor();
+            assert.equal(Number(await slider.inputValue()), 7);
+            assert.deepEqual(controls, []);
+            await phone.close();
         } else {
             // A different Plex library has different tokens and item IDs.
             // Only the selected filename, size and duration are common.

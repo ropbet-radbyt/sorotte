@@ -93,8 +93,8 @@ impl ClientSession {
             .map(|user| user.file.is_some())
     }
 
-    /// Evidence from a peer's current file-only announcement, independent
-    /// of the local copy and of changes to the peer's disclosure settings.
+    /// Evidence from a current file-only announcement, including our own.
+    /// Withdrawing a copy removes its evidence before a later publication.
     pub fn file_host(
         &self,
         username: &str,
@@ -321,6 +321,14 @@ impl ClientSession {
 
         if let Some(username) = self.model.connection.username.clone() {
             let file = Self::shared_file_from_file_payload(&sanitized_payload);
+            // Withdraw before opening a replacement. The server echo can
+            // arrive after the next decoder has already attached.
+            if file.is_none()
+                && self.model.room.file_hosts.remove(&username).is_some()
+                && self.model.room.file_hosts.is_empty()
+            {
+                self.retire_playback_controls();
+            }
             self.set_user_file(&username, file);
         }
 

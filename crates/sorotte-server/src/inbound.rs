@@ -138,6 +138,10 @@ impl ServerClientCapabilities {
         self.remote_only && self.readiness_v2 && !self.playback_barrier_v1
     }
 
+    pub(crate) fn follows_file_playback(&self) -> bool {
+        self.playback_barrier_v1 || self.is_remote_only()
+    }
+
     pub(crate) fn is_gui_user(&self) -> bool {
         matches!(
             self.ui_mode.as_deref(),
@@ -170,6 +174,29 @@ pub(crate) struct ServerPlaylistIndexCommand {
     pub(crate) precondition: ServerPlaylistIndexPrecondition,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaylistEditGuard {
+    Legacy,
+    Expected(sorotte_protocol::PlaylistEditBase),
+    Invalid,
+}
+
+impl PlaylistEditGuard {
+    fn parse(value: Option<&Value>) -> Self {
+        let Some(value) = value else {
+            return Self::Legacy;
+        };
+        // A missing index must not silently become a match for a null index.
+        if value.get("index").is_some()
+            && let Ok(base) = serde_json::from_value(value.clone())
+        {
+            Self::Expected(base)
+        } else {
+            Self::Invalid
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum ServerSetCommand {
     Room(String),
@@ -184,7 +211,7 @@ pub(crate) enum ServerSetCommand {
         username: Option<String>,
         set_by: Option<String>,
     },
-    PlaylistChange(Vec<String>, Option<u64>),
+    PlaylistChange(Vec<String>, Option<u64>, PlaylistEditGuard),
     PlaylistIndex(ServerPlaylistIndexCommand),
     Features(ServerClientCapabilities),
     PlaybackBarrier(Box<PlaybackBarrierSetExtension>),
@@ -213,7 +240,7 @@ impl std::fmt::Debug for ServerSetCommand {
                 .field("has_username", &username.is_some())
                 .field("has_set_by", &set_by.is_some())
                 .finish(),
-            Self::PlaylistChange(files, _) => formatter
+            Self::PlaylistChange(files, ..) => formatter
                 .debug_struct("PlaylistChange")
                 .field("files_count", &files.len())
                 .finish(),
@@ -459,6 +486,18 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                     order.push(command.to_owned());
                 }
             }
+            // Guarded changes and their selection are indivisible, even if a
+            // JSON encoder orders the index first or separates the two keys.
+            if set.playlist_change.as_ref().is_some_and(|change| {
+                change
+                    .extra
+                    .contains_key(sorotte_protocol::SOROTTE_PLAYLIST_EDIT_BASE)
+            }) {
+                order.retain(|key| key != "playlistIndex");
+                if let Some(at) = order.iter().position(|key| key == "playlistChange") {
+                    order.insert(at + 1, "playlistIndex".into());
+                }
+            }
             let mut commands = Vec::new();
             for name in order {
                 let command =
@@ -492,6 +531,11 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                                     .extra
                                     .get(sorotte_protocol::SOROTTE_PLAYLIST_EDIT_ID)
                                     .and_then(Value::as_u64),
+                                PlaylistEditGuard::parse(
+                                    playlist
+                                        .extra
+                                        .get(sorotte_protocol::SOROTTE_PLAYLIST_EDIT_BASE),
+                                ),
                             )
                         }),
                         "playlistIndex" => set.playlist_index.take().map(|playlist| {

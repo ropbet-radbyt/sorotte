@@ -43,6 +43,12 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
         let Some(scope) = self.session.playback_scope() else {
             return Vec::new();
         };
+        if !self
+            .player
+            .begin_file_completion(&self.session, end, scope.transport_revision)
+        {
+            return Vec::new();
+        }
         let mut state = self.session.terminal_playstate(end);
         state.extra.insert(
             sorotte_protocol::SOROTTE_FILE_COMPLETION.into(),

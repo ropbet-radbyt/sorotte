@@ -619,6 +619,26 @@ struct RoomPlaylistState {
 }
 
 impl RoomPlaylistState {
+    /// Two independent appends commute if the editor's entire prefix
+    /// survives. Never rebase a selection, deletion, reorder or replay.
+    fn rebase_append(
+        &self,
+        files: &mut Vec<String>,
+        base: &mut sorotte_protocol::PlaylistEditBase,
+    ) {
+        if let Some(prefix) = base.append_from
+            && prefix > 0
+            && prefix < files.len()
+            && base.epoch < self.epoch
+            && !base.replay
+            && self.files.starts_with(&files[..prefix])
+        {
+            files.splice(..prefix, self.files.iter().cloned());
+            base.epoch = self.epoch;
+            base.index = self.index;
+        }
+    }
+
     fn normalize_index(&mut self) -> bool {
         let normalized = if self.files.is_empty() {
             None

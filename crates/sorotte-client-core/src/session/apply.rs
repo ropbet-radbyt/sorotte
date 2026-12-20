@@ -383,6 +383,7 @@ impl ClientSession {
             }
 
             if let Some(users) = users {
+                let had_files = self.has_remote_file_host();
                 for user_payload in users {
                     let username = user_payload.username;
                     let was_local_user =
@@ -406,6 +407,7 @@ impl ClientSession {
                         // heartbeat. Retire both the old report and its old
                         // capability epoch before applying the new event.
                         self.model.room.file_hosts.remove(&username);
+                        self.set_user_file(&username, None);
                         self.invalidate_user_participant_status(&username);
                         self.model
                             .room
@@ -435,8 +437,15 @@ impl ClientSession {
                         }
                     }
 
-                    if let Some(file) = user_payload.file {
-                        self.set_user_file(&username, Some(file));
+                    if user_payload.file.is_some() || user_payload.file_withdrawn {
+                        self.set_user_file(&username, user_payload.file);
+                        self.observe_file_host(&username);
+                    } else if previous_user_view
+                        .as_ref()
+                        .and_then(|view| view.room.as_deref())
+                        != self.user_room(&username)
+                    {
+                        // A room move carries an existing file without repeating it.
                         self.observe_file_host(&username);
                     }
 
@@ -464,6 +473,9 @@ impl ClientSession {
                             previous_user_view,
                         );
                     }
+                }
+                if had_files && self.model.room.file_hosts.is_empty() {
+                    self.retire_playback_controls();
                 }
             }
 
@@ -892,10 +904,20 @@ impl ClientSession {
         }
     }
 
+    // Local withdrawals take effect at publication. Even a delayed List
+    // followed by our own withdrawal echo cannot retire a new attachment.
+    fn has_remote_file_host(&self) -> bool {
+        self.model
+            .room
+            .file_hosts
+            .keys()
+            .any(|name| Some(name.as_str()) != self.username())
+    }
+
     // Set.user can arrive well before the next complete List. Process both
     // in wire order so that a quick One -> Two -> One still retires controls.
     fn observe_file_host(&mut self, username: &str) {
-        if self.username() == Some(username)
+        if self.room().is_none()
             || self.user_room(username) != self.room()
             || self
                 .current_room_playlist()
@@ -919,12 +941,28 @@ impl ClientSession {
             .entry(username.to_owned())
             .or_default()
             .observe(next)
+            && self.username() != Some(username)
         {
             self.retire_playback_controls();
         }
     }
 
     pub(super) fn apply_list(&mut self, rooms: BTreeMap<String, BTreeMap<String, ClientListUser>>) {
+        // A List is one snapshot. Compare membership before rebuilding it.
+        // Our own announced copy also bridges a handoff between other hosts.
+        let hosts = &self.model.room.file_hosts;
+        if self.has_remote_file_host()
+            && !self
+                .room()
+                .and_then(|name| rooms.get(name))
+                .is_some_and(|users| {
+                    hosts
+                        .keys()
+                        .any(|name| users.get(name).is_some_and(|entry| entry.file.is_some()))
+                })
+        {
+            self.retire_playback_controls();
+        }
         self.model.room.users.clear();
         self.model.room.participant_status_capabilities.clear();
         self.model.room.list_position_snapshots.clear();

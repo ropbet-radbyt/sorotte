@@ -511,16 +511,37 @@ impl Browser {
                 json!(self.bound_hosts.len())
             }
             Request::SameFileHost { reconnect } => {
-                let mut found = false;
-                for (name, before) in &self.bound_hosts {
-                    if let Some(current) = session.file_host(name) {
-                        if before.conflicts(current) {
-                            return Some(json!(false));
+                let local = session.file_host(session.username()?);
+                if reconnect {
+                    // A disconnected decoder cannot vouch for continuity.
+                    let mut found = false;
+                    for (name, before) in &self.bound_hosts {
+                        if let Some(current) = session.file_host(name) {
+                            if before.conflicts(current) {
+                                return Some(json!(false));
+                            }
+                            found |= before.confirms(current);
                         }
-                        found |= !reconnect || before.confirms(current);
+                    }
+                    return Some(json!(found));
+                }
+                // Direct host switches already retired this binding on receipt.
+                // A continuously published local copy may bridge a handoff.
+                let mut hosts = Vec::new();
+                for name in session.usernames_in_room(session.room()?) {
+                    if Some(name.as_str()) != session.username()
+                        && let Some(current) = session.file_host(&name)
+                        && (local.is_some_and(|ours| ours.confirms(current))
+                            || self.bound_hosts.iter().any(|(peer, old)| {
+                                old.confirms(current) || (*peer == name && !old.conflicts(current))
+                            }))
+                    {
+                        hosts.push((name, current.clone()));
                     }
                 }
-                json!(found)
+                let same = local.is_some() || !hosts.is_empty();
+                self.bound_hosts = hosts;
+                json!(same)
             }
             Request::InlinePassword { room } => {
                 json!(ClientSession::room_has_inline_password(&room))
@@ -587,8 +608,11 @@ impl Browser {
                     .current_room_playlist()
                     .is_none_or(|p| p.files.is_empty())
                 {
+                    let scoped = session
+                        .server_capabilities()
+                        .is_some_and(|caps| caps.file_completion);
                     let messages = self.runtime.request_direct_file_completion(terminal);
-                    if !messages.is_empty() {
+                    if !scoped && !messages.is_empty() {
                         self.viewer.completed_at = Some(terminal);
                         self.viewer.completion_revision = revision;
                     }

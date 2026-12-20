@@ -46,6 +46,45 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
             && document.querySelector("video").readyState >= 2);
     }
 
+    console.log("An older editor cannot switch the active row or overwrite another addition");
+    {
+        const host = await guest("Edit base", "Host");
+        await open(host, "One", "Two", "Spare");
+        const editor = await guest("Edit base", "Editor");
+        await row(editor, "One");
+        await hold(editor);
+        await host.locator("#items button").nth(1).click();
+        await row(host, "Two");
+        await host.waitForSelector("#toggle:enabled");
+        await command(host, "seek 19");
+        await at(host, 19, true);
+        await editor.click("#manageList");
+        await editor.getByRole("button", { name: "Remove Spare.webm" }).click();
+        await until("stale edit refused", () => editor.received.some(m =>
+            m.Set?.playlistChange?.sorottePlaylistRejected === "stale"));
+        await release(editor);
+        await editor.locator("#editMessage").filter({ hasText: /selection changed/ }).waitFor();
+        await editor.keyboard.press("Escape");
+        await row(editor, "Two");
+        await row(host, "Two");
+        await at(host, 19, true);
+        assert.equal(await host.locator("#items button").count(), 3);
+        await hold(editor);
+        await host.setInputFiles("#moreFiles", files("Three"));
+        await host.locator("#items button").nth(3).waitFor();
+        await editor.setInputFiles("#moreFiles", files("Four"));
+        await host.locator("#items button").nth(4).waitFor();
+        await release(editor);
+        await editor.locator("#items button").nth(4).waitFor();
+        for (const page of [host, editor]) {
+            assert.deepEqual((await page.locator("#items button").allTextContents()).slice(3),
+                ["4. Three.webm", "5. Four.webm"]);
+            await row(page, "Two");
+        }
+        await at(host, 19, true);
+        await Promise.all([host.close(), editor.close()]);
+    }
+
     console.log("Rejected seeks cannot manufacture or replace the last accepted Undo");
     {
         const first = await guest("Undo", "Host");

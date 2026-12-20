@@ -563,15 +563,17 @@ where
             .flatten();
 
         if expected_playlist_state.is_none()
-            && let Some(index) = self.session.send_compound_playlist_edit(
+            && self.session.send_playlist_edit(
                 &actions,
                 &mut self.control,
                 force_selection_reset,
             )?
         {
-            if force_selection_reset {
+            if force_selection_reset
+                && let Some(ClientRuntimeAction::SetPlaylistIndex { index }) = actions.last()
+            {
                 // Track both echoes so the intermediate snapshot cannot retire preparation.
-                actions.push(ClientRuntimeAction::SetPlaylistIndex { index });
+                actions.push(ClientRuntimeAction::SetPlaylistIndex { index: *index });
             }
         } else {
             self.dispatch_runtime_actions_with_pause_cause_and_playlist_guard(

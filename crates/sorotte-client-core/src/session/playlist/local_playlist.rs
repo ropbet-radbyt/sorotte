@@ -238,6 +238,19 @@ impl ClientSession {
         };
         let mut files = current_files.clone();
         files.push(file_name);
+        if self
+            .server_capabilities()
+            .is_some_and(|caps| caps.playlist_edit_base)
+        {
+            // Use the same edit planner as multi-file appends. Repeating an
+            // unchanged index would turn a safe append into a selection.
+            let target = if select_after_queue {
+                Some(files.len() - 1)
+            } else {
+                current_index
+            };
+            return self.runtime_actions_for_local_playlist_replace(files, target);
+        }
         self.capture_playlist_undo_snapshot(&room_name, &current_files, &files);
 
         let target_index = if select_after_queue {

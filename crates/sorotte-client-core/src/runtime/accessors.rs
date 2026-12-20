@@ -770,7 +770,14 @@ where
                 .with_paused(true)
                 .with_position_seconds(0.0),
         );
-        if !self.session.is_active() {
+        // A guarded edit includes any replay. A second, independent seek
+        // could land on the winner of a rejected edit.
+        if !self.session.is_active()
+            || self
+                .session
+                .server_capabilities()
+                .is_some_and(|caps| caps.playlist_edit_base)
+        {
             return Ok(());
         }
         let playstate = self.session.with_current_transport_revision(

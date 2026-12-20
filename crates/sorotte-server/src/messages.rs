@@ -242,6 +242,7 @@ pub(crate) fn server_feature_list(
         SOROTTE_READINESS_V2: readiness_enabled,
         (sorotte_protocol::SOROTTE_REMOTE_ONLY): readiness_enabled,
         (sorotte_protocol::SOROTTE_PLAYLIST_EDIT_ID): true,
+        (sorotte_protocol::SOROTTE_PLAYLIST_EDIT_BASE): true,
         (sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION): true,
         (sorotte_protocol::SOROTTE_FILE_COMPLETION): true,
         (sorotte_protocol::SOROTTE_PLAYLIST_START): true,

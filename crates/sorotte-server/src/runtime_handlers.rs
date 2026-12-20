@@ -578,6 +578,15 @@ impl ServerRuntime {
                 )?,
             );
             self.remove_session_tracking(client_id);
+            if previous_session.file_evidence.is_some() {
+                self.publish_file_update(
+                    client_id,
+                    &previous_session,
+                    None,
+                    &mut replacement_outbound,
+                );
+                self.file_departed(&previous_session.room, &mut replacement_outbound);
+            }
             if let Some(connection_rate_history) = connection_rate_history {
                 self.playback_barrier_new_identity_rate_by_client
                     .insert(client_id.to_owned(), connection_rate_history);
@@ -803,6 +812,36 @@ impl ServerRuntime {
             && playback.transport_revision != 0
     }
 
+    fn publish_file_update(
+        &self,
+        client_id: &str,
+        session: &ServerSession,
+        file: Option<&ServerSharedFile>,
+        outbound: &mut Vec<DirectedProtocolMessage>,
+    ) {
+        let recipients = if self.isolate_rooms {
+            self.clients_in_room(&session.room)
+        } else {
+            self.clients_all()
+        };
+        for peer in recipients {
+            let message = if let Some(file) = file {
+                let payload = self.file_payload_for_client_from_source(&peer, client_id, file);
+                user_file_update_message(&session.username, &session.room, payload)
+            } else if self.sessions[&peer].capabilities.follows_file_playback() {
+                user_event_message(
+                    &session.username,
+                    &session.room,
+                    json!({(sorotte_protocol::SOROTTE_FILE_WITHDRAWN): true}),
+                )
+            } else {
+                // Syncplay peers learn of withdrawals from their next List.
+                continue;
+            };
+            outbound.push(DirectedProtocolMessage::new(peer, message));
+        }
+    }
+
     // A Set.file replacement is a playback boundary even on a paused
     // clock. Joining with another copy or changing disclosure is not.
     fn file_change_retires_playback(
@@ -824,23 +863,8 @@ impl ServerRuntime {
             .get(room)
             .is_some_and(|s| s.terminal);
         let Some(file) = file else {
-            // A withdrawal after a playlist clear has no file-only authority.
-            // Another player at the same boundary can still finish the video.
-            if session.file_evidence.take().is_none() {
-                return false;
-            }
-            let length = session
-                .file
-                .as_ref()
-                .map_or(0., |f| f.duration.unwrap_or_default());
-            return !self.sessions.values().any(|peer| {
-                peer.room == *room
-                    && peer.username != session.username
-                    && peer
-                        .file
-                        .as_ref()
-                        .is_some_and(|f| f.duration.unwrap_or_default() + 0.001 >= length)
-            });
+            session.file_evidence = None;
+            return false;
         };
         if session
             .file_evidence
@@ -1021,8 +1045,9 @@ impl ServerRuntime {
     pub(crate) fn handle_set(
         &mut self,
         client_id: &str,
-        commands: Vec<ServerSetCommand>,
+        mut commands: Vec<ServerSetCommand>,
     ) -> Result<Vec<DirectedProtocolMessage>, ServerRuntimeError> {
+        use inbound::PlaylistEditGuard;
         let mut session = self
             .sessions
             .get(client_id)
@@ -1036,7 +1061,10 @@ impl ServerRuntime {
         let mut projected = session.clone();
         let mut projected_playlists = BTreeMap::new();
         let mut projected_rooms = self.known_rooms_for_frame_projection();
-        for command in &commands {
+        let has_index = commands
+            .iter()
+            .any(|cmd| matches!(cmd, ServerSetCommand::PlaylistIndex(_)));
+        for command in &mut commands {
             match command {
                 ServerSetCommand::Room(room) => {
                     projected.room = truncate_text_to_max_chars(room, DEFAULT_MAX_ROOM_NAME_LENGTH);
@@ -1088,7 +1116,12 @@ impl ServerRuntime {
                         }
                     }
                 }
-                ServerSetCommand::PlaylistChange(files, _) => {
+                ServerSetCommand::PlaylistChange(files, _, base) => {
+                    // Project the final merged size, not just the submitted suffix.
+                    if !has_index && let PlaylistEditGuard::Expected(base) = base {
+                        self.room_playlist_state(&projected.room)
+                            .rebase_append(files, base);
+                    }
                     projected_playlists.insert(projected.room.clone(), files.clone());
                     self.check_projected_playlist_frames(
                         client_id,
@@ -1141,8 +1174,8 @@ impl ServerRuntime {
                     ready = Some((is_ready, manually_initiated, username, set_by));
                     "ready"
                 }
-                ServerSetCommand::PlaylistChange(files, id) => {
-                    playlist_change = Some((files, id));
+                ServerSetCommand::PlaylistChange(files, id, base) => {
+                    playlist_change = Some((files, id, base));
                     "playlistChange"
                 }
                 ServerSetCommand::PlaylistIndex(index) => {
@@ -1239,6 +1272,7 @@ impl ServerRuntime {
                         new_room_should_seed_position.then_some(room_playback.position),
                         now_seconds,
                     );
+                    let left_file = session.file_evidence.is_some();
                     session.room = new_room_name;
                     session.file_evidence = session.file.as_ref().map(ServerSharedFile::evidence);
                     self.sessions.insert(client_id.to_owned(), session.clone());
@@ -1279,8 +1313,6 @@ impl ServerRuntime {
                         self.local_time_for_wall_sample(now_seconds)
                             + SERVER_STATE_INTERVAL_SECONDS,
                     );
-                    self.retire_abandoned_file_end(&previous_room);
-                    self.cleanup_room_if_empty(&previous_room)?;
 
                     let room_set_by = room_playback.set_by.clone();
                     outbound_messages.push(DirectedProtocolMessage::new(
@@ -1324,6 +1356,10 @@ impl ServerRuntime {
                             room_update_message.clone(),
                         ));
                     }
+                    if left_file {
+                        self.file_departed(&previous_room, &mut outbound_messages);
+                    }
+                    self.cleanup_room_if_empty(&previous_room)?;
                     outbound_messages.extend(new_room_readiness_outbound);
                     if !(self.readiness_enabled && session.capabilities.readiness_v2) {
                         let ready_message = ready_update_message(
@@ -1376,6 +1412,7 @@ impl ServerRuntime {
                     let Some(file_update) = file.take() else {
                         continue;
                     };
+                    let withdrawn = session.file_evidence.is_some() && file_update.is_none();
                     let retired =
                         self.file_change_retires_playback(&mut session, file_update.as_ref());
                     if retired {
@@ -1387,36 +1424,18 @@ impl ServerRuntime {
                     // this connection without reopening its sequence fence.
                     self.clear_participant_status_for_client(client_id);
 
-                    let Some(file) = file_update else {
-                        continue;
-                    };
-
-                    let recipients = if self.isolate_rooms {
-                        self.clients_in_room(&session.room)
-                    } else {
-                        self.clients_all()
-                    };
-                    for peer_client in recipients {
-                        let file_message = user_file_update_message(
-                            &session.username,
-                            &session.room,
-                            self.file_payload_for_client_from_source(
-                                &peer_client,
-                                client_id,
-                                &file,
-                            ),
+                    if file_update.is_some() || withdrawn {
+                        self.publish_file_update(
+                            client_id,
+                            &session,
+                            file_update.as_ref(),
+                            &mut outbound_messages,
                         );
-                        outbound_messages
-                            .push(DirectedProtocolMessage::new(peer_client, file_message));
                     }
-                    if retired {
-                        // Pair the new announcement with its revision, subject
-                        // to outstanding correction acknowledgements.
-                        let now = self.current_time_seconds();
-                        let clock = self.room_playback_state_at(&session.room, now);
-                        for peer in self.clients_in_room(&session.room) {
-                            outbound_messages.extend(self.room_clock_update(&peer, &clock, now));
-                        }
+                    if withdrawn {
+                        self.file_departed(&session.room, &mut outbound_messages);
+                    } else if retired {
+                        self.publish_file_clock(&session.room, &mut outbound_messages);
                     }
                 }
                 "controllerAuth" => {
@@ -1553,7 +1572,7 @@ impl ServerRuntime {
                     }
                 }
                 "playlistChange" => {
-                    let Some((new_files, edit_id)) = playlist_change.take() else {
+                    let Some((new_files, edit_id, base)) = playlist_change.take() else {
                         continue;
                     };
                     self.ensure_room_state(&session.room);
@@ -1563,9 +1582,41 @@ impl ServerRuntime {
                         self.persistent_room_creation_required(&session.room, &new_files);
                     let authorized =
                         self.user_can_control_playlist(&session.username, &session.room);
-                    let valid = playlist_is_valid(&new_files);
+                    let guarded = base != PlaylistEditGuard::Legacy;
+                    let lifecycle_authority =
+                        guarded || self.room_uses_playback_lifecycle_authority(&session.room);
+                    // Only legacy changes may fall through to independent
+                    // Syncplay index handling. Guarded edits commit as a unit.
+                    let compound_index = commands.peek().and_then(|command| match command {
+                        ServerSetCommand::PlaylistIndex(command)
+                            if lifecycle_authority
+                                && command.precondition
+                                    == ServerPlaylistIndexPrecondition::Unconditional
+                                && match command.index {
+                                    None => new_files.is_empty(),
+                                    Some(index) => usize::try_from(index)
+                                        .is_ok_and(|index| index < new_files.len()),
+                                } =>
+                        {
+                            Some(command.clone())
+                        }
+                        _ => None,
+                    });
+                    let replay = matches!(base, PlaylistEditGuard::Expected(b) if b.replay);
+                    let valid = playlist_is_valid(&new_files)
+                        && base != PlaylistEditGuard::Invalid
+                        && (!replay || compound_index.is_some())
+                        && (!guarded
+                            || compound_index.is_some()
+                            || !matches!(
+                                commands.peek(),
+                                Some(ServerSetCommand::PlaylistIndex(_))
+                            ));
+                    let current = self.room_playlist_state(&session.room);
+                    let stale = matches!(base, PlaylistEditGuard::Expected(b) if b.epoch != current.epoch || b.index != current.index);
                     if authorized
                         && valid
+                        && !stale
                         && self.persistent_room_creation_allowed(
                             &session.room,
                             &new_files,
@@ -1573,43 +1624,12 @@ impl ServerRuntime {
                             now_seconds,
                         )
                     {
-                        // A room that negotiated Sorotte's playback lifecycle
-                        // extension treats the selected entry identity as part
-                        // of canonical transport authority. Legacy-only rooms
-                        // retain Python Syncplay's historical independent
-                        // playlistChange and playlistIndex semantics.
-                        let lifecycle_authority =
-                            self.room_uses_playback_lifecycle_authority(&session.room);
-                        // A compound edit carries its final selection in this
-                        // same Set envelope. Apply it before comparing media
-                        // identity: a row relocation is not a replay. Leave
-                        // standalone index requests (including same-row replay)
-                        // and Syncplay-only rooms on their existing paths.
-                        let compound_index = if lifecycle_authority {
-                            commands.peek().and_then(|command| match command {
-                                ServerSetCommand::PlaylistIndex(command)
-                                    if command.precondition
-                                        == ServerPlaylistIndexPrecondition::Unconditional
-                                        && match command.index {
-                                            None => new_files.is_empty(),
-                                            Some(index) => usize::try_from(index)
-                                                .is_ok_and(|index| index < new_files.len()),
-                                        } =>
-                                {
-                                    Some(command.clone())
-                                }
-                                _ => None,
-                            })
-                        } else {
-                            None
-                        };
                         if compound_index.is_some() {
                             commands.next();
                         }
-                        let playlist_changed =
-                            self.room_playlist_state(&session.room).files != new_files;
+                        let playlist_changed = current.files != new_files;
                         let previous_selected_entry = lifecycle_authority.then(|| {
-                            self.room_playlist_state(&session.room)
+                            current
                                 .selected_entry_identity()
                                 .map(|(_, file)| file.to_owned())
                         });
@@ -1630,7 +1650,8 @@ impl ServerRuntime {
                             (
                                 room_playlist.advance_epoch(),
                                 lifecycle_authority
-                                    && (selection_retired
+                                    && (replay
+                                        || selection_retired
                                         || previous_selected_entry != selected_entry),
                                 canonical_index,
                             )
@@ -1756,6 +1777,18 @@ impl ServerRuntime {
                             }
                             outbound_messages
                                 .push(DirectedProtocolMessage::new(&peer_client, playlist_message));
+                            if replay {
+                                // Consume the relocation echo before the same-label
+                                // replay, also for older clients in mixed rooms.
+                                outbound_messages.push(DirectedProtocolMessage::new(
+                                    &peer_client,
+                                    playlist_snapshot_index_message(
+                                        canonical_index,
+                                        Some(&session.username),
+                                        playlist_epoch,
+                                    ),
+                                ));
+                            }
                             if selection_changed || compound_index.is_some() {
                                 outbound_messages.push(DirectedProtocolMessage::new(
                                     &peer_client,
@@ -1828,6 +1861,8 @@ impl ServerRuntime {
                             "controller"
                         } else if !valid {
                             "invalid"
+                        } else if stale {
+                            "stale"
                         } else {
                             "quota"
                         };
@@ -1847,6 +1882,14 @@ impl ServerRuntime {
                                 room_state.epoch,
                             ),
                         ));
+                        if stale {
+                            let clock = self.room_playback_state_at(&session.room, now_seconds);
+                            outbound_messages.extend(self.room_clock_update(
+                                client_id,
+                                &clock,
+                                now_seconds,
+                            ));
+                        }
                     }
                 }
                 "playlistIndex" => {

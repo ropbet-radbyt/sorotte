@@ -181,6 +181,7 @@ function send(message) {
 function editFailed(reason) {
     pendingEdit = null;
     const message = ({
+        stale: "The playlist or selection changed. Check the updated list and try again.",
         quota: "The server reached a saved room limit. Use an existing room or try again later.",
         controller: "Become a controller to edit this playlist.",
         invalid: "The server rejected the playlist. Check the entries and playlist size.",
@@ -279,7 +280,7 @@ el("controllerForm").onsubmit = event => {
 };
 
 function setControls() {
-    const active = connected() && (remote ? sharedFiles().length > 0 : Boolean(player.media) && !resumeCopy);
+    const active = connected() && (remote ? haveRoster && sharedFiles().length > 0 : Boolean(player.media) && !resumeCopy);
     const ready = Boolean(members.get(identity.name)?.isReady);
     el("ready").textContent = ready ? "Ready ✓" : "Ready";
     el("ready").setAttribute("aria-pressed", String(ready));
@@ -329,7 +330,10 @@ function openMedia(media, { replay = false } = {}) {
     el("status").textContent = "Opening video…";
     // Reopening the same decoder after EOF does not withdraw its file.
     // A false change here would stale controls sent just after replay.
-    if (!replay && player.media && connected()) send(call("publish"));
+    if (!replay && player.media && connected()) {
+        if (player.selection?.fileOnly) invalidateSelection({ keepListUndo: true });
+        send(call("publish"));
+    }
     player.open(media);
     el("mute").textContent = player.sound.muted ? "Unmute" : "Mute";
     setControls();
@@ -643,8 +647,9 @@ function fileEvidence() {
 }
 
 function sameFileHost(binding, reconnect = false) {
-    return binding.room === identity.room && (binding.hosts
-        ? call("sameFileHost", { reconnect }) : !sharedFiles().length);
+    if (binding.room !== identity.room) return false;
+    if (reconnect && !binding.hosts && !sharedFiles().length) return true;
+    return call("sameFileHost", { reconnect });
 }
 
 function roomTarget() {
@@ -1050,7 +1055,7 @@ function handle(message) {
         }
         remoteDuration = message.duration || 0;
         const binding = player.selection?.fileOnly;
-        if (binding && !resumeCopy && sharedFiles().length && !sameFileHost(binding)) retireMedia("");
+        if (binding && !resumeCopy && !sameFileHost(binding) && sharedFiles().length) retireMedia("");
         if (awaitingRoster) {
             const sources = awaitingRoster;
             awaitingRoster = null;

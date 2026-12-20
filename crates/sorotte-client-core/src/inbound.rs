@@ -184,6 +184,7 @@ pub(crate) struct ClientUserUpdate {
     pub(crate) username: String,
     pub(crate) room: Option<String>,
     pub(crate) file: Option<SharedFile>,
+    pub(crate) file_withdrawn: bool,
     pub(crate) left: bool,
     pub(crate) joined: bool,
     pub(crate) capabilities: Option<PeerCapabilities>,
@@ -524,6 +525,11 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                     sorotte_protocol::SOROTTE_PLAYLIST_EDIT_ID,
                 )
                 .unwrap_or(playlist_completion),
+                playlist_edit_base: feature_bool(
+                    hello.features.as_ref(),
+                    sorotte_protocol::SOROTTE_PLAYLIST_EDIT_BASE,
+                )
+                .unwrap_or(false),
                 playlist_completion,
                 file_completion: feature_bool(
                     hello.features.as_ref(),
@@ -617,6 +623,9 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                             .into_iter()
                             .map(|(username, user)| {
                                 let file = user.file.and_then(normalize_file_value);
+                                let file_withdrawn = user.event.as_ref().and_then(|event| {
+                                    event.get(sorotte_protocol::SOROTTE_FILE_WITHDRAWN)
+                                }) == Some(&Value::Bool(true));
                                 let joined = user
                                     .event
                                     .as_ref()
@@ -640,6 +649,7 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                                     username,
                                     room: user.room.map(|room| room.name),
                                     file,
+                                    file_withdrawn,
                                     left: user
                                         .event
                                         .as_ref()

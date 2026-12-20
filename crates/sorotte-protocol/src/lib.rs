@@ -90,9 +90,24 @@ pub const SOROTTE_QUEUED_TRANSPORT: &str = "sorotteQueuedTransport";
 pub const SOROTTE_TRANSPORT_REJECTED: &str = "sorotteTransportRejected";
 /// Per-connection correlation for a playlist edit and the resulting snapshot.
 pub const SOROTTE_PLAYLIST_EDIT_ID: &str = "sorottePlaylistEditId";
+/// The editor's canonical snapshot. A replay is part of this transaction,
+/// never a second unconditional command that could survive its rejection.
+pub const SOROTTE_PLAYLIST_EDIT_BASE: &str = "sorottePlaylistEditBase";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistEditBase {
+    pub epoch: u64,
+    pub index: Option<i64>,
+    pub replay: bool,
+    pub append_from: Option<usize>,
+}
+
 pub const SOROTTE_PLAYLIST_REJECTED: &str = "sorottePlaylistRejected";
 /// Present only on a natural completion, alongside the selected index and epoch.
 pub const SOROTTE_PLAYLIST_COMPLETION: &str = "sorottePlaylistCompletion";
+/// Explicit Set.user event. Syncplay treats an empty user file as omitted.
+pub const SOROTTE_FILE_WITHDRAWN: &str = "sorotteFileWithdrawn";
 /// A natural pause in a room without a playlist carries a PlaybackScope.
 pub const SOROTTE_FILE_COMPLETION: &str = "sorotteFileCompletion";
 /// A spectator may answer a controller decision without joining the gate.

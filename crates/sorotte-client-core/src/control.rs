@@ -425,10 +425,14 @@ pub trait ClientEffectSink {
     fn emit_playlist_edit(
         &mut self,
         files: Vec<String>,
-        index: i64,
+        index: Option<i64>,
+        _base: Option<sorotte_protocol::PlaylistEditBase>,
     ) -> Result<(), ClientEffectError> {
         self.emit(ClientEffect::SetPlaylist(files))?;
-        self.emit(ClientEffect::SetPlaylistIndex(index))
+        if let Some(index) = index {
+            self.emit(ClientEffect::SetPlaylistIndex(index))?;
+        }
+        Ok(())
     }
 
     /// Emits a playlist-index request that is accepted only while the server's
@@ -882,11 +886,20 @@ impl ClientEffectSink for QueuedRuntimeControl {
     fn emit_playlist_edit(
         &mut self,
         files: Vec<String>,
-        index: i64,
+        index: Option<i64>,
+        base: Option<sorotte_protocol::PlaylistEditBase>,
     ) -> Result<(), ClientEffectError> {
-        let set_payload = SetPayload::new()
-            .with_playlist_change(playlist_change_with_plex_sidecar(files, true))
-            .with_playlist_index(PlaylistIndexPayload::new(index));
+        let mut change = playlist_change_with_plex_sidecar(files, true);
+        if let Some(base) = base {
+            change.extra.insert(
+                sorotte_protocol::SOROTTE_PLAYLIST_EDIT_BASE.into(),
+                serde_json::json!(base),
+            );
+        }
+        let mut set_payload = SetPayload::new().with_playlist_change(change);
+        if let Some(index) = index {
+            set_payload = set_payload.with_playlist_index(PlaylistIndexPayload::new(index));
+        }
         self.outbound_messages
             .push_back(ProtocolMessage::set(set_payload));
         Ok(())

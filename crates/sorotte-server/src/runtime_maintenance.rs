@@ -618,6 +618,9 @@ impl ServerRuntime {
                 .into_iter()
                 .map(|peer_client| DirectedProtocolMessage::new(peer_client, left_message.clone())),
         );
+        if session.file_evidence.is_some() {
+            self.file_departed(&session.room, &mut outbound_messages);
+        }
         if self.persistent_rooms_enabled {
             self.enqueue_list_snapshots_for_clients(
                 &mut outbound_messages,
@@ -672,7 +675,6 @@ impl ServerRuntime {
             &[("membership-epoch", membership_epoch)],
         );
         let session = self.sessions.remove(client_id)?;
-        self.retire_abandoned_file_end(&session.room);
         self.playback_barrier_fenced_clients.remove(client_id);
         let _ = self
             .room_roster
@@ -738,21 +740,42 @@ impl ServerRuntime {
         }
     }
 
-    pub(crate) fn retire_abandoned_file_end(&mut self, room: &str) {
+    /// Called after the roster mutation and its notification, regardless
+    /// of whether a copy was withdrawn, moved or disconnected. A changed
+    /// duration is not a new video. Losing the last copy is, even paused.
+    pub(crate) fn file_departed(
+        &mut self,
+        room: &str,
+        outbound: &mut Vec<DirectedProtocolMessage>,
+    ) {
         if self
-            .room_participant_status_scopes
+            .room_playlists
             .get(room)
-            .is_some_and(|s| s.terminal)
-            && self
-                .room_playlists
-                .get(room)
-                .is_none_or(|list| list.files.is_empty())
-            && !self
-                .sessions
-                .values()
-                .any(|peer| peer.room == room && peer.file.is_some())
+            .is_some_and(|list| !list.files.is_empty())
+        {
+            return;
+        }
+        if !self
+            .sessions
+            .values()
+            .any(|peer| peer.room == room && peer.file_evidence.is_some())
         {
             self.advance_transport_authority_revision(room);
+        }
+        self.publish_file_clock(room, outbound);
+    }
+
+    pub(crate) fn publish_file_clock(
+        &mut self,
+        room: &str,
+        outbound: &mut Vec<DirectedProtocolMessage>,
+    ) {
+        let now = self.current_time_seconds();
+        let clock = self.room_playback_state_at(room, now);
+        for peer in self.clients_in_room(room) {
+            if self.sessions[&peer].capabilities.follows_file_playback() {
+                outbound.extend(self.room_clock_update(&peer, &clock, now));
+            }
         }
     }
 
