@@ -2136,3 +2136,33 @@ fn delayed_completion_after_the_endpoint_survives_privacy_or_an_equivalent_copy_
         }
     }
 }
+
+#[test]
+fn observers_receive_the_retained_revision_before_the_edit_but_the_editor_gets_its_reply_first() {
+    let mut runtime = completion_room();
+    for (id, files) in [(1, vec!["one", "one"]), (2, vec!["one", "one", "four"])] {
+        let change = serde_json::json!({"Set":{"playlistChange":{"files":files,"sorottePlaylistEditId":id}}});
+        let lines = runtime
+            .handle_line_fanout("alice", &change.to_string())
+            .unwrap();
+        let revision = runtime
+            .transport_authority_revision_for_room("room1")
+            .unwrap();
+        for peer in ["alice", "bob"] {
+            let messages: Vec<_> = lines
+                .iter()
+                .filter(|line| line.client_id == peer)
+                .map(|line| serde_json::from_str::<serde_json::Value>(&line.line).unwrap())
+                .collect();
+            let edit = messages
+                .iter()
+                .position(|m| m["Set"]["playlistChange"].is_object())
+                .unwrap();
+            let clock = messages
+                .iter()
+                .position(|m| m["State"]["playstate"]["sorotteTransportRevision"] == revision)
+                .unwrap();
+            assert_eq!(edit < clock, peer == "alice", "{peer} edit {id}");
+        }
+    }
+}

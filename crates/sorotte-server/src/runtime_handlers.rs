@@ -1739,8 +1739,20 @@ impl ServerRuntime {
                                     serde_json::json!(grant),
                                 );
                             }
+                            // Only the editor waits for its reply and then a clock.
+                            // Observers can seek as soon as the edit is visible.
+                            // Publish their revision first for a retained selection.
+                            let retained_clock =
+                                !selection_changed && playlist_changed && lifecycle_authority;
                             if peer_client == client_id {
                                 annotate_playlist_reply(&mut playlist_message, edit_id, None);
+                            } else if retained_clock {
+                                let clock = self.room_playback_state_at(&session.room, now_seconds);
+                                outbound_messages.extend(self.room_clock_update(
+                                    &peer_client,
+                                    &clock,
+                                    now_seconds,
+                                ));
                             }
                             outbound_messages
                                 .push(DirectedProtocolMessage::new(&peer_client, playlist_message));
@@ -1770,10 +1782,9 @@ impl ServerRuntime {
                                 );
                                 outbound_messages
                                     .push(DirectedProtocolMessage::new(peer_client, state_message));
-                            } else if (playlist_changed && lifecycle_authority)
-                                || (peer_client == client_id && edit_id.is_some())
+                            } else if peer_client == client_id
+                                && (retained_clock || edit_id.is_some())
                             {
-                                // Publish the revision before the next edit or seek.
                                 // Even a no-op needs an ordered clock for the editor.
                                 // Respect outstanding correction acknowledgements.
                                 let clock = self.room_playback_state_at(&session.room, now_seconds);

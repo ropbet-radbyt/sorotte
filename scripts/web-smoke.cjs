@@ -261,7 +261,9 @@ async function installEditDelay(page) {
     await page.addInitScript(() => {
         const frames = [];
         let hold = false;
+        let holdAfterPlaylist = false;
         window.holdEdit = () => { hold = true; };
+        window.holdAfterPlaylist = () => { holdAfterPlaylist = true; };
         window.releaseEdit = () => {
             hold = false;
             for (const deliver of frames.splice(0)) deliver();
@@ -270,7 +272,13 @@ async function installEditDelay(page) {
             set onmessage(handler) {
                 super.onmessage = event => {
                     if (hold) frames.push(() => handler(event));
-                    else handler(event);
+                    else {
+                        if (holdAfterPlaylist && JSON.parse(event.data).Set?.playlistChange) {
+                            holdAfterPlaylist = false;
+                            hold = true;
+                        }
+                        handler(event);
+                    }
                 };
             }
         };

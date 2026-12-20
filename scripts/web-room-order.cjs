@@ -149,10 +149,16 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     await release(host);
     await at(peer, 28, true);
     await at(host, 28, true);
+    // Deliver the deletion, but hold every subsequent frame. A user
+    // seeking on the updated list must already have its clock revision.
+    await host.evaluate(() => window.holdAfterPlaylist());
+    const beforeDelete = host.received.length;
     await command(peer, "delete 4");
     await host.locator("#items button").nth(3).waitFor({ state: "detached" });
-
     await seek(host, 12);
+    await until("seek after remote delete", () => host.received.slice(beforeDelete).some(m =>
+        m.State?.playstate?.sorotteAcceptedSeek === 12));
+    await release(host);
     await at(host, 12, true);
     for (const skip of [() => host.click("#ahead"), () => command(host, "seek +10")]) {
         await hold(host);
