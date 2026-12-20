@@ -364,7 +364,12 @@ impl ClientSession {
             };
             shortest = shortest.min(length);
             longest = longest.max(length);
+            // A hidden name suppresses difference warnings but cannot
+            // identify the selection. Its duration still counts above.
             if let Some((key, name)) = target.as_deref().zip(file.name.as_deref())
+                && [key, name]
+                    .iter()
+                    .all(|s| !s.trim().is_empty() && *s != PRIVACY_HIDDEN_FILENAME)
                 && Self::same_filename(key, name)
             {
                 selected = Some(selected.unwrap_or_default().max(length));
@@ -381,11 +386,17 @@ impl ClientSession {
         self.room_media_durations()?.0
     }
 
-    /// A local binding allows viewing and manual navigation. It cannot
-    /// shorten a longer selection still reported by another player.
+    /// A local EOF can precede the selected video's end. Allow a millisecond
+    /// for timestamp precision, regardless of file difference warning settings.
+    pub fn selection_end_position(&self, local_end: f64) -> f64 {
+        match self.room_media_durations() {
+            Some((_, room)) if room > local_end + 0.001 => room,
+            _ => local_end,
+        }
+    }
+
     pub fn duration_can_complete_selection(&self, seconds: f64) -> bool {
-        self.room_media_durations()
-            .is_none_or(|(_, room)| seconds >= room || Self::same_fileduration(seconds, room))
+        seconds >= self.selection_end_position(seconds)
     }
 
     /// Identifies actual playback resets, including replay of the same row.

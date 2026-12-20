@@ -56,7 +56,7 @@ impl DirectPlayback {
         }
     }
 
-    pub fn desired_pause(&self, session: &ClientSession) -> Option<bool> {
+    fn desired_pause(&self, session: &ClientSession) -> Option<bool> {
         self.current_intent(session)
             .map(|pending| pending.followup_pause.unwrap_or(pending.receipt.paused))
             .or_else(|| {
@@ -64,6 +64,33 @@ impl DirectPlayback {
                     .current_room_playstate()
                     .and_then(|state| state.paused)
             })
+    }
+
+    /// Resolve a toggle before considering EOF. A decoder can only supply
+    /// replay evidence when the room has no playlist end confirmations.
+    pub(crate) fn request_pause(
+        &mut self,
+        session: &mut ClientSession,
+        paused: Option<bool>,
+        local_end: Option<f64>,
+        clock: f64,
+    ) -> Vec<ProtocolMessage> {
+        let previous = self.desired_pause(session);
+        let pause = paused.or_else(|| previous.map(|value| !value));
+        let legacy_replay = previous == Some(true)
+            && pause == Some(false)
+            && self.current_intent(session).is_none()
+            && (!session
+                .server_capabilities()
+                .is_some_and(|caps| caps.playlist_completion)
+                || session
+                    .current_room_playlist()
+                    .is_none_or(|list| list.files.is_empty()))
+            && local_end.is_some_and(|end| {
+                end > 0. && clock >= end && session.duration_can_complete_selection(end)
+            });
+        let position = if legacy_replay { 0. } else { clock };
+        self.request(session, position, legacy_replay, pause, clock)
     }
 
     pub fn barrier_phase(

@@ -1655,11 +1655,12 @@ impl ServerRuntime {
                                 );
                                 outbound_messages
                                     .push(DirectedProtocolMessage::new(peer_client, state_message));
-                            } else if playlist_changed && lifecycle_authority {
-                                // Even an unselected edit advances the transport revision.
-                                // Publish it with the edit so an immediate seek carries the
-                                // new revision. A normal clock update preserves playback
-                                // and respects outstanding correction acknowledgements.
+                            } else if (playlist_changed && lifecycle_authority)
+                                || (peer_client == client_id && edit_id.is_some())
+                            {
+                                // Publish the revision before the next edit or seek.
+                                // Even a no-op needs an ordered clock for the editor.
+                                // Respect outstanding correction acknowledgements.
                                 let clock = self.room_playback_state_at(&session.room, now_seconds);
                                 outbound_messages.extend(self.room_clock_update(
                                     &peer_client,

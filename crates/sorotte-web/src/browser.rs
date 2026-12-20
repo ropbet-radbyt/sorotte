@@ -138,9 +138,7 @@ enum Request {
         relative: bool,
         #[serde(default, rename = "roomTime")]
         room_time: bool,
-        duration: Option<f64>,
-        #[serde(default)]
-        replay: bool,
+        ended: Option<f64>,
     },
     AddYoutube {
         url: String,
@@ -198,8 +196,6 @@ pub(crate) struct Browser {
     pub runtime: ClientRuntime<DirectPlayback, QueuedRuntimeControl>,
     pub viewer: crate::Viewer,
     controller_destination: Option<String>,
-    completion_receipts: bool,
-    scoped_starts: bool,
     switching_to: Option<String>,
     switch_clock: Option<Message>,
     forward_delay: f64,
@@ -218,8 +214,6 @@ impl Default for Browser {
             ),
             viewer: crate::Viewer::default(),
             controller_destination: None,
-            completion_receipts: false,
-            scoped_starts: false,
             switching_to: None,
             switch_clock: None,
             forward_delay: 0.0,
@@ -441,7 +435,10 @@ impl Browser {
                     file,
                     streaming,
                     youtube,
-                    !self.scoped_starts && initiate,
+                    !session
+                        .server_capabilities()
+                        .is_some_and(|caps| caps.playlist_start)
+                        && initiate,
                     now,
                 );
                 if let Some((_, file)) = &mut self.viewer.binding {
@@ -531,10 +528,10 @@ impl Browser {
                 let Some((generation, file)) = self.viewer.binding.as_ref() else {
                     return Some(json!([]));
                 };
+                let terminal = session.selection_end_position(position);
                 if self.viewer.completed_at.is_some()
                     || *generation != session.playlist_playback_reset_generation()
-                    || self.canonical_position(now) < position
-                    || !session.duration_can_complete_selection(position)
+                    || self.canonical_position(now) < terminal
                     || session.local_can_control() != Some(true)
                     || session.current_room_playstate().and_then(|s| s.paused) != Some(false)
                 {
@@ -553,7 +550,6 @@ impl Browser {
                     return Some(json!([]));
                 }
                 let revision = session.current_room_transport_revision();
-                let terminal = position;
                 if session
                     .current_room_playlist()
                     .is_none_or(|p| p.files.is_empty())
@@ -565,10 +561,13 @@ impl Browser {
                         terminal,
                     );
                     if !messages.is_empty() {
-                        self.viewer.completed_at = Some(position);
+                        self.viewer.completed_at = Some(terminal);
                     }
                     return Some(json!(messages));
                 }
+                let receipts = session
+                    .server_capabilities()
+                    .is_some_and(|caps| caps.playlist_completion);
                 self.runtime
                     .observe_external_player_end_of_file(file.clone(), Some(terminal), now)
                     .ok()?;
@@ -580,9 +579,9 @@ impl Browser {
                     return Some(json!([]));
                 }
                 let messages = self.runtime.drain_direct_messages();
-                self.viewer.completed_at = Some(position);
+                self.viewer.completed_at = Some(terminal);
                 // Advances and terminal pauses share one conditional receipt.
-                self.viewer.completion_revision = revision.filter(|_| self.completion_receipts);
+                self.viewer.completion_revision = revision.filter(|_| receipts);
                 json!(messages)
             }
             Request::Shuffle { all } => json!(self.runtime.direct_shuffle(all)),
@@ -751,38 +750,30 @@ impl Browser {
                 paused,
                 position,
                 seek,
-                replay,
                 relative,
                 room_time,
-                duration,
+                ended,
             } => {
                 let clock = self.canonical_position(now.unwrap_or(self.viewer.now));
-                let player = self.runtime.player();
-                let position = if replay {
-                    0.
-                } else if !seek {
-                    clock
-                } else if relative || room_time {
+                if !seek {
+                    return Some(json!(
+                        self.runtime.request_direct_pause(paused, ended, clock)
+                    ));
+                }
+                let position = if relative || room_time {
                     let target = if relative {
-                        player.seek_anchor(session, clock) + position
+                        self.runtime.player().seek_anchor(session, clock) + position
                     } else {
                         position
                     };
-                    target.clamp(0., duration.filter(|d| *d > 0.).unwrap_or(f64::INFINITY))
+                    session.room_seek_target(target)
                 } else {
                     // Only the physical scrubber is expressed in player time.
                     self.runtime.room_position_for_player(position)
                 };
-                let change = if replay {
-                    Some(false)
-                } else if seek {
-                    None
-                } else {
-                    paused.or_else(|| player.desired_pause(session).map(|paused| !paused))
-                };
                 json!(
                     self.runtime
-                        .request_direct_transport(position, seek, change, clock)
+                        .request_direct_transport(position, true, None, clock)
                 )
             }
             Request::Select { index } => {
@@ -861,18 +852,6 @@ impl Browser {
     fn receive(&mut self, frame: Message, now: f64) -> Option<Value> {
         if matches!(frame, Message::Error(_)) {
             return Some(json!(frame));
-        }
-        if let Message::Hello(msg) = &frame {
-            let supports = |key: &str| {
-                msg.hello
-                    .features
-                    .as_ref()
-                    .and_then(|features| features.get(key))
-                    .and_then(Value::as_bool)
-                    == Some(true)
-            };
-            self.completion_receipts = supports(sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION);
-            self.scoped_starts = supports(sorotte_protocol::SOROTTE_PLAYLIST_START);
         }
         let old_room = self.runtime.session().room().map(str::to_owned);
         if let Message::Set(msg) = &frame
@@ -965,11 +944,12 @@ impl Browser {
                     "managedRooms": session.server_managed_rooms_supported(),
                     "maxRoomNameLength": session.room_name_limit(),
                     "setOthers": session.server_set_others_readiness_supported(),
-                    "readinessV2":session.server_readiness_v2_supported(),
+                    "playlistEditIds": caps.playlist_edit_ids,
+                    "playlistEcho": caps.playback_barrier_v1 || caps.readiness_v2,
                     "controlled": session.room().is_some_and(ClientSession::is_controlled_room_name),
                     "chat": caps.chat,
                     "sharedPlaylists": caps.shared_playlists,
-                    "scopedStarts": self.scoped_starts,
+                    "scopedStarts": caps.playlist_start,
                     "sorottePlexPlaylistUris": caps.plex_playlist_uris,
                     "readiness": session.server_readiness_supported(),
                     "maxChatMessageLength": session.chat_config().max_chat_message_length,
@@ -1048,7 +1028,9 @@ impl Browser {
                     let reset = reset != session.playlist_playback_reset_generation();
                     // Legacy servers lack selection grants. The adapter must
                     // also correlate the echo with a pending local request.
-                    let legacy_echo = !self.scoped_starts
+                    let legacy_echo = !session
+                        .server_capabilities()
+                        .is_some_and(|caps| caps.playlist_start)
                         && set.playlist_index.as_ref().is_some_and(|update| {
                             update.user.is_some()
                                 && update.user.as_deref() == session.username()

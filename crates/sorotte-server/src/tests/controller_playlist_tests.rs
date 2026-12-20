@@ -1814,3 +1814,38 @@ fn malformed_followup_cannot_become_an_unconditional_seek() {
         before
     );
 }
+
+#[test]
+fn playlist_edits_receive_private_replies_and_ordered_clocks_without_readiness() {
+    let mut runtime = ServerRuntime::default();
+    runtime.set_readiness_enabled(false);
+    for name in ["alice", "bob"] {
+        let hello = serde_json::json!({"Hello":{"username":name, "room":{"name":"room1"},
+            "version":"1.7.5","features":{"sharedPlaylists":true,"sorottePlaybackBarrierV1":true}}});
+        let lines = runtime
+            .handle_line_fanout(name, &hello.to_string())
+            .unwrap();
+        acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&lines));
+    }
+    for (id, files) in [(1, vec!["One"]), (2, vec!["One"]), (3, vec!["x"; 251])] {
+        let change = serde_json::json!({"Set":{"playlistChange":{"files":files,"sorottePlaylistEditId":id}}});
+        let lines = runtime
+            .handle_line_fanout("alice", &change.to_string())
+            .unwrap();
+        let changes = playlist_change_payloads(&lines);
+        let own = &changes.iter().find(|(name, _)| name == "alice").unwrap().1;
+        assert_eq!(own.extra["sorottePlaylistEditId"], id);
+        assert_eq!(own.files, ["One"]);
+        if id == 3 {
+            assert_eq!(own.extra["sorottePlaylistRejected"], "invalid");
+            assert_eq!(changes.len(), 1);
+        } else {
+            let peer = &changes.iter().find(|(name, _)| name == "bob").unwrap().1;
+            assert!(!peer.extra.contains_key("sorottePlaylistEditId"));
+            let mut replies = lines.iter().filter(|line| line.client_id == "alice");
+            assert!(replies.any(|line| line.line.contains("sorottePlaylistEditId")));
+            assert!(replies.any(|line| line.line.contains("playstate")));
+        }
+        acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&lines));
+    }
+}

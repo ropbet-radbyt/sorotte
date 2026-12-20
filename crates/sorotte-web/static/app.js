@@ -158,7 +158,7 @@ function send(message) {
         // the accepted selection or a competing snapshot before enabling it.
         pendingEdit = { selection: true, index: choice.index, since: performance.now() };
         setControls();
-    } else if (change && features.readinessV2) {
+    } else if (change && (features.playlistEditIds || features.playlistEcho)) {
         const id = ++editSequence;
         change.sorottePlaylistEditId = id;
         pendingEdit = { id, index: choice?.index, since: performance.now() };
@@ -343,16 +343,15 @@ function clearMedia(warning) {
     note(warning);
 }
 
-function requestPlayback({ paused, position = 0, seek = false, replay = false, relative = false, roomTime = false }) {
+function requestPlayback({ paused, position = 0, seek = false, relative = false, roomTime = false }) {
     if (pendingEdit) return note(waitingForEdit);
     if (!canControl || !connected() || !player.target || (remote ? el("toggle").disabled : !player.media)) return;
-    const duration = remote ? remoteDuration : player.video.duration;
-    send(call("transport", { paused, position, seek, replay, relative, roomTime, duration, now: performance.now() / 1000 }));
+    const ended = !seek && !remote && player.video.ended ? player.video.duration : undefined;
+    send(call("transport", { paused, position, seek, relative, roomTime, ended, now: performance.now() / 1000 }));
 }
 
 function toggle(paused) {
-    const replay = paused !== true && !remote && player.video.ended && player.atRoomEnd();
-    requestPlayback({ paused, replay, seek: replay });
+    requestPlayback({ paused });
 }
 
 function skip(position) {
@@ -939,9 +938,9 @@ function handle(message) {
             } else if (message.editId === pendingEdit.id) {
                 if (message.editRejected) editFailed(message.editRejected);
                 else pendingEdit.confirmed = true;
-            } else if (message.editId == null && message.editAck) {
+            } else if (!features.playlistEditIds && message.editId == null && message.editAck) {
                 pendingEdit.confirmed = true;
-            } else if (message.editId == null && message.editSnapshot && !message.editAck &&
+            } else if (!features.playlistEditIds && message.editId == null && message.editSnapshot && !message.editAck &&
                 !message.playlist.items.length && !playlist.length) {
                 // Legacy quota refusal returns the still-empty room snapshot.
                 editFailed("refused");

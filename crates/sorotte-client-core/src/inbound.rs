@@ -511,7 +511,25 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
             let participant_status_v1 =
                 feature_bool(hello.features.as_ref(), SOROTTE_PARTICIPANT_STATUS_V1)
                     .unwrap_or(false);
+            let playlist_completion = feature_bool(
+                hello.features.as_ref(),
+                sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION,
+            )
+            .unwrap_or(false);
             let capabilities = ServerCapabilities {
+                // Servers that first advertised conditional completion already
+                // correlated playlist edits, including with readiness disabled.
+                playlist_edit_ids: feature_bool(
+                    hello.features.as_ref(),
+                    sorotte_protocol::SOROTTE_PLAYLIST_EDIT_ID,
+                )
+                .unwrap_or(playlist_completion),
+                playlist_completion,
+                playlist_start: feature_bool(
+                    hello.features.as_ref(),
+                    sorotte_protocol::SOROTTE_PLAYLIST_START,
+                )
+                .unwrap_or(false),
                 readiness: feature_bool(hello.features.as_ref(), "readiness").unwrap_or_else(
                     || {
                         ClientSession::meets_min_version(

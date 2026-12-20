@@ -1056,6 +1056,9 @@ fn server_feature_list_includes_shared_playlists_and_media_match() {
 fn server_feature_list_set_others_readiness_tracks_readiness_enabled() {
     let enabled_features = crate::server_feature_list(false, false, true, true, 150, 16);
     let disabled_features = crate::server_feature_list(false, false, true, false, 150, 16);
+    for features in [&enabled_features, &disabled_features] {
+        assert_eq!(features["sorottePlaylistEditId"], true);
+    }
 
     assert_eq!(
         enabled_features

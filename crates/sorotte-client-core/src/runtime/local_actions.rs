@@ -407,12 +407,20 @@ where
             .completed_file
             .as_ref()
             .is_some_and(|file| local_file_matches_playlist_target(file, target));
+        // A direct player can stay parked at EOF until the room clock
+        // reaches the selection end. Native EOF positions include personal
+        // offsets, so use the actual file duration for those observations.
+        let local_end = completion
+            .completed_file
+            .as_ref()
+            .and_then(|file| file.duration_seconds);
+        let end = if await_confirmation {
+            completion.terminal_position_seconds.or(local_end)
+        } else {
+            local_end
+        };
         if !completion_matches_selection
-            || completion
-                .completed_file
-                .as_ref()
-                .and_then(|file| file.duration_seconds)
-                .is_some_and(|duration| !self.session.duration_can_complete_selection(duration))
+            || end.is_some_and(|duration| !self.session.duration_can_complete_selection(duration))
         {
             // The canonical room has moved on (or the terminal could not be
             // tied to a publishable file). Either way, fail closed rather than
@@ -694,6 +702,7 @@ where
         // rejects it; a failed rate reset must not swallow the user's seek.
         let _ = self.interrupt_playback_recovery(unix_wall_clock_time_seconds());
         let session_snapshot = self.session.snapshot_local_action_state();
+        let target_position = self.session.room_seek_target(target_position);
         let actions = self.session.runtime_actions_for_local_seek(target_position);
         let causal_state = self.causal_state_for_local_seek_actions(&actions);
         let sent = !actions.is_empty();

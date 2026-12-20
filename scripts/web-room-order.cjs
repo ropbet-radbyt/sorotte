@@ -2,6 +2,7 @@
 // delivery, so competing edits and the server's revision checks stay live.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const path = require("node:path");
 
 exports.check = async ({ url, newPage, video, installEditDelay, until, start, bin, port, errors }) => {
     const buffer = fs.readFileSync(video);
@@ -272,6 +273,31 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         await Promise.all([a, r, late].map(p => p.close()));
     }
 
+    console.log("An ended alternate cannot rewind Pause, Play or room-time seeks");
+    const longPlayer = await guest("Alternate", "Owner");
+    await open(longPlayer, "One");
+    const alternate = await guest("Alternate", "Viewer");
+    await row(alternate, "One");
+    const trailer = path.join(path.dirname(video), "Trailer.webm");
+    require("node:child_process").execFileSync(process.env.FFMPEG || "ffmpeg",
+        ["-loglevel", "error", "-i", video, "-t", "8", "-c", "copy", trailer], { windowsHide: true });
+    await alternate.setInputFiles("#file", trailer);
+    await alternate.waitForSelector("#toggle:enabled");
+    await seek(longPlayer, 7);
+    await at(longPlayer, 7, true);
+    await longPlayer.click("#toggle");
+    await alternate.waitForFunction(() => document.querySelector("video").ended);
+    await alternate.locator("#toggle").filter({ hasText: "Pause" }).waitFor();
+    await alternate.click("#toggle");
+    await at(longPlayer, 8, true);
+    await command(alternate, "seek 18");
+    await at(longPlayer, 18, true);
+    await alternate.click("#ahead");
+    await at(longPlayer, 28, true);
+    await alternate.click("#toggle");
+    await at(longPlayer, 28, false);
+    await Promise.all([longPlayer.close(), alternate.close()]);
+
     console.log("Personal boundaries and coordinated selection");
     const prefs = { start: "allEligible", buffering: "pauseAnyEligible", timeout: 45 };
     const a = await guest("Policy", "Owner", prefs);
@@ -406,7 +432,7 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     console.log("Recover from a correlated quota refusal without reconnecting");
     const tcp = await port();
     const server = start(bin("sorotte-server"), ["--ipv4-only", "--interface-ipv4", "127.0.0.1",
-        "--port", String(tcp), "--max-persistent-rooms-per-identity", "1",
+        "--port", String(tcp), "--disable-ready", "--max-persistent-rooms-per-identity", "1",
         "--persistent-room-creation-cooldown-seconds", "0"], { SOROTTE_SERVER_PERSISTENT_ROOMS: "1" });
     await until("quota server", () => server.output?.includes("listening"));
     const gateway = start(bin("sorotte-web"), [], {
@@ -415,7 +441,26 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     await until("quota gateway", () => gateway.output?.includes("Sorotte Web at"));
     url = gateway.output.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
     const full = await guest("Full", "First");
-    await open(full, "One");
+    await open(full, "One", "Two", "Three");
+    const observer = await guest("Full", "Observer");
+    await observer.locator("#items button").nth(2).waitFor();
+    await full.waitForSelector("#manageList:enabled");
+    await hold(full);
+    const before = full.sent.length;
+    await command(full, "delete 3");
+    await observer.locator("#items button").nth(2).waitFor({ state: "detached" });
+    assert(await full.isDisabled("#addFiles"));
+    await command(full, "delete 2");
+    assert.match(await full.innerText("#notice"), /confirm your playlist/);
+    const edits = full.sent.slice(before).map(m => m.Set?.playlistChange).filter(Boolean);
+    assert.equal(edits.length, 1);
+    assert(edits[0].sorottePlaylistEditId);
+    await release(full);
+    await full.waitForSelector("#manageList:enabled");
+    await command(full, "delete 2");
+    await observer.locator("#items button").nth(1).waitFor({ state: "detached" });
+    assert.deepEqual(await observer.locator("#items button").allTextContents(), ["1. One.webm"]);
+    await observer.close();
     const empty = await guest("Empty", "Second", { offset: -3 });
     await empty.setInputFiles("#file", files("Two"));
     await empty.locator("#notice").getByText(/saved room limit/).waitFor();

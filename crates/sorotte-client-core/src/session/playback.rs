@@ -85,6 +85,18 @@ impl ClientSession {
             )
     }
 
+    /// Bound room-time commands using the selection, independently of the
+    /// local decoder. Physical scrubbing and seek undo retain their own time.
+    pub fn room_seek_target(&self, position: f64) -> f64 {
+        if !position.is_finite() {
+            return position;
+        }
+        position.clamp(
+            0.,
+            self.current_room_media_duration().unwrap_or(f64::INFINITY),
+        )
+    }
+
     pub fn runtime_actions_for_local_seek_offset(
         &mut self,
         offset_seconds: f64,
@@ -97,7 +109,9 @@ impl ClientSession {
             .and_then(|playstate| playstate.position)
             .or(self.model.playback.local_position)
             .unwrap_or(0.0);
-        self.runtime_actions_for_local_seek(baseline_position + offset_seconds)
+        self.runtime_actions_for_local_seek(
+            self.room_seek_target(baseline_position + offset_seconds),
+        )
     }
 
     fn manual_seek_position(&self) -> Option<f64> {

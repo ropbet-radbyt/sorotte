@@ -30,6 +30,16 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
             .request(&mut self.session, position, seek, pause, clock)
     }
 
+    pub fn request_direct_pause(
+        &mut self,
+        paused: Option<bool>,
+        local_end: Option<f64>,
+        clock: f64,
+    ) -> Vec<ProtocolMessage> {
+        self.player
+            .request_pause(&mut self.session, paused, local_end, clock)
+    }
+
     pub fn direct_shuffle(&mut self, all: bool) -> Vec<ProtocolMessage> {
         let actions = if all {
             self.session
