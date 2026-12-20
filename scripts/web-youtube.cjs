@@ -133,7 +133,7 @@ async function browserFixture(url, newPage, until) {
     console.log("Paused YouTube join, blocked autoplay, independent enable and catch-up passed.");
 }
 
-async function youtubeFixture(page, desktop, command, until) {
+async function youtubeFixture(page, desktop, command, until, record) {
     await mockPlayer(page);
     const url = new URL(page.url());
     assert.equal((await fetch(url.origin + "/youtube-player")).status, 403);
@@ -161,16 +161,22 @@ async function youtubeFixture(page, desktop, command, until) {
         await command("get_property", "path") === "https://www.youtube.com/watch?v=FixtureTwo2");
     await page.waitForSelector("#toggle:enabled");
     const current = async () => Number(await page.inputValue("#position"));
-    await until("recovery from unavailable YouTube track", async () => {
+    const sample = async () => {
         const prop = key => command("get_property", key).catch(() => null);
-        const position = await prop("time-pos");
-        return await prop("user-data/sorotte-test-attempts") === 2 &&
-            Number.isFinite(position) && position < 1 && await prop("eof-reached") === false;
+        const [position, attempt, eof, paused, browser] = await Promise.all([
+            prop("time-pos"), prop("user-data/sorotte-test-attempts"), prop("eof-reached"), prop("pause"), current(),
+        ]);
+        record("mpv", { position, attempt, eof, paused, browser });
+        return { position, attempt, eof, browser };
+    };
+    await until("recovery from unavailable YouTube track", async () => {
+        const { position, attempt, eof } = await sample();
+        return attempt === 2 && Number.isFinite(position) && position < 1 && eof === false;
     });
     const options = await command("get_property", "options/ytdl-raw-options");
     assert(Object.hasOwn(options, "check-formats"));
     assert.equal(await page.locator("#items button").count(), 3);
-    assert(await current() < 1);
+    assert((await sample()).browser < 1);
     await until("mpv ready for YouTube", async () =>
         (await page.locator("#people li").filter({ hasText: "Desktop" }).innerText()).includes("FixtureTwo2") &&
         await command("get_property", "pause"));

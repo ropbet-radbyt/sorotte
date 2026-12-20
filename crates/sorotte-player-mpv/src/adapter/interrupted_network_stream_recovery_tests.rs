@@ -307,7 +307,7 @@ fn youtube_startup_reopens_at_zero_once_per_attempt_with_a_bounded_budget() {
                 .stream_recovery
                 .youtube_startup
                 .map(|s| s.attempt_id),
-            (retries == 0).then_some(recovery.latest_attempt_id)
+            Some(recovery.latest_attempt_id)
         );
         assert_eq!(adapter.player_lifecycle.logical_terminal, None);
     }
@@ -1161,4 +1161,62 @@ fn cache_stall_near_tail_can_recover_but_only_acceptance_disarms_it() {
 
     assert!(exhausted.stream_recovery.network_cache_stall.is_some());
     assert_eq!(exhausted.transport_phase, PlayerTransportPhase::Playing);
+}
+
+#[test]
+fn youtube_failed_open_cannot_publish_a_seek_before_or_after_eof() {
+    for (eof_first, known_duration, retries) in
+        [(false, true, 0), (true, true, 1), (false, false, 2)]
+    {
+        let mut adapter = failed_youtube_startup();
+        adapter
+            .stream_recovery
+            .youtube_startup
+            .as_mut()
+            .unwrap()
+            .retries = retries;
+        adapter.observed_state.eof_reached = Some(eof_first);
+        adapter.observed_state.duration_seconds = known_duration.then_some(635.);
+        adapter.observed_state.position_seconds = Some(0.);
+        let mut property = |name, data| {
+            adapter.handle_ipc_event(&json!({
+                "event":"property-change","name":name,"data":data
+            }))
+        };
+        property("time-pos", json!(0.));
+        property("seeking", json!(true));
+        property("seeking", json!(false));
+        property("time-pos", json!(635.));
+        property("duration", json!(635.));
+        property("eof-reached", json!(true));
+        property("time-pos", json!(635.));
+        assert_eq!(adapter.observed_state.position_seconds, Some(635.));
+        let batch = adapter.player_lifecycle.peek_event_batch().unwrap();
+        let positions: Vec<_> = batch
+            .events
+            .iter()
+            .filter_map(|event| match &event.event {
+                PlayerEvent::TransportDelta(delta) => delta.position_seconds,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions, [0.]);
+        adapter.maintain_youtube_startup();
+        assert_eq!(
+            adapter.network_stream_recovery_attempt_count(),
+            usize::from(retries < 2)
+        );
+    }
+}
+
+#[test]
+fn youtube_startup_leaves_real_positions_and_explicit_seeks_visible() {
+    let mut adapter = failed_youtube_startup();
+    assert!(!adapter.hold_youtube_startup_position(12.));
+    assert!(adapter.hold_youtube_startup_position(635.));
+    adapter.observed_state.buffered_ahead_seconds = Some(3.);
+    assert!(!adapter.hold_youtube_startup_position(635.));
+    adapter.observed_state.buffered_ahead_seconds = None;
+    adapter.set_position(635.).unwrap();
+    assert!(!adapter.hold_youtube_startup_position(635.));
 }

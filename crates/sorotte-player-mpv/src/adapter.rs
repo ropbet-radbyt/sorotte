@@ -3814,8 +3814,11 @@ impl MpvAdapter {
             }
             MPV_PROPERTY_TIME_POS => {
                 if let Some(position_seconds) = data.and_then(Value::as_f64) {
-                    self.position_seconds = position_seconds;
                     self.observed_state.position_seconds = Some(position_seconds);
+                    if self.hold_youtube_startup_position(position_seconds) {
+                        return;
+                    }
+                    self.position_seconds = position_seconds;
                     self.observe_interrupted_network_stream_recovery_progress(position_seconds);
 
                     let update = self

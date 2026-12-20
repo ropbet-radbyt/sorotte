@@ -116,7 +116,7 @@ async function newPage(options = {}) {
     return page;
 }
 
-async function viewer(url, name, width, roomName = "Screening") {
+async function viewer(url, name, width, roomName = "Screening", record) {
     const page = await newPage({ viewport: { width, height: 850 } });
     page.setDefaultTimeout(6000);
     page.on("pageerror", error => errors.push(error.message));
@@ -127,9 +127,16 @@ async function viewer(url, name, width, roomName = "Screening") {
     });
     if (name === "Alice") page.on("websocket", ws => {
         room = null;
+        if (record) ws.on("framesent", ({ payload }) => {
+            const state = JSON.parse(payload).State?.playstate;
+            if (state) record("browser request", state);
+        });
         ws.on("framereceived", ({ payload }) => {
             const state = JSON.parse(payload).State?.playstate;
-            if (state) room = { ...state, received: performance.now() };
+            if (state) {
+                room = { ...state, received: performance.now() };
+                record?.("room", state);
+            }
         });
     });
     await page.goto(url);
@@ -1335,10 +1342,30 @@ async function run() {
         plex: () => plexFixture(url, tcp),
         room: () => roomFixture(url, web, tcp),
         youtube: async () => {
-            const page = await viewer(url, "Alice", 1350, "Videos");
-            const { desktop, command } = await attachDesktop(page, tcp, false, "Videos");
-            await youtubeFixture(page, desktop, command, until);
-            await page.close();
+            // Retain only clock evidence from this synthetic room. Avoid
+            // recording whole frames, provider URLs or media metadata.
+            const history = [];
+            const start = performance.now();
+            const record = (source, state) => {
+                const { position, paused, doSeek, setBy, sorotteTransportRevision, browser, attempt, eof } = state;
+                history.push({ ms: Math.round(performance.now() - start), source,
+                    roomRevision: sorotteTransportRevision ?? room?.sorotteTransportRevision,
+                    position, paused, doSeek, setBy, browser, attempt, eof });
+                if (history.length > 80) history.shift();
+            };
+            const page = await viewer(url, "Alice", 1350, "Videos", record);
+            try {
+                const { desktop, command } = await attachDesktop(page, tcp, false, "Videos");
+                await youtubeFixture(page, desktop, command, until, record);
+                // No gesture in this scenario seeks beyond 31 seconds.
+                assert(!history.some(e => e.source === "room" && e.doSeek && e.position >= 49.5),
+                    "The failed 50-second track produced a room seek");
+            } catch (error) {
+                console.error("YouTube player and room clocks", JSON.stringify(history));
+                throw error;
+            } finally {
+                await page.close();
+            }
         },
     };
     if (scenario === "brave") {

@@ -127,6 +127,42 @@ impl MpvAdapter {
         );
     }
 
+    fn unplayed_youtube_startup(
+        &self,
+        startup: YoutubeStartup,
+        active: &crate::lifecycle::LoadAttempt,
+    ) -> bool {
+        active.id == startup.attempt_id
+            && self.can_recover_vod(active)
+            && startup
+                .loaded_at
+                .is_none_or(|t| t.elapsed() <= Duration::from_secs(10))
+            && self.observed_state.logical_pause != Some(false)
+            && self.retained_completion_playing_attempt != Some(active.id)
+            && !self
+                .observed_state
+                .buffered_ahead_seconds
+                .is_some_and(|s| s > 0.5)
+    }
+
+    // time-pos, duration and eof-reached can arrive in different IPC batches.
+    // Keep a possible failed-open endpoint private until the startup check
+    // runs. Once emitted, a seek edge and this sample can move the whole room.
+    pub(super) fn hold_youtube_startup_position(&self, position: f64) -> bool {
+        let Some(startup) = self.stream_recovery.youtube_startup else {
+            return false;
+        };
+        position > 0.5
+            && self
+                .player_lifecycle
+                .active_attempt()
+                .is_some_and(|active| self.unplayed_youtube_startup(startup, active))
+            && self.observed_state.duration_seconds.is_none_or(|duration| {
+                duration > INTERRUPTED_NETWORK_STREAM_MINIMUM_REMAINING_SECONDS
+                    && (duration - position).abs() <= 0.5
+            })
+    }
+
     // With keep-open, a failed delayed track open can look like a successful
     // load followed by a seek to the very end, before any playable frame.
     // Only the Sorotte-issued YouTube load may retry from the beginning.
@@ -145,13 +181,8 @@ impl MpvAdapter {
         }
         let generation = active.media_generation;
         let state = &self.observed_state;
-        let started = *startup.loaded_at.get_or_insert_with(Instant::now);
-        if !self.can_recover_vod(active)
-            || started.elapsed() > Duration::from_secs(10)
-            || state.logical_pause == Some(false)
-            || self.retained_completion_playing_attempt == Some(active.id)
-            || state.buffered_ahead_seconds.is_some_and(|s| s > 0.5)
-        {
+        startup.loaded_at.get_or_insert_with(Instant::now);
+        if !self.unplayed_youtube_startup(startup, active) {
             self.stream_recovery.youtube_startup = None;
             return;
         }
@@ -159,7 +190,8 @@ impl MpvAdapter {
         let Some((position, duration)) = state.position_seconds.zip(state.duration_seconds) else {
             return;
         };
-        if duration <= INTERRUPTED_NETWORK_STREAM_MINIMUM_REMAINING_SECONDS
+        if startup.retries >= MAX_CONSECUTIVE_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS
+            || duration <= INTERRUPTED_NETWORK_STREAM_MINIMUM_REMAINING_SECONDS
             || !duration.is_finite()
             || !position.is_finite()
             || (duration - position).abs() > 0.5
@@ -595,15 +627,13 @@ impl MpvAdapter {
         let attempt_id =
             self.submit_lifecycle_load(None, generation, &path, baseline_playlist_entry_ids);
         self.stream_recovery.youtube_startup = match reason {
-            NetworkReload::YoutubeStartup(retries)
-                if retries < MAX_CONSECUTIVE_INTERRUPTED_NETWORK_STREAM_RECOVERY_ATTEMPTS =>
-            {
-                Some(YoutubeStartup {
-                    attempt_id,
-                    loaded_at: None,
-                    retries,
-                })
-            }
+            // The final attempt still needs to suppress a failed open's
+            // synthetic seek, even though it cannot request another retry.
+            NetworkReload::YoutubeStartup(retries) => Some(YoutubeStartup {
+                attempt_id,
+                loaded_at: None,
+                retries,
+            }),
             _ => None,
         };
         self.stream_recovery.interrupted_network_stream_recovery =
