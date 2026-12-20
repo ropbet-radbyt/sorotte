@@ -478,7 +478,17 @@ impl ClientSession {
             .copied()
     }
 
-    pub(crate) fn current_room_transport_revision(&self) -> Option<u64> {
+    pub(crate) fn playlist_completion_scope(&self) -> Option<sorotte_protocol::PlaylistCompletion> {
+        Some(sorotte_protocol::PlaylistCompletion {
+            room: self.room()?.to_owned(),
+            membership_epoch: self
+                .canonical_participant_readiness(self.username()?)
+                .map(|participant| participant.membership_epoch),
+            transport_revision: self.current_room_transport_revision()?,
+        })
+    }
+
+    pub fn current_room_transport_revision(&self) -> Option<u64> {
         let room_name = self.model.room.name.as_deref()?;
         self.model
             .room

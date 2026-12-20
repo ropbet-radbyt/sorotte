@@ -88,13 +88,10 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
     }
 
     pub fn direct_delete(&mut self, index: i64) -> Vec<ProtocolMessage> {
-        let reset = self
-            .session
-            .current_room_playlist()
-            .is_some_and(|p| p.index == Some(index));
         let actions = self
             .session
             .runtime_actions_for_local_playlist_delete(index);
+        let reset = self.session.deletion_requires_replay(index, &actions);
         self.session.direct_commands_with_reset(&actions, reset)
     }
 

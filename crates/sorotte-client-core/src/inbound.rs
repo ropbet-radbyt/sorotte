@@ -234,6 +234,7 @@ pub(crate) enum ClientSetCommand {
         canonical_epoch: Option<u64>,
     },
     PlaylistIndex {
+        delegated: bool,
         index: Option<i64>,
         user: Option<String>,
         canonical_epoch: Option<u64>,
@@ -275,6 +276,7 @@ impl std::fmt::Debug for ClientSetCommand {
                 .field("has_canonical_epoch", &canonical_epoch.is_some())
                 .finish(),
             Self::PlaylistIndex {
+                delegated: _,
                 index,
                 user,
                 canonical_epoch,
@@ -659,6 +661,11 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                     "playlistIndex" => set.playlist_index.take().map(|playlist| {
                         let canonical_epoch = playlist.playlist_epoch();
                         ClientSetCommand::PlaylistIndex {
+                            delegated: playlist
+                                .extra
+                                .get(sorotte_protocol::SOROTTE_DELEGATED_START)
+                                .and_then(Value::as_bool)
+                                == Some(true),
                             index: playlist.index_value(),
                             user: playlist.user,
                             canonical_epoch,

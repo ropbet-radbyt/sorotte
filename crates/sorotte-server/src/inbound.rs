@@ -155,8 +155,9 @@ pub(crate) enum ServerPlaylistIndexPrecondition {
     Invalid,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ServerPlaylistIndexCommand {
+    pub(crate) completion: Option<sorotte_protocol::PlaylistCompletion>,
     pub(crate) index: Option<i64>,
     pub(crate) precondition: ServerPlaylistIndexPrecondition,
 }
@@ -210,7 +211,8 @@ impl std::fmt::Debug for ServerSetCommand {
                 .finish(),
             Self::PlaylistIndex(command) => formatter
                 .debug_tuple("PlaylistIndex")
-                .field(command)
+                .field(&command.index)
+                .field(&command.precondition)
                 .finish(),
             Self::Features(capabilities) => formatter
                 .debug_tuple("Features")
@@ -477,7 +479,20 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                             )
                         }),
                         "playlistIndex" => set.playlist_index.take().map(|playlist| {
-                            let precondition = if !playlist.has_expected_playlist_state() {
+                            let marker = playlist
+                                .extra
+                                .get(sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION);
+                            let completion = marker.and_then(|value| {
+                                serde_json::from_value::<sorotte_protocol::PlaylistCompletion>(
+                                    value.clone(),
+                                )
+                                .ok()
+                            });
+                            let precondition = if marker.is_some()
+                                && (completion.is_none() || !playlist.has_expected_playlist_state())
+                            {
+                                ServerPlaylistIndexPrecondition::Invalid
+                            } else if !playlist.has_expected_playlist_state() {
                                 ServerPlaylistIndexPrecondition::Unconditional
                             } else if let (Some(index), Some(epoch)) = (
                                 playlist.expected_playlist_index(),
@@ -488,6 +503,7 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                                 ServerPlaylistIndexPrecondition::Invalid
                             };
                             ServerSetCommand::PlaylistIndex(ServerPlaylistIndexCommand {
+                                completion,
                                 index: playlist.index_value(),
                                 precondition,
                             })

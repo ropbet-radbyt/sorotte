@@ -388,7 +388,8 @@ where
                 && completion.playlist_selection_revision == current_selection_revision
                 && completion.canonical_playlist_epoch == current_canonical_epoch
                 && completion.playlist_revision == Some(playlist.revision)
-                && completion.playlist_index == playlist.index;
+                && completion.playlist_index == playlist.index
+                && completion.scope == self.session.playlist_completion_scope();
         if !completion_matches_selection_identity {
             // File names are not playlist-entry identities: duplicate rows,
             // loop wraparound, and a peer mutation may all select the same
@@ -640,13 +641,10 @@ where
     }
 
     pub fn run_delete_playlist_index(&mut self, index: i64) -> Result<bool, PlayerError> {
-        let deletes_active_row = self
-            .session
-            .current_room_playlist()
-            .is_some_and(|playlist| playlist.index == Some(index));
         let actions = self
             .session
             .runtime_actions_for_local_playlist_delete(index);
+        let deletes_active_row = self.session.deletion_requires_replay(index, &actions);
         self.run_local_playlist_action_batch_with_guard(actions, None, deletes_active_row)
     }
 

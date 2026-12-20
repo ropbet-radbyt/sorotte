@@ -440,6 +440,7 @@ pub trait ClientEffectSink {
         index: i64,
         _expected_index: i64,
         _expected_epoch: u64,
+        _completion: Option<sorotte_protocol::PlaylistCompletion>,
     ) -> Result<(), ClientEffectError> {
         self.emit(ClientEffect::SetPlaylistIndex(index))
     }
@@ -896,9 +897,16 @@ impl ClientEffectSink for QueuedRuntimeControl {
         index: i64,
         expected_index: i64,
         expected_epoch: u64,
+        completion: Option<sorotte_protocol::PlaylistCompletion>,
     ) -> Result<(), ClientEffectError> {
-        let playlist_index = PlaylistIndexPayload::new(index)
+        let mut playlist_index = PlaylistIndexPayload::new(index)
             .with_expected_playlist_state(expected_index, expected_epoch);
+        if let Some(completion) = completion {
+            playlist_index.extra.insert(
+                sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION.into(),
+                serde_json::json!(completion),
+            );
+        }
         let set_payload = SetPayload::new().with_playlist_index(playlist_index);
         self.outbound_messages
             .push_back(ProtocolMessage::set(set_payload));

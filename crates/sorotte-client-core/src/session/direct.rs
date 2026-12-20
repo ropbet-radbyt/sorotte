@@ -186,6 +186,29 @@ impl DirectPlayback {
 }
 
 impl ClientSession {
+    /// Removing the current occurrence needs a separate replay only if the
+    /// successor has the same label. A changed target already resets on commit.
+    pub(crate) fn deletion_requires_replay(
+        &self,
+        deleted: i64,
+        actions: &[ClientRuntimeAction],
+    ) -> bool {
+        let [
+            ClientRuntimeAction::SetPlaylist { files },
+            ClientRuntimeAction::SetPlaylistIndex { index },
+        ] = actions
+        else {
+            return false;
+        };
+        self.current_room_playlist().is_some_and(|playlist| {
+            playlist.index == Some(deleted)
+                && playlist
+                    .files
+                    .get(deleted as usize)
+                    .is_some_and(|old| files.get(*index as usize) == Some(old))
+        })
+    }
+
     /// Both players must send the same transaction. An explicit replay after
     /// removal distinguishes a same-label successor from a simple reorder.
     pub(crate) fn send_compound_playlist_edit(
@@ -232,7 +255,7 @@ impl ClientSession {
                 let result = if let [Action::SetPlaylistIndex { index }] = actions
                     && let Some((expected, epoch)) = expected.zip(epoch)
                 {
-                    sink.emit_playlist_index_if_current(*index, expected, epoch)
+                    sink.emit_playlist_index_if_current(*index, expected, epoch, None)
                         .map_err(client_effect_player_error)
                 } else {
                     Self::dispatch_with_player(actions, |_| Ok(()), &mut sink)

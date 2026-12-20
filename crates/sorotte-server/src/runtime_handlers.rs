@@ -785,6 +785,106 @@ impl ServerRuntime {
         Ok(readiness_outbound)
     }
 
+    // A spectator cannot prepare media. Prefer an active, authorized player
+    // and use stable membership order to pick exactly one. The selector's
+    // username stays on the index for all peers, including the delegate.
+    fn playback_delegate(&self, selector: &ServerSession) -> Option<String> {
+        if !selector.capabilities.is_remote_only() {
+            return None;
+        }
+        self.sessions
+            .iter()
+            .filter(|(id, peer)| {
+                peer.room == selector.room
+                    && peer.capabilities.playback_barrier_v1
+                    && peer.capabilities.readiness_v2
+                    && peer.capabilities.shared_playlists
+                    && !self.playback_barrier_fenced_clients.contains(*id)
+                    && self.user_can_control_playlist(&peer.username, &peer.room)
+            })
+            .min_by_key(|(id, peer)| (peer.file.is_none(), self.client_room_join_order(id)))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// EOF is a conditional operation on a playing episode. A row and
+    /// playlist epoch alone can survive a seek or collide across rooms.
+    fn accept_completion(
+        &mut self,
+        client_id: &str,
+        session: &ServerSession,
+        completion: &sorotte_protocol::PlaylistCompletion,
+        precondition: ServerPlaylistIndexPrecondition,
+        playlist: &RoomPlaylistState,
+        outbound: &mut Vec<DirectedProtocolMessage>,
+    ) -> bool {
+        let room = &session.room;
+        let clock = self.room_playback_state_at(room, self.current_time_seconds());
+        let membership = self
+            .readiness_record(room, &session.username)
+            .map(|r| r.membership_epoch);
+        let current = completion.room == *room
+            && !clock.paused
+            && completion.membership_epoch == membership
+            && (!self.readiness_enabled
+                || !session.capabilities.readiness_v2
+                || membership.is_some())
+            && completion.transport_revision != 0;
+        let scope = self.room_participant_status_scopes.get(room);
+        let expected = match precondition {
+            ServerPlaylistIndexPrecondition::Expected { index, epoch } => Some((index, epoch)),
+            _ => None,
+        };
+        if current
+            && expected.is_some_and(|(index, epoch)| {
+                playlist.index == Some(index) && playlist.epoch == epoch
+            })
+            && scope.is_some_and(|s| s.transport_revision == completion.transport_revision)
+        {
+            return true;
+        }
+
+        let change = self.playlist_change_message_for_client(
+            client_id,
+            playlist.files.clone(),
+            Some(room),
+            playlist.epoch,
+        );
+        let mut index = playlist_snapshot_index_message(playlist.index, Some(room), playlist.epoch);
+        // A fresh snapshot is not itself permission to replay an old end.
+        // Only a continuous chain of list-only changes permits a new attempt.
+        if current
+            && expected.is_some_and(|(_, epoch)| epoch < playlist.epoch)
+            && let Some(scope) = scope
+            && (completion.transport_revision == scope.transport_revision
+                || scope.retained_since.is_some_and(|first| {
+                    (first..scope.transport_revision).contains(&completion.transport_revision)
+                }))
+            && let ProtocolMessage::Set(msg) = &mut index
+            && let Some(payload) = &mut msg.set.playlist_index
+        {
+            payload.extra.insert(
+                sorotte_protocol::SOROTTE_COMPLETION_RETRY.into(),
+                serde_json::json!(sorotte_protocol::CompletionRetry {
+                    previous_revision: completion.transport_revision,
+                    transport_revision: scope.transport_revision,
+                }),
+            );
+        }
+        let state = self.forced_state_sync_message_for_client(
+            client_id,
+            clock.position,
+            clock.paused,
+            false,
+            clock.set_by.as_deref(),
+        );
+        outbound.extend(
+            [change, index, state]
+                .into_iter()
+                .map(|frame| DirectedProtocolMessage::new(client_id, frame)),
+        );
+        false
+    }
+
     pub(crate) fn handle_set(
         &mut self,
         client_id: &str,
@@ -1347,7 +1447,7 @@ impl ServerRuntime {
                                                 .is_ok_and(|index| index < new_files.len()),
                                         } =>
                                 {
-                                    Some(*command)
+                                    Some(command.clone())
                                 }
                                 _ => None,
                             })
@@ -1367,7 +1467,7 @@ impl ServerRuntime {
                         let (playlist_epoch, selection_changed, canonical_index) = {
                             let room_playlist = self.room_playlist_state_mut(&session.room);
                             room_playlist.files = new_files.clone();
-                            if let Some(command) = compound_index {
+                            if let Some(command) = &compound_index {
                                 room_playlist.index = command.index;
                             }
                             let selection_retired = lifecycle_authority
@@ -1413,7 +1513,20 @@ impl ServerRuntime {
                             Trigger::RemoteEvent,
                         );
                         if playlist_changed || selection_changed {
+                            let retained_since = self
+                                .room_participant_status_scopes
+                                .get(&session.room)
+                                .map(|scope| {
+                                    scope.retained_since.unwrap_or(scope.transport_revision)
+                                });
                             self.advance_participant_status_media_generation(&session.room, None);
+                            if lifecycle_authority
+                                && !selection_changed
+                                && let Some(scope) =
+                                    self.room_participant_status_scopes.get_mut(&session.room)
+                            {
+                                scope.retained_since = retained_since;
+                            }
                             self.clear_participant_status_for_room(&session.room);
                         }
                         let readiness_outbound = if selection_changed {
@@ -1435,6 +1548,9 @@ impl ServerRuntime {
                             self.release_persistent_room_ownership(&session.room);
                         }
                         self.persist_room_if_needed(&session.room)?;
+                        let delegate = selection_changed
+                            .then(|| self.playback_delegate(&session))
+                            .flatten();
                         for peer_client in self.clients_in_room(&session.room) {
                             let mut playlist_message = self.playlist_change_message_for_client(
                                 &peer_client,
@@ -1450,10 +1566,13 @@ impl ServerRuntime {
                             if selection_changed || compound_index.is_some() {
                                 outbound_messages.push(DirectedProtocolMessage::new(
                                     &peer_client,
-                                    playlist_snapshot_index_message(
-                                        canonical_index,
-                                        Some(&session.username),
-                                        playlist_epoch,
+                                    delegate_selection(
+                                        playlist_snapshot_index_message(
+                                            canonical_index,
+                                            Some(&session.username),
+                                            playlist_epoch,
+                                        ),
+                                        delegate.as_ref() == Some(&peer_client),
                                     ),
                                 ));
                             }
@@ -1547,6 +1666,18 @@ impl ServerRuntime {
                         }
                         ServerPlaylistIndexPrecondition::Invalid => false,
                     };
+                    if let Some(completion) = &command.completion
+                        && !self.accept_completion(
+                            client_id,
+                            &session,
+                            completion,
+                            command.precondition,
+                            &room_state,
+                            &mut outbound_messages,
+                        )
+                    {
+                        continue;
+                    }
                     if matches!(
                         command.precondition,
                         ServerPlaylistIndexPrecondition::Expected { .. }
@@ -1675,10 +1806,14 @@ impl ServerRuntime {
                         let playlist_message = ProtocolMessage::set(
                             SetPayload::new().with_playlist_index(playlist_index),
                         );
+                        let delegate = self.playback_delegate(&session);
                         for peer_client in self.clients_in_room(&session.room) {
                             outbound_messages.push(DirectedProtocolMessage::new(
-                                peer_client,
-                                playlist_message.clone(),
+                                &peer_client,
+                                delegate_selection(
+                                    playlist_message.clone(),
+                                    delegate.as_ref() == Some(&peer_client),
+                                ),
                             ));
                         }
                         if reset_transport {
@@ -2251,4 +2386,17 @@ fn annotate_playlist_reply(message: &mut ProtocolMessage, id: Option<u64>, rejec
             );
         }
     }
+}
+
+fn delegate_selection(mut message: ProtocolMessage, delegated: bool) -> ProtocolMessage {
+    if delegated
+        && let ProtocolMessage::Set(msg) = &mut message
+        && let Some(payload) = &mut msg.set.playlist_index
+    {
+        payload.extra.insert(
+            sorotte_protocol::SOROTTE_DELEGATED_START.into(),
+            true.into(),
+        );
+    }
+    message
 }

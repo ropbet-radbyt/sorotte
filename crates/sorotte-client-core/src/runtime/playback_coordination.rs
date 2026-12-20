@@ -2883,6 +2883,7 @@ where
         let playlist_selection_revision = self.session.current_room_playlist_selection_revision();
         let canonical_playlist_epoch = self.session.current_room_playlist_canonical_epoch();
         self.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
+            scope: self.session.playlist_completion_scope(),
             attempt_id: None,
             media_generation: None,
             playlist_revision,
@@ -2957,6 +2958,13 @@ where
         kind: MediaTransportKind,
         now_seconds: f64,
     ) -> MediaLoadPlan {
+        // Both native and direct players consume at most one delegation,
+        // when the selected file has a real logical media identity.
+        if std::mem::take(&mut self.session.model.playlist.delegated_start)
+            && self.session.local_can_control() == Some(true)
+        {
+            return self.prepare_playback_media(logical_id, kind, now_seconds);
+        }
         let plan = self
             .playback_coordination
             .prepare_media_for_room_participation(logical_id, kind, now_seconds);

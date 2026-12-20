@@ -345,11 +345,12 @@ impl ClientSession {
                     playlist_change = Some((files, user, canonical_epoch));
                 }
                 ClientSetCommand::PlaylistIndex {
+                    delegated,
                     index,
                     user,
                     canonical_epoch,
                 } => {
-                    playlist_index = Some((index, user, canonical_epoch));
+                    playlist_index = Some((index, user, canonical_epoch, delegated));
                 }
                 ClientSetCommand::Features {
                     username,
@@ -723,7 +724,7 @@ impl ClientSession {
                 }
             }
 
-            if let Some((playlist_index_value, playlist_index_user, canonical_epoch)) =
+            if let Some((playlist_index_value, playlist_index_user, canonical_epoch, delegated)) =
                 playlist_index
             {
                 let room_name =
@@ -802,6 +803,10 @@ impl ClientSession {
                 } else {
                     !preserves_active_target_after_playlist_change
                 };
+                self.model.playlist.delegated_start = delegated
+                    && should_queue_playlist_reset
+                    && playlist_index_value.is_some()
+                    && canonical_epoch.is_some();
                 if should_queue_playlist_reset {
                     self.note_recent_rewind(
                         now_seconds.unwrap_or_else(unix_wall_clock_time_seconds),

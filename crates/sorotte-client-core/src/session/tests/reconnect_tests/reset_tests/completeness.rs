@@ -101,6 +101,7 @@ struct PlaylistResetProjection {
     undo_snapshots: BTreeMap<String, Vec<String>>,
     shuffle_nonce: u64,
     received_first_index: bool,
+    delegated_start: bool,
     pending_index_reset_pause_before_sync: Option<bool>,
     pending_index_reset_room: Option<String>,
     pending_index_reset_base_transport_revision: Option<u64>,
@@ -152,6 +153,7 @@ impl PlaylistResetProjection {
             undo_snapshots: playlist.undo_snapshots.clone(),
             shuffle_nonce: playlist.shuffle_nonce,
             received_first_index: playlist.received_first_index,
+            delegated_start: playlist.delegated_start,
             pending_index_reset_pause_before_sync: playlist.pending_index_reset_pause_before_sync,
             pending_index_reset_room: playlist.pending_index_reset_room.clone(),
             pending_index_reset_base_transport_revision: playlist
@@ -816,6 +818,7 @@ fn seed_playlist_state(session: &mut ClientSession, seed: u64) {
     );
     playlist.shuffle_nonce = 307 + seed;
     playlist.received_first_index = true;
+    playlist.delegated_start = true;
     playlist.pending_index_reset_pause_before_sync = Some(false);
     playlist.pending_index_reset_room = Some("room1".to_owned());
     playlist.pending_index_reset_base_transport_revision = Some(seed.max(1));

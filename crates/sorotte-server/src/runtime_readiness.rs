@@ -1984,7 +1984,11 @@ impl ServerRuntime {
         }
     }
 
-    fn readiness_record(&self, room_name: &str, username: &str) -> Option<&ParticipantReadiness> {
+    pub(crate) fn readiness_record(
+        &self,
+        room_name: &str,
+        username: &str,
+    ) -> Option<&ParticipantReadiness> {
         self.room_readiness
             .get(room_name)?
             .participants

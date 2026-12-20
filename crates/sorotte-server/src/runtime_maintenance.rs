@@ -739,6 +739,7 @@ impl ServerRuntime {
         scope.media_generation = authoritative_generation
             .filter(|generation| *generation > 0)
             .unwrap_or_else(|| scope.media_generation.saturating_add(1));
+        scope.retained_since = None;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
     }
@@ -749,6 +750,7 @@ impl ServerRuntime {
             .room_participant_status_scopes
             .entry(room.to_owned())
             .or_default();
+        scope.retained_since = None;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
     }

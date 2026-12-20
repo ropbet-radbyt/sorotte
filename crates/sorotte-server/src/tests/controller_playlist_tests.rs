@@ -1367,3 +1367,177 @@ fn playlist_replacement_retires_an_explicit_index_that_no_longer_names_an_entry(
         "an already-retired selection must not synthesize another playlistIndex(null)"
     );
 }
+
+fn completion_room() -> ServerRuntime {
+    let mut runtime = ServerRuntime::default();
+    for name in ["alice", "bob"] {
+        let hello = serde_json::json!({"Hello":{"username":name, "room":{"name":"room1"},
+            "version":"1.7.5","features":{"sharedPlaylists":true,"sorotteReadinessV2":true,"sorottePlaybackBarrierV1":true}}});
+        let lines = runtime
+            .handle_line_fanout(name, &hello.to_string())
+            .unwrap();
+        acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&lines));
+    }
+    let initial = runtime.handle_line_fanout("alice",
+        r#"{"Set":{"playlistChange":{"files":["one","one","three"]},"playlistIndex":{"index":0}}}"#).unwrap();
+    acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&initial));
+    runtime.room_playback_state_mut("room1").paused = false;
+    runtime
+}
+
+fn completion_request(runtime: &ServerRuntime, name: &str) -> serde_json::Value {
+    let playlist = runtime.room_playlist_state("room1");
+    serde_json::json!({"Set":{"playlistIndex":{"index":1,"sorotteExpectedPlaylistIndex":playlist.index,
+        "sorotteExpectedPlaylistEpoch":playlist.epoch,"sorottePlaylistCompletion":{
+            "room":"room1","membershipEpoch":runtime.readiness_record("room1",name).unwrap().membership_epoch,
+            "transportRevision":runtime.transport_authority_revision_for_room("room1").unwrap()}}}})
+}
+
+#[test]
+fn completion_requires_membership_and_playing_revision_and_commits_once() {
+    let mut runtime = completion_room();
+    let alice = completion_request(&runtime, "alice");
+    let bob = completion_request(&runtime, "bob");
+    let epoch = runtime.room_playlist_state("room1").epoch;
+    for (key, value) in [
+        ("room", serde_json::json!("other")),
+        ("membershipEpoch", serde_json::json!(null)),
+        ("transportRevision", serde_json::json!(0)),
+        ("transportRevision", serde_json::json!(99)),
+    ] {
+        let mut stale = alice.clone();
+        stale["Set"]["playlistIndex"]["sorottePlaylistCompletion"][key] = value;
+        let correction = runtime
+            .handle_line_fanout("alice", &stale.to_string())
+            .unwrap();
+        assert_eq!(
+            playlist_index_payloads(&correction)[0].1.index_value(),
+            Some(0)
+        );
+        assert_eq!(
+            playlist_change_payloads(&correction)[0].1.playlist_epoch(),
+            Some(epoch)
+        );
+        assert!(correction.iter().all(|line| line.client_id == "alice"));
+        assert!(
+            correction
+                .iter()
+                .any(|line| line.line.contains("sorotteTransportRevision"))
+        );
+        assert!(
+            correction
+                .iter()
+                .all(|line| !line.line.contains("sorotteCompletionRetry"))
+        );
+    }
+    for invalid in [
+        serde_json::json!(false),
+        serde_json::json!({"room":"room1"}),
+    ] {
+        let mut malformed = alice.clone();
+        malformed["Set"]["playlistIndex"]["sorottePlaylistCompletion"] = invalid;
+        runtime
+            .handle_line_fanout("alice", &malformed.to_string())
+            .unwrap();
+        assert_eq!(runtime.room_playlist_state("room1").epoch, epoch);
+    }
+    runtime.room_playback_state_mut("room1").paused = true;
+    runtime
+        .handle_line_fanout("alice", &alice.to_string())
+        .unwrap();
+    runtime.room_playback_state_mut("room1").paused = false;
+    runtime
+        .handle_line_fanout("alice", &bob.to_string())
+        .unwrap();
+    assert_eq!(runtime.room_playlist_state("room1").epoch, epoch);
+    let winner = runtime
+        .handle_line_fanout("alice", &alice.to_string())
+        .unwrap();
+    assert_eq!(playlist_index_payloads(&winner).len(), 2);
+    let loser = runtime.handle_line_fanout("bob", &bob.to_string()).unwrap();
+    assert_eq!(playlist_index_payloads(&loser).len(), 1);
+    assert_eq!(runtime.room_playlist_state("room1").index, Some(1));
+    assert_eq!(runtime.room_playlist_state("room1").epoch, epoch + 1);
+    assert!(
+        loser
+            .iter()
+            .all(|line| !line.line.contains("sorotteCompletionRetry"))
+    );
+}
+
+#[test]
+fn only_continuous_list_edits_can_rearm_a_superseded_completion() {
+    for intervening in ["none", "rewind", "replay", "replace", "duplicate"] {
+        let mut runtime = completion_room();
+        let request = completion_request(&runtime, "bob").to_string();
+        match intervening {
+            "none" => (),
+            "rewind" => runtime.advance_transport_authority_revision("room1"),
+            "replay" | "duplicate" => {
+                let row = i64::from(intervening == "duplicate");
+                runtime
+                    .handle_line_fanout(
+                        "alice",
+                        &serde_json::json!({"Set":{"playlistIndex":{"index":row}}}).to_string(),
+                    )
+                    .unwrap();
+            }
+            _ => {
+                runtime.handle_line_fanout("alice", r#"{"Set":{"playlistChange":{"files":["other","one","three"]},"playlistIndex":{"index":0}}}"#).unwrap();
+            }
+        }
+        runtime.room_playback_state_mut("room1").paused = false;
+        for tail in ["four", "five"] {
+            let mut playlist = runtime.room_playlist_state("room1");
+            playlist.files[2] = tail.into();
+            runtime
+                .handle_line_fanout(
+                    "alice",
+                    &serde_json::json!({"Set":{"playlistChange":{"files":playlist.files},
+                "playlistIndex":{"index":playlist.index}}})
+                    .to_string(),
+                )
+                .unwrap();
+        }
+        let epoch = runtime.room_playlist_state("room1").epoch;
+        let correction = runtime.handle_line_fanout("bob", &request).unwrap();
+        assert_eq!(runtime.room_playlist_state("room1").epoch, epoch);
+        assert_eq!(
+            correction
+                .iter()
+                .any(|line| line.line.contains("sorotteCompletionRetry")),
+            intervening == "none",
+            "{intervening}"
+        );
+    }
+}
+
+#[test]
+fn a_remote_start_is_delegated_once_without_changing_the_selector() {
+    let mut runtime = completion_room();
+    runtime.handle_line("clicker", r#"{"Hello":{"username":"clicker","room":{"name":"room1"},"version":"1.7.5","features":{"sharedPlaylists":true,"sorotteReadinessV2":true,"sorotteRemoteOnly":true}}}"#).unwrap();
+    for (actor, input, expected) in [
+        ("clicker", r#"{"Set":{"playlistIndex":{"index":1}}}"#, 1),
+        (
+            "clicker",
+            r#"{"Set":{"playlistChange":{"files":["three"]},"playlistIndex":{"index":0}}}"#,
+            1,
+        ),
+        ("alice", r#"{"Set":{"playlistIndex":{"index":0}}}"#, 0),
+    ] {
+        let fanout = runtime.handle_line_fanout(actor, input).unwrap();
+        let indices = playlist_index_payloads(&fanout);
+        assert_eq!(indices.len(), 3);
+        assert!(
+            indices
+                .iter()
+                .all(|(_, p)| p.user.as_deref() == Some(actor))
+        );
+        let delegates: Vec<_> = indices
+            .iter()
+            .filter(|(_, p)| p.extra.contains_key("sorotteDelegatedStart"))
+            .collect();
+        assert_eq!(delegates.len(), expected);
+        assert!(delegates.iter().all(|(id, _)| id == "alice"));
+    }
+}

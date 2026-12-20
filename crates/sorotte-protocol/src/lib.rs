@@ -86,6 +86,27 @@ pub const SOROTTE_ACCEPTED_SEEK: &str = "sorotteAcceptedSeek";
 /// Per-connection correlation for a playlist edit and the resulting snapshot.
 pub const SOROTTE_PLAYLIST_EDIT_ID: &str = "sorottePlaylistEditId";
 pub const SOROTTE_PLAYLIST_REJECTED: &str = "sorottePlaylistRejected";
+/// Present only on a natural completion, alongside the selected index and epoch.
+pub const SOROTTE_PLAYLIST_COMPLETION: &str = "sorottePlaylistCompletion";
+/// A rejected completion may be reconsidered only after this snapshot's clock.
+pub const SOROTTE_COMPLETION_RETRY: &str = "sorotteCompletionRetry";
+/// The recipient should apply its start and buffering settings for this selection.
+pub const SOROTTE_DELEGATED_START: &str = "sorotteDelegatedStart";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistCompletion {
+    pub room: String,
+    pub membership_epoch: Option<u64>,
+    pub transport_revision: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletionRetry {
+    pub previous_revision: u64,
+    pub transport_revision: u64,
+}
 
 #[cfg(test)]
 mod adversarial_input_tests;
