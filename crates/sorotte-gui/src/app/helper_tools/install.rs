@@ -25,7 +25,7 @@ fn regular_directory(path: &Path) -> Result<(), String> {
 pub(in crate::app) struct ToolInstall {
     bin: PathBuf,
     stage: PathBuf,
-    _lock: fs::File,
+    lock: fs::File,
     preserve_stage: bool,
 }
 
@@ -54,7 +54,7 @@ impl ToolInstall {
         Ok(Self {
             bin,
             stage,
-            _lock: lock,
+            lock,
             preserve_stage: false,
         })
     }
@@ -169,6 +169,9 @@ impl Drop for ToolInstall {
         if !self.preserve_stage {
             let _ = fs::remove_dir_all(&self.stage);
         }
+        // A concurrent child launch can keep a duplicate handle open.
+        // Release ownership after cleanup even if that handle outlives us.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -249,4 +252,26 @@ pub(in crate::app) fn extract_executable(
         target,
         cancel,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_installation_releases_the_lock_even_with_a_duplicate_handle() {
+        let root = tempfile::tempdir().unwrap();
+        let install = ToolInstall::begin(root.path(), None).unwrap();
+        // A concurrent process launch can keep the same open file
+        // description alive. Model that interval without timing a fork.
+        let inherited = install.lock.try_clone().unwrap();
+        assert!(ToolInstall::begin(root.path(), None).is_err());
+        assert!(install.commit(&[], Some(&AtomicBool::new(true))).is_err());
+
+        let next = ToolInstall::begin(root.path(), None).unwrap();
+        drop(inherited);
+        assert!(ToolInstall::begin(root.path(), None).is_err());
+        drop(next);
+        ToolInstall::begin(root.path(), None).unwrap();
+    }
 }
