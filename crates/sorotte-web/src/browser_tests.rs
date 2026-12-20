@@ -506,7 +506,7 @@ fn pause_then_seek_uses_the_accepted_clock_after_pause_ownership_changes() {
 }
 
 #[test]
-fn remote_next_uses_the_room_index_and_blocked_commands_emit_no_partial_edit() {
+fn manual_next_uses_the_room_index_and_blocked_commands_emit_no_partial_edit() {
     for remote in [true, false] {
         call(json!({"op":"join","name":"Viewer","room":"Movies","remote":remote}));
         receive(
@@ -521,9 +521,158 @@ fn remote_next_uses_the_room_index_and_blocked_commands_emit_no_partial_edit() {
             );
         }
         let next = call(json!({"op":"command","text":"next","now":1.}));
-        assert_eq!(
-            next["reply"][0]["Set"]["playlistIndex"]["index"] == 1,
-            remote
+        assert_eq!(next["reply"][0]["Set"]["playlistIndex"]["index"], 1);
+        assert!(
+            next["reply"][0]["Set"]["playlistIndex"]
+                .get("sorottePlaylistCompletion")
+                .is_none()
         );
+    }
+}
+
+#[test]
+fn room_switch_buffers_the_destination_clock_and_discards_queued_intent() {
+    join();
+    playlist();
+    let room = "+Film 20:00:ABCDEF123456";
+    assert_eq!(call(json!({"op":"inlinePassword","room":room})), false);
+    assert_eq!(
+        call(json!({"op":"inlinePassword","room":format!("{room}:AB-123-456")})),
+        true
+    );
+    receive(
+        json!({"State":{"playstate":{"position":5.,"paused":true,"sorotteTransportRevision":29}}}),
+    );
+    for t in [10., 20.] {
+        call(json!({"op":"transport","position":t,"seek":true}));
+    }
+    assert_eq!(
+        call(json!({"op":"switchRoom","room":room}))[0]["Set"]["room"]["name"],
+        room
+    );
+    call(json!({"op":"beginSwitch","room":room}));
+    assert!(receive(json!({"Set":{"playlistIndex":{"index":1}}})).is_null());
+    assert!(receive(json!({"State":{"playstate":{"position":15.,"paused":true,"sorotteTransportRevision":2}}})).is_null());
+    let events = call(
+        json!({"op":"receive","now":3.,"line":json!({"Set":{"user":{"Viewer":{"room":{"name":room}}}}}).to_string()}),
+    );
+    assert_eq!(events[0]["membership"], true);
+    assert_eq!(events[0]["Hello"]["room"]["name"], room);
+    assert_eq!(events[1]["playback"]["position"], 15.);
+    assert!(events[1]["reply"].is_null());
+    assert_eq!(canonical_position(3.), 15.);
+}
+
+#[test]
+fn explicit_room_seeks_and_queued_relative_controls_stay_in_room_seconds() {
+    for (offset, target) in [(-10., 3.), (10., 48.)] {
+        join();
+        configure(offset);
+        receive(
+            json!({"State":{"playstate":{"position":12.,"paused":true,"sorotteTransportRevision":4}}}),
+        );
+        let seek = call(
+            json!({"op":"transport","position":target,"seek":true,"roomTime":true,"duration":50.}),
+        );
+        assert_eq!(seek[0]["State"]["playstate"]["position"], target);
+    }
+    join();
+    receive(
+        json!({"State":{"playstate":{"position":12.,"paused":true,"sorotteTransportRevision":4}}}),
+    );
+    let skip = json!({"op":"transport","position":10.,"relative":true,"seek":true});
+    assert_eq!(call(skip.clone())[0]["State"]["playstate"]["position"], 22.);
+    assert_eq!(call(skip), json!([]));
+    let ack = receive(
+        json!({"State":{"playstate":{"position":22.,"paused":true,"setBy":"Viewer","doSeek":true,"sorotteTransportRevision":5,"sorotteAcceptedTransportBase":4,"sorotteAcceptedSeek":22.},"ignoringOnTheFly":{"client":1,"server":3}}}),
+    );
+    assert_eq!(ack["reply"][1]["State"]["playstate"]["position"], 32.);
+}
+
+#[test]
+fn guarded_end_waits_for_its_retry_snapshot_and_playing_clock() {
+    for (revision, paused, retry) in [(8, false, true), (9, false, false), (8, true, false)] {
+        call(json!({"op":"join","name":"Viewer","room":"Movies"}));
+        receive(
+            json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+            "features":{"sharedPlaylists":true,"sorottePlaylistCompletion":true}}}),
+        );
+        playlist();
+        attach();
+        receive(
+            json!({"State":{"playstate":{"position":99.,"paused":false,"sorotteTransportRevision":7}}}),
+        );
+        let ended = json!({"op":"ended","position":100.,"now":2.});
+        let attempt = call(ended.clone());
+        assert_eq!(
+            attempt[0]["Set"]["playlistIndex"]["sorottePlaylistCompletion"]["transportRevision"],
+            7
+        );
+        receive(
+            json!({"Set":{"playlistChange":{"files":["a.mkv","c.mkv"],"user":"Peer","sorottePlaylistEpoch":6}}}),
+        );
+        receive(
+            json!({"Set":{"playlistIndex":{"index":0,"user":"Movies","sorottePlaylistEpoch":6,
+            "sorotteCompletionRetry":{"previousRevision":7,"transportRevision":8}}}}),
+        );
+        assert_eq!(call(ended.clone()), json!([]));
+        receive(
+            json!({"State":{"playstate":{"position":100.,"paused":paused,"sorotteTransportRevision":revision}}}),
+        );
+        let messages = call(json!({"op":"ended","position":100.,"now":3.}));
+        assert_eq!(
+            messages[0]["Set"]["playlistIndex"]["sorotteExpectedPlaylistEpoch"] == 6,
+            retry
+        );
+        assert_eq!(call(ended), json!([]));
+    }
+}
+
+#[test]
+fn an_unconfirmed_toggle_can_be_reversed_before_the_first_reply() {
+    join();
+    receive(
+        json!({"State":{"playstate":{"position":12.,"paused":true,"sorotteTransportRevision":4}}}),
+    );
+    let toggle = json!({"op":"transport","position":0.,"seek":false});
+    let play = call(toggle.clone());
+    assert!(
+        play.as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["State"]["playstate"]["paused"] == false),
+        "{play}"
+    );
+    assert_eq!(call(toggle), json!([]));
+    let ack = receive(
+        json!({"State":{"playstate":{"position":12.,"paused":false,"setBy":"Viewer","doSeek":false,"sorotteTransportRevision":5,"sorotteAcceptedTransportBase":4},"ignoringOnTheFly":{"client":1,"server":3}}}),
+    );
+    assert!(
+        ack["reply"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["State"]["playstate"]["paused"] == true),
+        "{ack}"
+    );
+}
+
+#[test]
+fn deleting_a_duplicate_replays_only_when_the_active_occurrence_was_removed() {
+    for (files, deleted, replay) in [
+        (["a", "a", "b"], 0, true),
+        (["a", "a", "b"], 1, false),
+        (["a", "b", "c"], 0, false),
+    ] {
+        call(json!({"op":"join","name":"Viewer","room":"Movies"}));
+        receive(
+            json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+            "features":{"sharedPlaylists":true,"sorottePlaybackBarrierV1":true}}}),
+        );
+        receive(json!({"Set":{"playlistChange":{"files":files,"sorottePlaylistEpoch":5}}}));
+        receive(json!({"Set":{"playlistIndex":{"index":0,"sorottePlaylistEpoch":5}}}));
+        let commands = call(json!({"op":"delete","index":deleted}));
+        assert_eq!(commands[0]["Set"]["playlistIndex"]["index"], 0);
+        assert_eq!(commands[1]["Set"]["playlistIndex"]["index"] == 0, replay);
     }
 }

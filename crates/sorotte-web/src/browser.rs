@@ -38,6 +38,12 @@ enum Request {
         file: Option<Media>,
     },
     Ready,
+    InlinePassword {
+        room: String,
+    },
+    BeginSwitch {
+        room: String,
+    },
     SwitchRoom {
         room: String,
     },
@@ -123,9 +129,14 @@ enum Request {
     List,
     Transport {
         now: Option<f64>,
-        paused: bool,
+        paused: Option<bool>,
         position: f64,
         seek: bool,
+        #[serde(default)]
+        relative: bool,
+        #[serde(default, rename = "roomTime")]
+        room_time: bool,
+        duration: Option<f64>,
         #[serde(default)]
         replay: bool,
     },
@@ -184,8 +195,10 @@ pub(crate) struct Browser {
     pub(crate) recovery: Option<sorotte_client_core::RecoveryPolicy>,
     pub runtime: ClientRuntime<DirectPlayback, QueuedRuntimeControl>,
     pub viewer: crate::Viewer,
-    remote: bool,
     controller_destination: Option<String>,
+    completion_receipts: bool,
+    switching_to: Option<String>,
+    switch_clock: Option<Message>,
     forward_delay: f64,
     last_heartbeat: f64,
 }
@@ -201,8 +214,10 @@ impl Default for Browser {
                 QueuedRuntimeControl::default(),
             ),
             viewer: crate::Viewer::default(),
-            remote: false,
             controller_destination: None,
+            completion_receipts: false,
+            switching_to: None,
+            switch_clock: None,
             forward_delay: 0.0,
             last_heartbeat: 0.0,
         }
@@ -301,7 +316,6 @@ impl Browser {
                         .session_mut()
                         .initialize_local_identity(name, room);
                 }
-                self.remote = remote;
                 self.runtime.session_mut().mark_awaiting_hello();
                 json!(Message::hello(hello))
             }
@@ -463,6 +477,18 @@ impl Browser {
                 let seek = status.seek_preparation.map(|s|json!({"wait":s.can_keep_waiting,"join":s.can_join_nearest_buffered,"cancel":s.can_cancel_and_remain,"target":s.requested_target_seconds}));
                 json!({"seek":seek,"reply":replies,"people":people,"countdown":session.autoplay_timer_is_running().then(||session.autoplay_time_left_seconds().ceil()),"gate":session.playback_barrier_status().map(|s|s.phase)})
             }
+            Request::InlinePassword { room } => {
+                json!(ClientSession::room_has_inline_password(&room))
+            }
+            Request::BeginSwitch { room } => {
+                // Retire the old player and its outstanding control receipts
+                // before the wire can address a different membership.
+                self.switching_to = Some(room);
+                self.switch_clock = None;
+                self.viewer = crate::Viewer::default();
+                self.runtime.retire_direct_player();
+                json!(true)
+            }
             Request::SwitchRoom { room } => {
                 self.runtime.run_set_room(room).ok()?;
                 json!(self.runtime.drain_direct_messages())
@@ -503,6 +529,7 @@ impl Browser {
                     return Some(json!([]));
                 }
                 self.viewer.completion_sent = true;
+                let revision = session.current_room_transport_revision();
                 let terminal = position;
                 if session
                     .current_room_playlist()
@@ -520,7 +547,12 @@ impl Browser {
                 self.runtime
                     .request_direct_advance_after_completion()
                     .ok()?;
-                json!(self.runtime.drain_direct_messages())
+                let messages = self.runtime.drain_direct_messages();
+                // A terminal pause (no successor) is a State, with no index
+                // receipt. A strict append can introduce a new successor.
+                self.viewer.completion_revision = revision.filter(|_| self.completion_receipts
+                    && messages.iter().any(|message| matches!(message, Message::Set(msg) if msg.set.playlist_index.is_some())));
+                json!(messages)
             }
             Request::Shuffle { all } => json!(self.runtime.direct_shuffle(all)),
             Request::Import { text, m3u, next } => {
@@ -561,7 +593,45 @@ impl Browser {
                 let mut events = Vec::new();
                 for item in decode_message_line_items(&line).ok()? {
                     let frame = item.message.ok()?;
-                    events.push(self.receive(frame, now)?);
+                    if let Some(destination) = &self.switching_to {
+                        // Sorotte sends a forced clock just before the local
+                        // room echo. Apply it in the new membership, where
+                        // transport revisions have their own sequence.
+                        match &frame {
+                            Message::State(msg) if msg.state.playstate.is_some() => {
+                                self.switch_clock = Some(frame);
+                                continue;
+                            }
+                            Message::Set(msg)
+                                if msg
+                                    .set
+                                    .room
+                                    .as_ref()
+                                    .or_else(|| {
+                                        msg.set
+                                            .user
+                                            .as_ref()?
+                                            .get(self.runtime.session().username()?)?
+                                            .room
+                                            .as_ref()
+                                    })
+                                    .is_some_and(|room| room.name == *destination) => {}
+                            Message::Error(_) => {
+                                events.push(json!(frame));
+                                continue;
+                            }
+                            _ => continue,
+                        }
+                        let mut echo = self.receive(frame, now)?;
+                        self.switching_to = None;
+                        echo["membership"] = json!(true);
+                        events.push(echo);
+                        if let Some(clock) = self.switch_clock.take() {
+                            events.push(self.receive(clock, now)?);
+                        }
+                    } else {
+                        events.push(self.receive(frame, now)?);
+                    }
                 }
                 Value::Array(events)
             }
@@ -654,19 +724,33 @@ impl Browser {
                 position,
                 seek,
                 replay,
+                relative,
+                room_time,
+                duration,
             } => {
+                let clock = self.canonical_position(now.unwrap_or(self.viewer.now));
+                let player = self.runtime.player();
                 let position = if replay {
                     0.
-                } else if seek {
-                    self.runtime.room_position_for_player(position)
+                } else if !seek {
+                    clock
+                } else if relative || room_time {
+                    let target = if relative {
+                        player.seek_anchor(session, clock) + position
+                    } else {
+                        position
+                    };
+                    target.clamp(0., duration.filter(|d| *d > 0.).unwrap_or(f64::INFINITY))
                 } else {
-                    // The inverse of a clamped player timestamp is ambiguous.
-                    self.canonical_position(now.unwrap_or(self.viewer.now))
+                    // Only the physical scrubber is expressed in player time.
+                    self.runtime.room_position_for_player(position)
                 };
                 let change = if replay {
                     Some(false)
+                } else if seek {
+                    None
                 } else {
-                    (!seek).then_some(paused)
+                    paused.or_else(|| player.desired_pause(session).map(|paused| !paused))
                 };
                 json!(
                     self.runtime
@@ -750,6 +834,15 @@ impl Browser {
         if matches!(frame, Message::Error(_)) {
             return Some(json!(frame));
         }
+        if let Message::Hello(msg) = &frame {
+            self.completion_receipts = msg
+                .hello
+                .features
+                .as_ref()
+                .and_then(|f| f.get(sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION))
+                .and_then(Value::as_bool)
+                == Some(true);
+        }
         let old_room = self.runtime.session().room().map(str::to_owned);
         if let Message::Set(msg) = &frame
             && let Some(created) = &msg.set.new_controlled_room
@@ -814,7 +907,10 @@ impl Browser {
                 .ok()?;
         }
         let session = self.runtime.session();
-        if matches!(frame, Message::Hello(_)) || old_room.as_deref() != session.room() {
+        if self.switching_to.is_some()
+            || matches!(frame, Message::Hello(_))
+            || old_room.as_deref() != session.room()
+        {
             if self
                 .controller_destination
                 .as_deref()
@@ -919,9 +1015,27 @@ impl Browser {
                             && index.is_some()
                             && (reset || index != previous_index)
                     });
-                    // A peer append may win the compare-and-set at EOF. Only
-                    // re-arm for a strict extension retaining this occurrence.
+                    // Wait for the matching clock after a rejected end. A
+                    // filename cannot distinguish replay or duplicate rows.
+                    if self.viewer.completion_sent
+                        && !reset
+                        && let Some(retry) = set
+                            .playlist_index
+                            .as_ref()
+                            .and_then(|i| i.extra.get(sorotte_protocol::SOROTTE_COMPLETION_RETRY))
+                            .and_then(|v| {
+                                serde_json::from_value::<sorotte_protocol::CompletionRetry>(
+                                    v.clone(),
+                                )
+                                .ok()
+                            })
+                        && self.viewer.completion_revision == Some(retry.previous_revision)
+                    {
+                        self.viewer.retry_revision = Some(retry.transport_revision);
+                    }
+                    // A legacy server or terminal pause has no index retry receipt.
                     if !reset
+                        && self.viewer.completion_revision.is_none()
                         && index == previous_index
                         && let Some((old, new)) = previous.as_ref().zip(list)
                         && new.files.len() > old.files.len()
@@ -929,6 +1043,8 @@ impl Browser {
                     {
                         self.viewer.completion_sent = false;
                     }
+                    event["indexSnapshot"] = json!(set.playlist_index.is_some());
+                    event["listSnapshot"] = json!(set.playlist_change.is_some());
                     event["playlist"] = json!({"items": rows, "index": index, "reset":reset, "initiated":initiated});
                 }
             }
@@ -964,6 +1080,12 @@ impl Browser {
                     && let Some(p) = session.current_room_playstate()
                     && let (Some(position), Some(paused)) = (p.position, p.paused)
                 {
+                    if let Some(revision) = self.viewer.retry_revision.take()
+                        && !paused
+                        && session.current_room_transport_revision() == Some(revision)
+                    {
+                        self.viewer.completion_sent = false;
+                    }
                     self.forward_delay = if paused {
                         0.0
                     } else {

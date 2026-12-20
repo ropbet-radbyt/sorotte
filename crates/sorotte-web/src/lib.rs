@@ -39,6 +39,8 @@ struct Viewer {
     binding: Option<(u64, LocalFileUpdate)>,
     initiated: bool,
     completion_sent: bool,
+    completion_revision: Option<u64>,
+    retry_revision: Option<u64>,
     ended_at: Option<f64>,
     now: f64,
     outbox: VecDeque<Action>,

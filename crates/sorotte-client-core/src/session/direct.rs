@@ -29,6 +29,41 @@ impl DirectTransport {
 }
 
 impl DirectPlayback {
+    fn current_intent(&self, session: &ClientSession) -> Option<&DirectTransport> {
+        self.pending.as_ref().filter(|pending| {
+            pending.current(session)
+                && session.current_room_transport_revision() == Some(pending.receipt.base_revision)
+        })
+    }
+
+    /// Rapid relative gestures build on the last requested seek. An
+    /// unconfirmed pause alone does not pin the projected room clock.
+    pub fn seek_anchor(&self, session: &ClientSession, projected: f64) -> f64 {
+        self.current_intent(session)
+            .and_then(|pending| {
+                pending
+                    .followup_seek
+                    .map(|(position, _)| position)
+                    .or_else(|| {
+                        pending
+                            .receipt
+                            .is_seek
+                            .then_some(pending.receipt.target_position)
+                    })
+            })
+            .unwrap_or(projected)
+    }
+
+    pub fn desired_pause(&self, session: &ClientSession) -> Option<bool> {
+        self.current_intent(session)
+            .map(|pending| pending.followup_pause.unwrap_or(pending.receipt.paused))
+            .or_else(|| {
+                session
+                    .current_room_playstate()
+                    .and_then(|state| state.paused)
+            })
+    }
+
     pub fn forward_delay_seconds(&self) -> f64 {
         self.ping.forward_delay_seconds().clamp(0.0, 1.0)
     }

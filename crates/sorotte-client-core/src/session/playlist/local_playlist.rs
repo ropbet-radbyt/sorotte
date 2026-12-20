@@ -29,9 +29,9 @@ impl ClientSession {
         self.runtime_actions_for_local_playlist_next_with_selection_proof(false)
     }
 
-    /// Explicit remote control follows the selected row and loop settings.
-    /// No local file is expected and a remote cannot report a natural EOF.
-    pub fn runtime_actions_for_remote_playlist_next(&self) -> Vec<ClientRuntimeAction> {
+    /// An explicit Next command selects from the confirmed playlist. Like a
+    /// row click, it is independent of the user's file disclosure settings.
+    pub fn runtime_actions_for_explicit_playlist_next(&self) -> Vec<ClientRuntimeAction> {
         if self.local_can_control() != Some(true) {
             return Vec::new();
         }

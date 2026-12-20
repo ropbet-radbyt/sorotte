@@ -64,11 +64,7 @@ impl Browser {
             }
             Action::SetPlaylistIndex(index) => Request::Select { index },
             Action::AdvancePlaylistIndex => {
-                let actions = if self.remote {
-                    session.runtime_actions_for_remote_playlist_next()
-                } else {
-                    session.runtime_actions_for_local_playlist_next()
-                };
+                let actions = session.runtime_actions_for_explicit_playlist_next();
                 return Some(json!({"reply":session.direct_commands(&actions)}));
             }
             Action::DeletePlaylistIndex(index) => Request::Delete { index },
@@ -80,10 +76,10 @@ impl Browser {
             Action::JoinNearestBufferedSeekPreparation => return Some(json!({"decision":"join"})),
             Action::CancelSeekPreparation => return Some(json!({"decision":"cancel"})),
             Action::SeekToPosition(t) => {
-                return Some(json!({"seek":self.runtime.player_position_for_room(t)}));
+                return Some(json!({"seek":t}));
             }
             Action::SeekByOffset(delta) => {
-                return Some(json!({"seek":self.runtime.player_position_for_room(position+delta)}));
+                return Some(json!({"relative":delta}));
             }
             Action::TogglePause => return Some(json!({"toggle":true})),
             Action::Play => return Some(json!({"pause":false})),

@@ -400,6 +400,10 @@ impl ClientSession {
                 .playstate_transport_revisions
                 .remove(&room_name);
             self.pending_playstate_transport_evidence = None;
+            // A pending local command cannot be acknowledged by the new
+            // room and must not suppress its first authoritative clock.
+            self.model.playback.client_ignoring_on_the_fly = 0;
+            self.model.playback.server_ignoring_on_the_fly = 0;
             self.clear_participant_status_views();
             self.model.readiness.reconnect_token = None;
             self.reset_playback_barrier();
@@ -433,16 +437,30 @@ impl ClientSession {
         hash.len() == 12 && hash.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     }
 
+    /// A controlled room may contain colons in its base. An additional
+    /// component after its suffix can carry a private controller password.
+    pub fn room_has_inline_password(room: &str) -> bool {
+        room.starts_with('+')
+            && !Self::is_controlled_room_name(room)
+            && room.matches(':').nth(1).is_some()
+    }
+
     pub(super) fn normalize_runtime_controlled_room_input(
         room: String,
     ) -> (String, Option<String>) {
-        let parts: Vec<_> = room.split(':').collect();
-        if !room.starts_with('+') || parts.len() < 3 {
+        if !Self::room_has_inline_password(&room) {
             return (room, None);
         }
-
-        let canonical_room = format!("{}:{}", parts[0], parts[1]);
-        let normalized_password = Self::normalize_control_password(parts[2]);
+        let split = room
+            .match_indices(':')
+            .map(|(i, _)| i)
+            .find(|&i| Self::is_controlled_room_name(&room[..i]))
+            .or_else(|| room.match_indices(':').nth(1).map(|(i, _)| i))
+            .expect("inline password has a second delimiter");
+        let canonical_room = room[..split].to_owned();
+        let normalized_password = Self::normalize_control_password(
+            room[split + 1..].split(':').next().unwrap_or_default(),
+        );
         (
             canonical_room,
             (!normalized_password.is_empty()).then_some(normalized_password),

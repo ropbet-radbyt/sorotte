@@ -348,7 +348,7 @@ where
     }
 
     pub fn run_advance_playlist_index(&mut self) -> Result<bool, PlayerError> {
-        let actions = self.session.runtime_actions_for_local_playlist_next();
+        let actions = self.session.runtime_actions_for_explicit_playlist_next();
         self.run_local_playlist_action_batch(actions)
     }
 

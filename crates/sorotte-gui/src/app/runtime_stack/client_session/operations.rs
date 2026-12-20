@@ -518,7 +518,7 @@ impl GuiClientSession {
         let actions = self
             .runtime
             .session()
-            .runtime_actions_for_local_playlist_next();
+            .runtime_actions_for_explicit_playlist_next();
         if actions
             .iter()
             .any(|action| matches!(action, ClientRuntimeAction::SetPlaylistIndex { .. }))

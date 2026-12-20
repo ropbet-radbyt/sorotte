@@ -104,10 +104,50 @@ const library = createLibrary(sourcesChanged, () => {
 });
 const folders = createFolders(sourcesChanged);
 
-let editSequence = 0;
+let editSequence = 0, selectionGeneration = 0, switching;
+
+function beginSwitch(room) {
+    // Stop all old-room effects before sending Set.room, including the
+    // automatic switch returned when a controlled room is created.
+    if (player.selection) send(call("publish"));
+    switching = { room };
+    ++selectionGeneration;
+    pendingStart = pendingEdit = null;
+    cancelLookup();
+    player.suspend();
+    retireMedia("");
+    call("beginSwitch", { room });
+    el("connection").textContent = "Switching rooms\u2026";
+    el("listDialog").close();
+    el("roomsDialog").close();
+    setControls();
+    clearTimeout(joining);
+    const current = socket;
+    joining = setTimeout(() => current.close(), 10000);
+}
+
+function finishSwitch() {
+    if (!switching?.membership || !switching.clock ||
+        (features.sharedPlaylists && !(switching.list && switching.index))) return;
+    const { clock } = switching;
+    switching = null;
+    clearTimeout(joining);
+    if (preferences.initialReady && !remote) send(call("initialReady"));
+    send(call("list"));
+    followSelection();
+    player.receive(clock);
+    setControls();
+}
+
+
 function send(message) {
     if (!message || socket?.readyState !== WebSocket.OPEN) return;
     const frames = Array.isArray(message) ? message : [message];
+    const destination = frames.find(frame => frame.Set?.room)?.Set.room.name;
+    if (destination) {
+        if (!connected()) return;
+        beginSwitch(destination);
+    }
     // Validate the batch before sending any of it. A deletion can include
     // a separate same-row replay that must never outlive a blocked edit.
     if (pendingEdit && frames.some(m => m.Set?.playlistChange || m.Set?.playlistIndex)) return note(waitingForEdit);
@@ -119,11 +159,9 @@ function send(message) {
         setControls();
     }
     for (const frame of frames) {
-        if (frame.Set?.room && connected() && player.selection) {
-            // A server can announce our current file to the new membership
-            // immediately, before its room echo reaches this tab.
-            send(call("publish"));
-        }
+        if (switching && !(destination === switching.room && frame.Set?.room?.name === destination)
+            && frame.Set?.controllerAuth?.room !== switching.room && !("List" in frame)
+            && !(frame.State && !frame.State.playstate)) continue;
         socket.send(JSON.stringify(frame));
     }
 }
@@ -154,7 +192,7 @@ function checkEdit() {
 }
 
 function connected() {
-    return joined && socket?.readyState === WebSocket.OPEN;
+    return joined && !switching && socket?.readyState === WebSocket.OPEN;
 }
 
 let rooms = [], canControl = true, remote = false;
@@ -179,7 +217,7 @@ function remoteClock() {
 const seekStep = () => Number(preferences.seekStep) || 10;
 
 function switchRoom(room) {
-    if (!connected() || !room || room === identity.room || /^\+.*:.*:/.test(room)) return;
+    if (!connected() || !room || room === identity.room || call("inlinePassword", { room })) return;
     const limit = features.maxRoomNameLength || 35;
     if ([...room].length > limit) {
         el("controlResult").textContent = "Use a room name of at most " + limit + " characters.";
@@ -253,7 +291,7 @@ function setControls() {
     el("retryYoutube").disabled = !connected();
     for (const id of ["choose", "replace"]) el(id).disabled = editing || !connected();
     for (const id of ["addFiles", "addPlex", "manageList"]) el(id).disabled = editing || !connected() || !canControl;
-    for (const button of el("items").querySelectorAll("button")) button.disabled = editing || (!canControl && button.getAttribute("aria-current") !== "true");
+    for (const button of el("items").querySelectorAll("button")) button.disabled = !connected() || editing || (!canControl && button.getAttribute("aria-current") !== "true");
     for (const id of ["position", "toggle", "back", "ahead", "undoSeek"]) {
         el(id).disabled = editing || !active || !player.target || !canControl;
     }
@@ -303,24 +341,20 @@ function clearMedia(warning) {
     note(warning);
 }
 
-function requestPlayback(paused, position, seek = false, replay = false) {
+function requestPlayback({ paused, position = 0, seek = false, replay = false, relative = false, roomTime = false }) {
     if (pendingEdit) return note(waitingForEdit);
     if (!canControl || !connected() || !player.target || (remote ? el("toggle").disabled : !player.media)) return;
-    const limit = remote ? remoteDuration() || Infinity : player.video.duration;
-    const target = Math.max(0, Math.min(position, limit));
-    send(call("transport", { paused, position: target, seek, replay, now: performance.now() / 1000 }));
+    const duration = remote ? remoteDuration() : player.video.duration;
+    send(call("transport", { paused, position, seek, replay, relative, roomTime, duration, now: performance.now() / 1000 }));
 }
 
-function toggle() {
-    if (player.target) {
-        const replay = !remote && player.video.ended && player.atRoomEnd();
-        if (replay) requestPlayback(false, 0, true, true);
-        else requestPlayback(!player.target.paused, currentTime());
-    }
+function toggle(paused) {
+    const replay = paused !== true && !remote && player.video.ended && player.atRoomEnd();
+    requestPlayback({ paused, replay, seek: replay });
 }
 
-function seek(position) {
-    if (player.target) requestPlayback(player.target.paused, position, true);
+function skip(position) {
+    requestPlayback({ position, seek: true, relative: true });
 }
 
 function endProgress() {
@@ -449,7 +483,7 @@ function roster() {
 const phases = { loading: "Loading", prebuffering: "Buffering", rebuffering: "Buffering", seeking: "Seeking",
     readyPaused: "Paused", playing: "Playing", ended: "Ended", failed: "Playback blocked" };
 function finishPlayback() {
-    if (pendingEdit || !player.media || !player.video.ended || !player.target || player.target.paused || !player.atRoomEnd()) return;
+    if (!connected() || pendingEdit || !player.media || !player.video.ended || !player.target || player.target.paused || !player.atRoomEnd()) return;
     send(call("ended", { position: player.video.duration, now: performance.now() / 1000 }));
 }
 
@@ -643,11 +677,11 @@ function resolveCurrent(skipLocal = false) {
 function openPlex() {
     if (!connected()) return;
     const item = roomTarget();
-    const owner = identity;
+    const owner = identity, generation = selectionGeneration;
     // Browsing to change an existing local copy must not reopen it.
     library.open(player.selection ? null : item, media => {
         const current = roomTarget();
-        if (!connected() || owner !== identity || current?.key !== item?.key || current?.legacy !== item?.legacy) {
+        if (!connected() || owner !== identity || generation !== selectionGeneration || current?.key !== item?.key || current?.legacy !== item?.legacy) {
             note("The room selection changed. Open Plex again for the current video.");
             return;
         }
@@ -811,6 +845,16 @@ function chat(message) {
 
 function handle(message) {
     if (message.unsafeRoom) return leave("The server did not confirm the requested controlled room. Please rejoin.");
+    if (message.Error && switching) {
+        // Rejoin the last confirmed room to recover a fresh snapshot.
+        socket.close();
+        return;
+    }
+    if (message.reidentify?.some(frame => frame.Set?.room)) {
+        send(message.reidentify);
+        return;
+    }
+    if (message.membership && switching) switching.membership = true;
     if (message.Error) {
         pendingEdit = null;
         if (joined) setControls();
@@ -847,13 +891,13 @@ function handle(message) {
         canControl = !features.controlled;
         send(message.reidentify);
         joined = true;
-        if (!reconnects && preferences.initialReady && !remote) send(call("initialReady"));
+        if (!switching && !reconnects && preferences.initialReady && !remote) send(call("initialReady"));
         rememberSession();
         clearInterval(phaseTimer);
         phaseTimer = setInterval(poll, 200);
         haveRoster = false;
         reconnects = 0;
-        clearTimeout(joining);
+        if (!switching) clearTimeout(joining);
         el("roomTitle").textContent = identity.room;
         updateUnread(0);
         choosePanel("queue");
@@ -869,6 +913,10 @@ function handle(message) {
         history.replaceState(null, "", location.pathname + "#" + invite);
         document.title = identity.room + " · Sorotte";
         send(call("list"));
+        if (switching) {
+            setControls();
+            return;
+        }
         if (player.selection && player.selection.roomKey === playlist[selected]?.key) mediaEvents().attach(player.selection);
         followSelection();
         shareMedia();
@@ -889,13 +937,17 @@ function handle(message) {
             }
         }
         const previous = playlist[selected];
+        if (message.playlist.reset || selected !== message.playlist.index ||
+            previous?.key !== message.playlist.items[message.playlist.index]?.key) ++selectionGeneration;
         playlist = message.playlist.items;
         selected = message.playlist.index;
         if (message.playlist.reset || previous?.key !== playlist[selected]?.key) pendingStart = null;
         if (message.playlist.initiated) pendingStart = playlist[selected]?.key;
         if (playlist.length) receivedPlaylist = true;
         showPlaylist();
-        if (joined) followSelection(message.playlist.reset);
+        if (connected()) followSelection(message.playlist.reset);
+        if (switching && message.indexSnapshot) switching.index = true;
+        if (switching && message.listSnapshot) switching.list = true;
         setControls();
     }
     if (!joined) return;
@@ -921,13 +973,18 @@ function handle(message) {
         roster();
     }
     if (message.reply) send(message.reply);
+    if (switching) {
+        if (message.playback) switching.clock = message.playback;
+        finishSwitch();
+        return;
+    }
     if (message.playback) {
         if (pendingEdit?.confirmed) pendingEdit = null;
         else if (pendingEdit?.resynced) editFailed();
         // A terminal player cannot acknowledge a new seek. Start a fresh
         // attachment only once the room has actually accepted the replay.
-        if (player.media && player.video.ended && message.playback.doSeek &&
-            player.position() < player.video.duration - 0.05) {
+        if (player.media && player.video.ended && (message.playback.doSeek || message.playback.paused) &&
+            !player.atRoomEnd() && player.position() < player.video.duration - 0.05) {
             const media = player.media;
             player.suspend();
             openMedia({ ...media, url: media.file ? URL.createObjectURL(media.file) : media.url });
@@ -961,6 +1018,7 @@ function connect() {
         if (current !== socket) return;
         clearTimeout(joining);
         if (!joined && !reconnects) return leave("Could not join. Check the Sorotte server and try again.");
+        switching = null;
         joined = false;
         pendingEdit = null;
         clearInterval(phaseTimer);
@@ -989,6 +1047,7 @@ function leave(error = "") {
     socket?.close();
     socket = null;
     reconnects = 0;
+    switching = null;
     joined = false;
     pendingEdit = null;
     clearInterval(phaseTimer);
@@ -1036,7 +1095,7 @@ el("join").onsubmit = event => {
     event.preventDefault();
     const name = el("name").value.trim();
     const room = el("room").value.trim();
-    if (/^\+.*:.*:/.test(room)) {
+    if (call("inlinePassword", { room })) {
         el("joinError").textContent = "Enter only the room name. Use Rooms after joining to enter a controller password.";
         return;
     }
@@ -1089,8 +1148,9 @@ function command(text) {
     if (action.rooms) el("roomsButton").click();
     if (action.room) switchRoom(action.room);
     if (action.decision) decideSeek(action.decision);
-    if (action.toggle || (action.pause != null && action.pause !== player.target?.paused)) toggle();
-    if (action.seek != null) seek(action.seek);
+    if (action.toggle || action.pause != null) toggle(action.pause);
+    if (action.seek != null) requestPlayback({ position: action.seek, seek: true, roomTime: true });
+    if (action.relative != null) skip(action.relative);
     if (action.offset != null) {
         if (remote || Math.abs(action.offset) > 600) return note("Use an offset between −600 and 600 seconds on a player.");
         preferences.offset = String(action.offset);
@@ -1147,14 +1207,15 @@ el("youtubeForm").onsubmit = event => {
     send(message);
 };
 for (const [id, action] of [["file", useCopies], ["moreFiles", addToRoom]]) {
-    let owner;
-    el(id).onclick = () => { owner = identity; };
+    let owner, generation;
+    el(id).onclick = () => { owner = identity; generation = selectionGeneration; };
     el(id).onchange = event => {
         const files = Array.from(event.target.files, file => ({ file, name: file.name, size: file.size }));
         event.target.value = "";
-        const stale = owner && owner !== identity;
+        const stale = owner && (owner !== identity || (id === "file" && generation !== selectionGeneration));
         owner = null;
-        if (!stale) action(files);
+        if (stale) return note("The selection changed. Choose a copy for the current video.");
+        action(files);
     };
 }
 for (const button of document.querySelectorAll(".plex")) button.onclick = openPlex;
@@ -1164,17 +1225,17 @@ el("trackOptions").onclick = () => {
 };
 el("enableSound").onclick = () => player.sound.enable();
 el("resume").onclick = () => { player.sound.enable(); player.enable(); };
-el("toggle").onclick = toggle;
+el("toggle").onclick = () => toggle();
 el("undoSeek").onclick = () => {
     const messages = call("undoSeek");
     if (!messages.length) return note("There is no seek to undo.");
     note("");
     send(messages);
 };
-el("back").onclick = () => seek(currentTime() - seekStep());
-el("ahead").onclick = () => seek(currentTime() + seekStep());
+el("back").onclick = () => skip(-seekStep());
+el("ahead").onclick = () => skip(seekStep());
 el("position").oninput = () => { dragging = true; };
-el("position").onchange = event => { dragging = false; seek(Number(event.target.value)); };
+el("position").onchange = event => { dragging = false; requestPlayback({ position: Number(event.target.value), seek: true, roomTime: remote }); };
 el("mute").onclick = () => {
     player.sound.muted = !player.sound.muted;
     savePreferences();
@@ -1195,11 +1256,11 @@ el("full").onclick = async () => {
     } catch { note("Fullscreen is unavailable in this browser."); }
 };
 document.addEventListener("keydown", event => {
-    if (!joined || (!remote && !player.media) || document.querySelector("dialog[open]") || event.altKey || event.ctrlKey || event.metaKey ||
+    if (!connected() || (!remote && !player.media) || document.querySelector("dialog[open]") || event.altKey || event.ctrlKey || event.metaKey ||
         event.target.closest("input,button,select,a")) return;
     if (event.key === " ") toggle();
-    else if (event.key === "ArrowLeft") seek(currentTime() - seekStep());
-    else if (event.key === "ArrowRight") seek(currentTime() + seekStep());
+    else if (event.key === "ArrowLeft") skip(-seekStep());
+    else if (event.key === "ArrowRight") skip(seekStep());
     else return;
     event.preventDefault();
 });

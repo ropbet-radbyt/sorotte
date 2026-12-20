@@ -9,6 +9,12 @@ impl PlayerAdapter for DirectPlayback {
 }
 
 impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
+    pub fn retire_direct_player(&mut self) {
+        let _ = self.retire_playback_media();
+        self.drain_direct_messages();
+        self.player = DirectPlayback::default();
+    }
+
     pub fn receive_direct_state(&mut self, state: StatePayload, now: f64) -> Vec<ProtocolMessage> {
         self.player.receive(&mut self.session, state, now)
     }

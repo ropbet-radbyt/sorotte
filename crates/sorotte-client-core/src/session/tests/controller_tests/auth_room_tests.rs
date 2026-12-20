@@ -478,3 +478,16 @@ fn new_controlled_room_message_emits_creation_notification() {
         "controlled room creation notifications should drain after first retrieval"
     );
 }
+
+#[test]
+fn controlled_name_with_an_embedded_colon_and_optional_password() {
+    let room = "+Film 20:00:ABCDEF123456";
+    assert_eq!(
+        ClientSession::normalize_runtime_controlled_room_input(room.into()),
+        (room.into(), None)
+    );
+    assert_eq!(
+        ClientSession::normalize_runtime_controlled_room_input(format!("{room}:ab-123-456")),
+        (room.into(), Some("AB-123-456".into()))
+    );
+}
