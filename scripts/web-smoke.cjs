@@ -1259,7 +1259,7 @@ async function run() {
                 await page.waitForSelector("#session");
                 return page;
             }
-            const base = "Room" + "\u{1f39e}".repeat(17);
+            const base = "Film 20:00" + "\u{1f39e}".repeat(11);
             const long = await join("Host", base + "b", 1200);
             await long.click("#roomsButton");
             await long.fill("#controllerPassword", "AB-123-456");
@@ -1297,7 +1297,9 @@ async function run() {
             await guest.click("#switchForm button");
             await guest.locator("#roomTitle").getByText("Second").waitFor();
             await guest.click("#roomsButton");
-            await guest.locator("#roomList button").filter({ hasText: name }).click();
+            await guest.locator("#roomList button").filter({ hasText: name }).waitFor();
+            await guest.fill("#switchName", name);
+            await guest.click("#switchForm button");
             await guest.locator("#roomTitle").getByText(name).waitFor();
             // The desktop session remembers controller rights in memory until disconnect.
             await guest.waitForSelector("#empty .youtube:enabled");

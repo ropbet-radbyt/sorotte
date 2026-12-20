@@ -93,17 +93,52 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     assert(!host.sent.slice(startIndex).some(m => m.Set?.playlistChange || m.Set?.playlistIndex));
     await at(host, 28, true);
 
+    console.log("Queued intent and stale file chooser");
+    await seek(host, 12);
+    await at(host, 12, true);
+    for (const skip of [() => host.click("#ahead"), () => command(host, "seek +10")]) {
+        await hold(host);
+        await skip();
+        await at(peer, 22, true);
+        await skip();
+        await release(host);
+        await at(peer, 32, true);
+        await seek(peer, 12);
+        await at(host, 12, true);
+    }
+    await hold(host);
+    await command(host, "play");
+    await at(peer, 12, false);
+    await command(host, "pause");
+    await release(host);
+    await peer.waitForFunction(() => document.querySelector("video").paused);
+    const [picker] = await Promise.all([host.waitForEvent("filechooser"), host.click("#replace")]);
+    await command(peer, "next");
+    await row(host, "Two");
+    await picker.setFiles(files("Wrong episode"));
+    await host.locator("#notice").getByText(/selection changed/).waitFor();
+    assert(!host.sent.some(m => m.Set?.file?.name === "Wrong episode.webm"));
+
     const other = await guest("Other", "Other");
     await open(other, "One");
     await open(host, "Alternate");
     await host.click("#roomsButton");
     await host.fill("#switchName", "Other");
+    await hold(host);
     await host.click("#switchForm button");
+    assert(await host.isDisabled("#manageList"));
+    assert(await host.isDisabled("#message"));
+    assert(await host.isDisabled("#toggle"));
+    const moved = host.sent.findIndex(m => m.Set?.room?.name === "Other");
+    assert(moved >= 0);
+    await release(host);
     await host.locator("#roomTitle").getByText("Other").waitFor();
     await other.locator("#people").getByText(/First/).first().waitFor();
     await row(host, "One");
     assert(!(await other.innerText("#people")).includes("Alternate.webm"));
+    await host.waitForSelector("#manageList:enabled");
     assert(await host.isHidden("#video"));
+    assert(!host.sent.slice(moved + 1).some(m => m.State?.playstate || m.Set?.playlistChange || m.Set?.playlistIndex));
     await Promise.all([host, peer, other].map(p => p.close()));
 
     for (const local of [true, false]) {
@@ -128,6 +163,36 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         const wins = b.received.filter(m => m.Set?.playlistIndex?.index === 1);
         assert.equal(wins.length, 1, "exactly one transition");
         await Promise.all([a, b, late].map(p => p.close()));
+    }
+
+    for (const mutation of ["delete 2", "seek 15", "pause"]) {
+        console.log("Superseded completion", mutation);
+        const room = "Race " + mutation;
+        const a = await guest(room, "Owner");
+        await open(a, "One", "Two", "Three");
+        const r = await guest(room, "Remote", {}, true);
+        await r.waitForSelector("#toggle:enabled");
+        await seek(a, 48);
+        await at(a, 48, true);
+        await a.click("#toggle");
+        await at(a, 48, false);
+        await hold(a);
+        await command(r, mutation);
+        await until("old end reached the server", () => a.sent.some(m => m.Set?.playlistIndex?.sorottePlaylistCompletion));
+        await release(a);
+        const next = mutation === "delete 2" ? "Three" : "One";
+        if (mutation === "pause") await at(a, 48, true);
+        if (mutation === "seek 15") {
+            // The accepted room clock kept running while this player finished.
+            await a.waitForFunction(() => {
+                const video = document.querySelector("video");
+                return !video.paused && video.currentTime >= 15 && video.currentTime < 25;
+            });
+        }
+        await row(a, next);
+        const late = await guest(room, "Late");
+        await row(late, next);
+        await Promise.all([a, r, late].map(p => p.close()));
     }
 
     console.log("Personal boundaries and coordinated selection");
@@ -162,6 +227,10 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     await policy(4);
     await command(remote, "next");
     await row(a, "Two");
+    await policy(5);
+    await command(a, "delete 2");
+    await row(a, "Three");
+    await policy(6);
     await Promise.all([a, b, remote].map(p => p.close()));
 
     console.log("Recover from a correlated quota refusal without reconnecting");
