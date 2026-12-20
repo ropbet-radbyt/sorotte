@@ -527,6 +527,14 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
     });
     try {
         if (history) {
+            await guest.addInitScript(() => {
+                window.WebSocket = class extends WebSocket {
+                    constructor(...args) {
+                        super(...args);
+                        window.disconnectRoom = () => this.close();
+                    }
+                };
+            });
             await guest.goto(link);
             await guest.fill("#name", "History");
             await guest.click("#settingsButton");
@@ -548,9 +556,14 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await until("playing report", () => timeline.includes("playing"));
             await guest.click("#toggle");
             await until("pause report", () => timeline.includes("paused"));
+            await guest.click("#toggle");
+            await until("resumed report", () => timeline.at(-1) === "playing");
+            await guest.evaluate(() => window.disconnectRoom());
+            await until("suspended report", () => timeline.at(-1) === "paused");
+            assert(await guest.locator("video").evaluate(video => video.paused));
             await guest.click("#leave");
             await until("final stop", () => timeline.at(-1) === "stopped");
-            assert.deepEqual(timeline, ["playing", "paused", "stopped"]);
+            assert.deepEqual(timeline, ["playing", "paused", "playing", "paused", "stopped"]);
             return;
         }
         if (legacy) {

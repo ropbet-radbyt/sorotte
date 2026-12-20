@@ -204,6 +204,9 @@ export function createTracks() {
         controller = new AbortController();
         const { signal } = controller;
         const options = [];
+        // Reopening this copy replaces the element and all its TextTracks.
+        // Only carry source data on the open media, never on a playlist row.
+        const captions = copy.captions ??= { files: [] };
         el("tracks").hidden = false;
         function append(entry) {
             options.push(entry);
@@ -247,13 +250,31 @@ export function createTracks() {
         }
         subtitles.onchange = () => {
             select();
+            captions.active = selected?.external;
+            captions.off = !selected;
             if (!selected || selected.language) remember("subtitleLanguage", selected?.language || "");
         };
+        function attachExternal(source) {
+            const { label, sup, text, ass } = source;
+            const track = current.addTextTrack("subtitles", label);
+            if (!sup) {
+                track.mode = "hidden";
+                for (const cue of externalCues(text, ass)) addCue(track, cue);
+                if (!track.cues.length) throw Error();
+            }
+            track.mode = "disabled";
+            append({ label, track, external: source, pgs: Boolean(sup), sup, assHeader: ass ? text : null });
+            if (captions.active === source) {
+                subtitles.value = String(options.length);
+                select();
+            }
+        }
+        for (const source of captions.files) attachExternal(source);
         const addNative = track => {
             if (!["captions", "subtitles"].includes(track.kind) || options.some(entry => entry.track === track)) return;
             track.mode = "disabled";
             append({ label: track.label || track.language || "Subtitles", language: track.language, track });
-            if (track.language && track.language === preference("subtitleLanguage") && !selected) {
+            if (track.language && track.language === preference("subtitleLanguage") && !selected && !captions.off) {
                 subtitles.value = String(options.length);
                 select();
             }
@@ -269,7 +290,7 @@ export function createTracks() {
                     entry.track = current.addTextTrack("subtitles", entry.label, entry.language);
                     entry.track.mode = "disabled";
                     append(entry);
-                    if (entry.language && entry.language === preference("subtitleLanguage") && !selected) {
+                    if (entry.language && entry.language === preference("subtitleLanguage") && !selected && !captions.off) {
                         subtitles.value = String(options.length);
                         select();
                     }
@@ -288,24 +309,20 @@ export function createTracks() {
             picker = null;
             if (!file || signal.aborted || (owner && owner !== signal)) return;
             try {
-                if (/\.sup$/i.test(file.name)) {
-                    if (file.size > 64 * 1024 * 1024) throw Error();
-                    const sup = await file.arrayBuffer();
-                    if (signal.aborted) return;
-                    if (new DataView(sup).getUint16(0) !== 0x5047) throw Error();
-                    append({ label: file.name, track: current.addTextTrack("subtitles", file.name), pgs: true, sup });
-                    subtitles.value = String(options.length);
-                    select();
-                    return;
+                const bitmap = /\.sup$/i.test(file.name);
+                if (file.size > (bitmap ? 64 : 8) * 1024 * 1024) throw Error();
+                const source = { label: file.name, ass: /\.(ass|ssa)$/i.test(file.name) };
+                if (bitmap) {
+                    source.sup = await file.arrayBuffer();
+                    if (new DataView(source.sup).getUint16(0) !== 0x5047) throw Error();
+                } else {
+                    source.text = await file.text();
                 }
-                if (file.size > 8 * 1024 * 1024) throw Error();
-                const text = await file.text();
                 if (signal.aborted) return;
-                const track = current.addTextTrack("subtitles", file.name);
-                track.mode = "hidden";
-                for (const cue of externalCues(text, /\.(ass|ssa)$/i.test(file.name))) addCue(track, cue);
-                if (!track.cues.length) throw Error();
-                append({ label: file.name, track, assHeader: /\.(ass|ssa)$/i.test(file.name) ? text : null });
+                attachExternal(source);
+                captions.files.push(source);
+                captions.active = source;
+                captions.off = false;
                 subtitles.value = String(options.length);
                 select();
             } catch {

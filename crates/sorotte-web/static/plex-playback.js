@@ -165,6 +165,11 @@ export function progress(media, warn) {
             last = { time: video.currentTime, duration: video.duration };
             enqueue(video.paused ? "paused" : "playing");
         },
+        pause(video) {
+            if (!last) return;
+            if (!video.seeking && Number.isFinite(video.currentTime)) last.time = video.currentTime;
+            enqueue("paused");
+        },
         stop() {
             if (!last || delivery?.queued?.state === "stopped") return;
             enqueue("stopped");

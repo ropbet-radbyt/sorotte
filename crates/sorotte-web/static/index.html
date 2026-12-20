@@ -79,6 +79,7 @@
             <small id="gate" role="status"></small>
             <button id="ready" aria-pressed="false" disabled>Ready</button>
           </div>
+          <button id="stayPaused" hidden>Stay paused</button>
           <div class="actions" id="sourceBar" hidden>
             <button id="replace">Change my copy</button>
             <button class="plex">Browse Plex</button>
@@ -154,7 +155,7 @@
       <div class="actions"><button id="importList">Import playlist</button><input type="file" id="listFile" accept=".txt,.m3u,.m3u8" hidden>
         <label class="remember"><input type="checkbox" id="insertNext">Insert after current</label></div>
       <p>Choose TXT, M3U or M3U8. File names and YouTube links are shared. Folder paths stay private.</p>
-      <div class="actions"><button id="undoList">Undo edit</button><button id="clearList">Clear playlist</button></div>
+      <div class="actions"><button id="undoList" disabled>Undo edit</button><button id="clearList">Clear playlist</button></div>
     </fieldset>
     <p id="editPending" role="status" hidden>Waiting for the room to confirm your edit…</p>
     <p id="editMessage" role="status"></p>

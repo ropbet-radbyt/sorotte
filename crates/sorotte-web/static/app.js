@@ -111,7 +111,7 @@ function beginSwitch(room) {
     // automatic switch returned when a controlled room is created.
     if (player.selection) send(call("publish"));
     switching = { room };
-    ++selectionGeneration;
+    invalidateSelection();
     legacyStart = pendingEdit = null;
     cancelLookup();
     player.suspend();
@@ -205,15 +205,10 @@ let rooms = [], canControl = true, remote = false;
 
 // Remote tabs use the same server clock and transport commands as a player.
 // They never open a copy or claim playback readiness.
-function remoteDuration() {
-    for (const { file } of members.values()) {
-        if (Number.isFinite(file?.duration) && file.duration > 0) return file.duration;
-    }
-    return 0;
-}
+let remoteDuration = 0;
 const currentTime = () => remote ? player.position() : player.video.currentTime;
 function remoteClock() {
-    const duration = remoteDuration();
+    const duration = remoteDuration;
     el("position").hidden = !duration;
     el("position").max = duration || 1;
     if (!dragging) el("position").value = currentTime();
@@ -302,6 +297,7 @@ function setControls() {
         el(id).disabled = editing || !active || !player.target || !canControl;
     }
     el("toggle").textContent = player.target?.paused === false ? "Pause" : "Play";
+    if (!connected() || !canControl || player.target?.paused !== true) el("stayPaused").hidden = true;
     el("message").disabled = !connected() || features.chat === false;
     el("chat").querySelector("button").disabled = el("message").disabled;
 }
@@ -350,7 +346,7 @@ function clearMedia(warning) {
 function requestPlayback({ paused, position = 0, seek = false, replay = false, relative = false, roomTime = false }) {
     if (pendingEdit) return note(waitingForEdit);
     if (!canControl || !connected() || !player.target || (remote ? el("toggle").disabled : !player.media)) return;
-    const duration = remote ? remoteDuration() : player.video.duration;
+    const duration = remote ? remoteDuration : player.video.duration;
     send(call("transport", { paused, position, seek, replay, relative, roomTime, duration, now: performance.now() / 1000 }));
 }
 
@@ -508,6 +504,7 @@ function poll() {
         gate === "awaitingDecision" ? "Waiting for a start decision" :
         countdown != null ? "Starting in " + Math.max(0, countdown) + "s" : "";
     if (el("gate").textContent !== hint) el("gate").textContent = hint;
+    el("stayPaused").hidden = gate !== "awaitingDecision" || !canControl || el("toggle").disabled;
     let changed = false;
     for (const [name, member] of members) {
         const state = people[name];
@@ -576,7 +573,7 @@ function selectItem(index) {
     send(message);
 }
 
-function followSelection(reset = false) {
+function followSelection(reset = false, previousIndex) {
     if (remote) return describeSelection();
     const item = playlist[selected];
     if (!item) {
@@ -587,7 +584,12 @@ function followSelection(reset = false) {
         }
         return;
     }
-    if (item.key === player.selection?.roomKey && !reset) return;
+    const sameCopy = item.key === player.selection?.roomKey;
+    if (sameCopy && !reset) return;
+    // Restarting the same row creates a new playback episode, but keeps
+    // this tab's open copy and caption choices. A different index can
+    // point at another occurrence of the same filename.
+    const replay = sameCopy && previousIndex === selected ? player.selection : null;
     // The previous clock's revision cannot authorize a seek on the new row.
     // Even the very first selection can follow a state for the empty room.
     if (player.selection || copies.has(item.key) || item.youtube) player.suspend();
@@ -596,7 +598,7 @@ function followSelection(reset = false) {
         openMedia({ youtube: item.youtube, title: item.name, name: item.file, roomKey: item.key });
         return;
     }
-    const copy = copies.get(item.key);
+    const copy = replay ?? copies.get(item.key);
     if (copy) loadCopy(item, copy);
     else {
         note("");
@@ -945,16 +947,20 @@ function handle(message) {
                 editFailed("refused");
             }
         }
-        const previous = playlist[selected];
-        if (message.playlist.reset || selected !== message.playlist.index ||
-            previous?.key !== message.playlist.items[message.playlist.index]?.key) ++selectionGeneration;
+        const previousIndex = selected;
+        const previous = playlist[previousIndex];
+        // A retained row may move when another item is deleted.
+        if (message.playlist.reset || previous?.key !== message.playlist.items[message.playlist.index]?.key) {
+            invalidateSelection();
+        }
+        el("undoList").disabled = !message.playlist.canUndo;
         playlist = message.playlist.items;
         selected = message.playlist.index;
         if (message.playlist.reset || previous?.key !== playlist[selected]?.key) legacyStart = null;
         if (legacyAccepted) legacyStart = playlist[selected]?.key;
         if (playlist.length) receivedPlaylist = true;
         showPlaylist();
-        if (connected()) followSelection(message.playlist.reset);
+        if (connected()) followSelection(message.playlist.reset, previousIndex);
         if (switching && message.indexSnapshot) switching.index = true;
         if (switching && message.listSnapshot) switching.list = true;
         setControls();
@@ -979,6 +985,7 @@ function handle(message) {
     if (message.users) {
         haveRoster = true;
         members = new Map(Object.entries(message.users));
+        remoteDuration = message.duration || 0;
         roster();
     }
     if (message.reply) send(message.reply);
@@ -1002,6 +1009,7 @@ function handle(message) {
         player.receive(message.playback);
         setControls();
     }
+    if (message.transportRejected) note("The room changed before your queued control could apply.");
     if (message.Chat) chat(message.Chat);
 }
 
@@ -1028,6 +1036,8 @@ function connect() {
         if (current !== socket) return;
         clearTimeout(joining);
         if (!joined && !reconnects) return leave("Could not join. Check the Sorotte server and try again.");
+        const suspended = joined && player.media;
+        invalidateSelection();
         switching = null;
         joined = false;
         pendingEdit = null;
@@ -1039,6 +1049,9 @@ function connect() {
         showPlaylist();
         cancelLookup();
         player.suspend();
+        // Suspension stops the observation timer. Queue the final paused
+        // sample on the same Plex timeline before any reconnect or leave.
+        if (suspended) tracking?.reporter?.pause(player.video);
         members.clear();
         roster();
         el("connection").textContent = "Reconnecting…";
@@ -1066,7 +1079,8 @@ function leave(error = "") {
     el("listDialog").close();
     el("roomsDialog").close();
     el("controlResult").textContent = "";
-    remote = dragging = false;
+    invalidateSelection();
+    remote = false;
     el("session").classList.remove("remote");
     el("position").hidden = false;
     rooms = [];
@@ -1237,16 +1251,43 @@ el("trackOptions").onclick = () => {
 el("enableSound").onclick = () => player.sound.enable();
 el("resume").onclick = () => { player.sound.enable(); player.enable(); };
 el("toggle").onclick = () => toggle();
+el("stayPaused").onclick = () => toggle(true);
 el("undoSeek").onclick = () => {
-    const messages = call("undoSeek");
+    const messages = call("undoSeek", { now: performance.now() / 1000 });
     if (messages.error) return note(messages.error);
     note("");
     if (!messages.queued) send(messages);
 };
 el("back").onclick = () => skip(-seekStep());
 el("ahead").onclick = () => skip(seekStep());
-el("position").oninput = () => { dragging = true; };
-el("position").onchange = event => { dragging = false; requestPlayback({ position: Number(event.target.value), seek: true, roomTime: remote }); };
+const scrubber = el("position");
+let scrubGeneration;
+function invalidateSelection() {
+    ++selectionGeneration;
+    el("undoList").disabled = true;
+    dragging = false;
+    remoteDuration = 0;
+}
+function beginScrub() {
+    scrubGeneration = selectionGeneration;
+}
+scrubber.onpointerdown = scrubber.onkeydown = beginScrub;
+scrubber.onpointercancel = () => { dragging = false; scrubGeneration = undefined; };
+scrubber.oninput = () => {
+    scrubGeneration ??= selectionGeneration;
+    dragging = scrubGeneration === selectionGeneration;
+    if (!dragging) scrubber.value = currentTime();
+};
+scrubber.onchange = () => {
+    const stale = scrubGeneration != null && scrubGeneration !== selectionGeneration;
+    scrubGeneration = undefined;
+    dragging = false;
+    if (stale) {
+        scrubber.value = currentTime();
+        return;
+    }
+    requestPlayback({ position: Number(scrubber.value), seek: true, roomTime: remote });
+};
 el("mute").onclick = () => {
     player.sound.muted = !player.sound.muted;
     savePreferences();
