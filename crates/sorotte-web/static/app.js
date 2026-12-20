@@ -851,18 +851,25 @@ el("clearList").onclick = () => { if (confirm("Remove all videos from the room p
 el("undoList").onclick = () => editList("undo");
 el("shuffleAll").onclick = () => editList("shuffle", { all: true });
 el("shuffleNext").onclick = () => editList("shuffle", { all: false });
+let importRequest;
+el("listFile").onclick = () => {
+    importRequest = { owner: identity, generation: selectionGeneration, next: el("insertNext").checked };
+};
 el("importList").onclick = () => el("listFile").click();
 el("listFile").onchange = async event => {
     const file = event.target.files[0];
     event.target.value = "";
     if (!file) return;
-    const owner = identity;
+    const { owner, generation, next } = importRequest ??
+        { owner: identity, generation: selectionGeneration, next: el("insertNext").checked };
+    importRequest = null;
     try {
         if (file.size > 512 * 1024) throw Error();
         const text = await file.text();
         if (!connected() || !canControl || owner !== identity || !el("listDialog").open) return;
         if (pendingEdit) return note(waitingForEdit);
-        const result = call("import", { text, m3u: /[.]m3u8?$/i.test(file.name), next: el("insertNext").checked });
+        if (next && generation !== selectionGeneration) return editFailed("stale");
+        const result = call("import", { text, m3u: /[.]m3u8?$/i.test(file.name), next });
         el("editMessage").textContent = result.error || (result.message ? "" : "Unable to import that list.");
         send(result.message);
     } catch { el("editMessage").textContent = "Choose a readable text playlist smaller than 512 KB."; }

@@ -134,12 +134,25 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
         self.session.direct_commands(&actions)
     }
 
+    pub fn direct_playlist_append(&mut self, files: Vec<String>) -> Vec<ProtocolMessage> {
+        let actions = self
+            .session
+            .runtime_actions_for_local_playlist_replace(files, None);
+        self.session
+            .direct_commands_with_intent(&actions, PlaylistEditIntent::Append)
+    }
+
     pub fn direct_delete(&mut self, index: i64) -> Vec<ProtocolMessage> {
         let actions = self
             .session
             .runtime_actions_for_local_playlist_delete(index);
         let reset = self.session.deletion_requires_replay(index, &actions);
-        self.session.direct_commands_with_reset(&actions, reset)
+        let intent = if reset {
+            PlaylistEditIntent::Replay
+        } else {
+            PlaylistEditIntent::Replace
+        };
+        self.session.direct_commands_with_intent(&actions, intent)
     }
 
     pub fn direct_undo(&mut self) -> Vec<ProtocolMessage> {

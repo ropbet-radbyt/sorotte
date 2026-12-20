@@ -215,9 +215,6 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
 
         if file_name.is_empty() {
             return Vec::new();
@@ -236,7 +233,7 @@ impl ClientSession {
         else {
             return Vec::new();
         };
-        let mut files = current_files.clone();
+        let mut files = current_files;
         files.push(file_name);
         if self
             .server_capabilities()
@@ -251,13 +248,12 @@ impl ClientSession {
             };
             return self.runtime_actions_for_local_playlist_replace(files, target);
         }
-        self.capture_playlist_undo_snapshot(&room_name, &current_files, &files);
 
         let target_index = if select_after_queue {
             files.len().saturating_sub(1)
         } else {
             current_index
-                .filter(|index| *index < current_files.len())
+                .filter(|index| *index < files.len() - 1)
                 .unwrap_or(0)
         };
 
@@ -276,9 +272,6 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() || index < 0 {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
 
         let Some(playlist) = self.current_room_playlist() else {
             return Vec::new();
@@ -294,9 +287,8 @@ impl ClientSession {
             return Vec::new();
         }
 
-        let mut files = current_files.clone();
+        let mut files = current_files;
         files.remove(delete_index);
-        self.capture_playlist_undo_snapshot(&room_name, &current_files, &files);
 
         if files.is_empty() {
             return vec![ClientRuntimeAction::SetPlaylist { files }];
@@ -331,9 +323,6 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
         if files.iter().any(|file| file.is_empty()) {
             return Vec::new();
         }
@@ -348,9 +337,6 @@ impl ClientSession {
             })
             .unwrap_or_default();
         let playlist_changed = files != current_files;
-        if playlist_changed {
-            self.capture_playlist_undo_snapshot(&room_name, &current_files, &files);
-        }
         if files.is_empty() {
             return playlist_changed
                 .then_some(ClientRuntimeAction::SetPlaylist { files })
@@ -406,16 +392,11 @@ impl ClientSession {
         let Some(previous_files) = self.playlist_undo_snapshot().cloned() else {
             return Vec::new();
         };
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
         let Some(playlist) = self.current_room_playlist() else {
             return Vec::new();
         };
         let current_files = playlist.files.clone();
         let current_index = playlist.index.and_then(|index| usize::try_from(index).ok());
-
-        self.capture_playlist_undo_snapshot(&room_name, &current_files, &previous_files);
 
         if previous_files.is_empty() {
             return vec![ClientRuntimeAction::SetPlaylist {
@@ -446,9 +427,6 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
         let Some(playlist) = self.current_room_playlist() else {
             return Vec::new();
         };
@@ -473,7 +451,6 @@ impl ClientSession {
             return Vec::new();
         }
 
-        self.capture_playlist_undo_snapshot(&room_name, &current_files, &shuffled_files);
         vec![
             ClientRuntimeAction::SetPlaylist {
                 files: shuffled_files,
@@ -490,9 +467,6 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
         let Some(playlist) = self.current_room_playlist() else {
             return Vec::new();
         };
@@ -508,9 +482,6 @@ impl ClientSession {
         Self::shuffle_playlist_slice_in_place(&mut shuffled_files, seed);
 
         let playlist_changed = shuffled_files != current_files;
-        if playlist_changed {
-            self.capture_playlist_undo_snapshot(&room_name, &current_files, &shuffled_files);
-        }
 
         let mut actions = Vec::new();
         if playlist_changed {

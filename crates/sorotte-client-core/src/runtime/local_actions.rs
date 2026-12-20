@@ -502,7 +502,7 @@ where
             self.run_local_playlist_action_batch_with_guard(
                 actions,
                 expected_epoch.map(|epoch| (expected_index, epoch)),
-                false,
+                PlaylistEditIntent::Replace,
             )
         };
         if result.is_ok() {
@@ -536,15 +536,16 @@ where
         &mut self,
         actions: Vec<ClientRuntimeAction>,
     ) -> Result<bool, PlayerError> {
-        self.run_local_playlist_action_batch_with_guard(actions, None, false)
+        self.run_local_playlist_action_batch_with_guard(actions, None, PlaylistEditIntent::Replace)
     }
 
     fn run_local_playlist_action_batch_with_guard(
         &mut self,
         mut actions: Vec<ClientRuntimeAction>,
         expected_playlist_state: Option<(i64, u64)>,
-        force_selection_reset: bool,
+        intent: PlaylistEditIntent,
     ) -> Result<bool, PlayerError> {
+        let force_selection_reset = intent == PlaylistEditIntent::Replay;
         if actions.is_empty() {
             return Ok(false);
         }
@@ -563,11 +564,9 @@ where
             .flatten();
 
         if expected_playlist_state.is_none()
-            && self.session.send_playlist_edit(
-                &actions,
-                &mut self.control,
-                force_selection_reset,
-            )?
+            && self
+                .session
+                .send_playlist_edit(&actions, &mut self.control, intent)?
         {
             if force_selection_reset
                 && let Some(ClientRuntimeAction::SetPlaylistIndex { index }) = actions.last()
@@ -656,7 +655,12 @@ where
         let actions = self
             .session
             .runtime_actions_for_local_playlist_queue(file_name.into(), select_after_queue);
-        self.run_local_playlist_action_batch(actions)
+        let intent = if select_after_queue {
+            PlaylistEditIntent::Replace
+        } else {
+            PlaylistEditIntent::Append
+        };
+        self.run_local_playlist_action_batch_with_guard(actions, None, intent)
     }
 
     pub fn run_delete_playlist_index(&mut self, index: i64) -> Result<bool, PlayerError> {
@@ -664,7 +668,12 @@ where
             .session
             .runtime_actions_for_local_playlist_delete(index);
         let deletes_active_row = self.session.deletion_requires_replay(index, &actions);
-        self.run_local_playlist_action_batch_with_guard(actions, None, deletes_active_row)
+        let intent = if deletes_active_row {
+            PlaylistEditIntent::Replay
+        } else {
+            PlaylistEditIntent::Replace
+        };
+        self.run_local_playlist_action_batch_with_guard(actions, None, intent)
     }
 
     pub fn run_replace_playlist(

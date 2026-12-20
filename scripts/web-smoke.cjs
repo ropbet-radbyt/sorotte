@@ -720,10 +720,34 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             assert.equal(await track.textContent(), "Track.srt");
             announce(name);
             await local.locator("#people").filter({ hasText: name }).waitFor({ state: "attached" });
-            await local.evaluate(() => { window.originalVideo = document.querySelector("video"); window.disconnectRoom(); });
-            await local.waitForSelector("#connection.offline");
-            announce(name, 0);
-            await local.waitForSelector("#toggle:enabled");
+            // A later participant can update Set.file directly without a
+            // withdrawal. It must not become the host by sorting first in
+            // a fresh roster when the existing viewer reconnects.
+            const guestCopy = new net.Socket();
+            try {
+                await once(guestCopy.connect(tcp, "127.0.0.1"), "connect");
+                guestCopy.write(JSON.stringify({ Hello: { username: "Another", room: { name: roomName }, version: "1.7.5" } }) + "\n");
+                const publish = file => guestCopy.write(JSON.stringify({ Set: { file: {
+                    name: file, size: bytes.length, duration: 50,
+                } } }) + "\n");
+                publish(name);
+                const people = local.locator("#people");
+                await people.filter({ hasText: "Another" }).waitFor({ state: "attached" });
+                await local.evaluate(() => { window.originalVideo = document.querySelector("video"); });
+                publish("Changed copy.webm");
+                await people.filter({ hasText: "Changed copy.webm" }).waitFor({ state: "attached" });
+                assert.equal(await track.textContent(), "Track.srt");
+                publish(name);
+                await people.filter({ hasText: "Changed copy.webm" }).waitFor({ state: "detached" });
+                await local.evaluate(() => window.disconnectRoom());
+                await local.waitForSelector("#connection.offline");
+                announce(name, 0);
+                publish("While offline.webm");
+                await local.waitForSelector("#toggle:enabled");
+                await people.filter({ hasText: "While offline.webm" }).waitFor({ state: "attached" });
+            } finally {
+                guestCopy.destroy();
+            }
             await command(local, "seek 23");
             await at(23);
             assert(await local.evaluate(() => document.querySelector("video") === window.originalVideo));

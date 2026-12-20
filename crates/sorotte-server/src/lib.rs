@@ -378,7 +378,7 @@ pub struct ServerSession {
     pub version: String,
     pub capabilities: ServerClientCapabilities,
     pub(crate) file: Option<ServerSharedFile>,
-    pub(crate) file_evidence: Option<sorotte_protocol::file_privacy::FileEvidence>,
+    pub(crate) file_evidence: Option<sorotte_protocol::file_privacy::FilePublication>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -633,7 +633,12 @@ impl RoomPlaylistState {
             && !base.replay
             && self.files.starts_with(&files[..prefix])
         {
-            files.splice(..prefix, self.files.iter().cloned());
+            // Preserve every existing occurrence, including duplicates in older
+            // playlists. Only the editor's suffix is a set of new additions.
+            let additions =
+                sorotte_player_api::unique_playlist_additions(&self.files, files.split_off(prefix));
+            files.clone_from(&self.files);
+            files.extend(additions.into_iter().map(|(key, _)| key));
             base.epoch = self.epoch;
             base.index = self.index;
         }

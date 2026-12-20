@@ -2419,3 +2419,141 @@ fn a_playlist_takes_authority_from_the_file_roster_until_an_explicit_null_clear(
     assert_eq!(playlist.index, None);
     assert_eq!(playlist.epoch, epoch + 1);
 }
+
+#[test]
+fn guarded_appends_converge_in_every_order_without_replaying_or_staling_a_peer() {
+    // Three editors start from the same duplicated list. Exercise every
+    // nonempty subset of the three entries per editor, in delivery order.
+    let short = "https://youtu.be/abcDEF12_3-?t=12";
+    let watch = "https://www.youtube.com/watch?v=abcDEF12_3-";
+    for masks in (1..8).flat_map(|a| (1..8).flat_map(move |b| (1..8).map(move |c| [a, b, c]))) {
+        let initial = vec!["one".to_string(), "one".into(), "three".into()];
+        let mut room = RoomPlaylistState {
+            files: initial.clone(),
+            index: Some(1),
+            epoch: 1,
+        };
+        let mut expected = initial.clone();
+        let mut seen = 0;
+        for (editor, mask) in masks.into_iter().enumerate() {
+            let mut proposal = initial.clone();
+            let keys = ["four", if editor == 1 { short } else { watch }, "five"];
+            for (i, key) in keys.into_iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    proposal.push(key.into());
+                    if seen & (1 << i) == 0 {
+                        expected.push(key.into());
+                    }
+                }
+            }
+            seen |= mask;
+            let mut base = sorotte_protocol::PlaylistEditBase {
+                epoch: 1,
+                index: Some(1),
+                replay: false,
+                append_from: Some(3),
+            };
+            room.rebase_append(&mut proposal, &mut base);
+            assert_eq!(proposal, expected, "{masks:?} editor {editor}");
+            assert_eq!((base.epoch, base.index), (room.epoch, Some(1)));
+            if room.files != proposal {
+                room.files = proposal;
+                room.advance_epoch();
+            }
+        }
+    }
+
+    let mut runtime = completion_room();
+    let epoch = runtime.room_playlist_state("room1").epoch;
+    let change = |suffix: &str, id| {
+        serde_json::json!({"Set":{"playlistChange":{
+        "files":["one","one","three",suffix], "sorottePlaylistEditId":id,
+        "sorottePlaylistEditBase":{"epoch":epoch,"index":0,"replay":false,"appendFrom":3}}}})
+        .to_string()
+    };
+    runtime
+        .handle_line_fanout("alice", &change(short, 1))
+        .unwrap();
+    let before = runtime.room_playlist_state("room1");
+    let revision = runtime.transport_authority_revision_for_room("room1");
+    let replies = runtime
+        .handle_line_fanout("bob", &change(watch, 2))
+        .unwrap();
+    assert!(replies.iter().all(|msg| msg.client_id == "bob"));
+    let replies = replies
+        .iter()
+        .map(|msg| serde_json::from_str::<serde_json::Value>(&msg.line).unwrap())
+        .collect::<Vec<_>>();
+    let receipt = replies
+        .iter()
+        .position(|m| m["Set"]["playlistChange"]["sorottePlaylistEditId"] == 2)
+        .unwrap();
+    assert!(replies[receipt]["Set"]["playlistChange"]["sorottePlaylistRejected"].is_null());
+    assert!(
+        replies[receipt + 1..]
+            .iter()
+            .any(|m| m["State"]["playstate"].is_object())
+    );
+    let after = runtime.room_playlist_state("room1");
+    assert_eq!(after.files, before.files);
+    assert_eq!(after.epoch, before.epoch);
+    assert_eq!(after.index, before.index);
+    assert_eq!(
+        runtime.transport_authority_revision_for_room("room1"),
+        revision
+    );
+}
+
+#[test]
+fn file_switch_authority_follows_continuous_publication_not_join_or_name_order() {
+    let mut runtime = completion_room();
+    runtime
+        .handle_line_fanout("alice", r#"{"Set":{"playlistChange":{"files":[]}}}"#)
+        .unwrap();
+    let file = |name: &str| {
+        serde_json::json!({"Set":{"file":{"name":name,"size":100,"duration":50}}}).to_string()
+    };
+    // Bob joined second but was first to share. A guest changing their own
+    // file repeatedly must not interrupt queued seeks on Bob's playback.
+    for id in ["bob", "alice"] {
+        runtime.handle_line_fanout(id, &file("One")).unwrap();
+    }
+    for round in 0..8 {
+        let (host, guest) = if round % 2 == 0 {
+            ("bob", "alice")
+        } else {
+            ("alice", "bob")
+        };
+        let snapshot = runtime.list_rooms_snapshot_for_client(guest);
+        let users = &snapshot["room1"];
+        let rank = |name: &str| {
+            users[name].extra[sorotte_protocol::SOROTTE_FILE_ORDER]
+                .as_u64()
+                .unwrap()
+        };
+        assert!(rank(host) < rank(guest));
+        for id in [guest, guest, host] {
+            let before = runtime
+                .transport_authority_revision_for_room("room1")
+                .unwrap();
+            let lines = runtime
+                .handle_line_fanout(id, &file(if round % 2 == 0 { "A" } else { "B" }))
+                .unwrap();
+            let switched = lines
+                .iter()
+                .filter(|msg| msg.client_id == guest)
+                .map(|msg| serde_json::from_str::<serde_json::Value>(&msg.line).unwrap())
+                .find_map(|m| m["Set"]["user"][id]["event"]["sorotteFileSwitch"].as_bool())
+                .unwrap();
+            assert_eq!(switched, id == host);
+            assert_eq!(
+                runtime.transport_authority_revision_for_room("room1"),
+                Some(before + u64::from(switched))
+            );
+        }
+        runtime
+            .handle_line_fanout(host, r#"{"Set":{"file":{}}}"#)
+            .unwrap();
+        runtime.handle_line_fanout(host, &file("Rejoined")).unwrap();
+    }
+}

@@ -185,6 +185,7 @@ pub(crate) struct ClientUserUpdate {
     pub(crate) room: Option<String>,
     pub(crate) file: Option<SharedFile>,
     pub(crate) file_withdrawn: bool,
+    pub(crate) file_switch: Option<bool>,
     pub(crate) left: bool,
     pub(crate) joined: bool,
     pub(crate) capabilities: Option<PeerCapabilities>,
@@ -195,6 +196,7 @@ pub(crate) struct ClientUserUpdate {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ClientListUser {
+    pub(crate) file_order: Option<u64>,
     pub(crate) position: Option<f64>,
     pub(crate) file: Option<SharedFile>,
     pub(crate) capabilities: Option<PeerCapabilities>,
@@ -650,6 +652,13 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                                     room: user.room.map(|room| room.name),
                                     file,
                                     file_withdrawn,
+                                    file_switch: user
+                                        .event
+                                        .as_ref()
+                                        .and_then(|event| {
+                                            event.get(sorotte_protocol::SOROTTE_FILE_SWITCH)
+                                        })
+                                        .and_then(Value::as_bool),
                                     left: user
                                         .event
                                         .as_ref()
@@ -760,6 +769,10 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                                 (
                                     username,
                                     ClientListUser {
+                                        file_order: user
+                                            .extra
+                                            .get(sorotte_protocol::SOROTTE_FILE_ORDER)
+                                            .and_then(Value::as_u64),
                                         position: user.position.filter(|position| {
                                             position.is_finite() && *position >= 0.0
                                         }),

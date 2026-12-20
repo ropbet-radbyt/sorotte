@@ -383,7 +383,9 @@ impl ClientSession {
             }
 
             if let Some(users) = users {
+                let previous_endpoint = self.file_endpoint();
                 let had_files = self.has_remote_file_host();
+                let mut order = self.next_file_order();
                 for user_payload in users {
                     let username = user_payload.username;
                     let was_local_user =
@@ -439,14 +441,14 @@ impl ClientSession {
 
                     if user_payload.file.is_some() || user_payload.file_withdrawn {
                         self.set_user_file(&username, user_payload.file);
-                        self.observe_file_host(&username);
+                        self.observe_file_host(&username, user_payload.file_switch, &mut order);
                     } else if previous_user_view
                         .as_ref()
                         .and_then(|view| view.room.as_deref())
                         != self.user_room(&username)
                     {
                         // A room move carries an existing file without repeating it.
-                        self.observe_file_host(&username);
+                        self.observe_file_host(&username, None, &mut order);
                     }
 
                     if let Some(controller) = user_payload.controller {
@@ -474,6 +476,7 @@ impl ClientSession {
                         );
                     }
                 }
+                self.observe_file_endpoint(previous_endpoint);
                 if had_files && self.model.room.file_hosts.is_empty() {
                     self.retire_playback_controls();
                 }
@@ -647,6 +650,24 @@ impl ClientSession {
 
                 if !skip_playlist_change_apply {
                     if let Some(room_name) = resolved_room {
+                        // Record accepted transitions even if a later native edit is
+                        // already projected. A refusal repeats the confirmed files.
+                        let confirmed = self
+                            .model
+                            .playlist
+                            .pending_local_change_echoes
+                            .get_mut(&room_name)
+                            .and_then(|tracker| tracker.confirmed_files.as_mut())
+                            .map(|files| std::mem::replace(files, playlist_change_files.clone()));
+                        if let Some(before) = &confirmed
+                            && self.model.playlist.received_first_list
+                        {
+                            self.capture_playlist_undo_snapshot(
+                                &room_name,
+                                before,
+                                &playlist_change_files,
+                            );
+                        }
                         let echo_disposition = self.classify_local_playlist_echo(
                             &room_name,
                             &playlist_change_files,
@@ -705,7 +726,7 @@ impl ClientSession {
                             && self.model.room.name.as_deref() == Some(room_name.as_str());
                         // A snapshot establishes the baseline for this membership.
                         // The cache can still contain an earlier visit to this room.
-                        if self.model.playlist.received_first_list {
+                        if confirmed.is_none() && self.model.playlist.received_first_list {
                             self.capture_playlist_undo_snapshot(
                                 &room_name,
                                 &current_files,
@@ -916,7 +937,13 @@ impl ClientSession {
 
     // Set.user can arrive well before the next complete List. Process both
     // in wire order so that a quick One -> Two -> One still retires controls.
-    fn observe_file_host(&mut self, username: &str) {
+    fn next_file_order(&self) -> u64 {
+        sorotte_protocol::file_privacy::FilePublication::next_order(
+            self.model.room.file_hosts.values(),
+        )
+    }
+
+    fn observe_file_host(&mut self, username: &str, server_switch: Option<bool>, order: &mut u64) {
         if self.room().is_none()
             || self.user_room(username) != self.room()
             || self
@@ -934,20 +961,28 @@ impl ClientSession {
             file.size.as_ref().map(FileSize::to_json_value),
             file.duration.map(FileDuration::as_seconds),
         );
-        if self
-            .model
-            .room
-            .file_hosts
-            .entry(username.to_owned())
-            .or_default()
-            .observe(next)
-            && self.username() != Some(username)
-        {
+        let hosts = &mut self.model.room.file_hosts;
+        let changed = if let Some(publication) = hosts.get_mut(username) {
+            publication.evidence.observe(next)
+        } else {
+            hosts.insert(
+                username.to_owned(),
+                sorotte_protocol::file_privacy::FilePublication::new(next, *order),
+            );
+            *order = order.saturating_add(1);
+            false
+        };
+        // A late observer can have incomplete disclosure or see the roster
+        // in a different order. Prefer the server's decision when available.
+        let switched =
+            server_switch.unwrap_or_else(|| changed && hosts[username].is_host(hosts.values()));
+        if switched && self.username() != Some(username) {
             self.retire_playback_controls();
         }
     }
 
     pub(super) fn apply_list(&mut self, rooms: BTreeMap<String, BTreeMap<String, ClientListUser>>) {
+        let previous_endpoint = self.file_endpoint();
         // A List is one snapshot. Compare membership before rebuilding it.
         // Our own announced copy also bridges a handoff between other hosts.
         let hosts = &self.model.room.file_hosts;
@@ -963,6 +998,14 @@ impl ClientSession {
         {
             self.retire_playback_controls();
         }
+        // Remove departed publishers before resolving a simultaneous handoff.
+        let present = self.room().and_then(|name| rooms.get(name));
+        self.model.room.file_hosts.retain(|name, _| {
+            present
+                .and_then(|users| users.get(name))
+                .is_some_and(|user| user.file.is_some())
+        });
+        let mut order = self.next_file_order();
         self.model.room.users.clear();
         self.model.room.participant_status_capabilities.clear();
         self.model.room.list_position_snapshots.clear();
@@ -981,7 +1024,12 @@ impl ClientSession {
                 }
                 self.set_user_room(&username, Some(room_name.clone()));
                 self.set_user_file(&username, user_entry.file);
-                self.observe_file_host(&username);
+                self.observe_file_host(&username, None, &mut order);
+                if let Some(rank) = user_entry.file_order
+                    && let Some(peer) = self.model.room.file_hosts.get_mut(&username)
+                {
+                    peer.order = rank;
+                }
                 self.set_user_controller(&username, user_entry.controller);
                 self.set_user_ready_state(&username, user_entry.ready);
                 self.set_user_capabilities(
@@ -999,6 +1047,7 @@ impl ClientSession {
         let room = &mut self.model.room;
         room.file_hosts
             .retain(|name, _| room.users.get(name).is_some_and(|u| u.room == room.name));
+        self.observe_file_endpoint(previous_endpoint);
         if let Some(resolved_self_room) = resolved_self_room {
             self.update_local_room(resolved_self_room);
         }

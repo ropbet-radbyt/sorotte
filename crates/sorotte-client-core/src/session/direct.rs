@@ -17,7 +17,7 @@ struct PendingFileEnd {
     revision: u64,
     generation: u64,
     position: f64,
-    corrected: bool,
+    endpoint_revision: u64,
 }
 
 struct DirectTransport {
@@ -134,9 +134,9 @@ impl DirectPlayback {
         self.ping.forward_delay_seconds().clamp(0.0, 1.0)
     }
 
-    /// A report is not a receipt. If a roster correction changes the
-    /// longest duration, allow one replacement on the very same clock.
-    /// Repeated decoder callbacks and duplicate lists cannot flood the room.
+    /// A report is not a receipt. Each distinct longest endpoint observed
+    /// on this playing revision can supersede an in-flight report. Repeated
+    /// polls, decoder jitter and duplicate rosters cannot generate retries.
     pub(crate) fn begin_file_completion(
         &mut self,
         session: &ClientSession,
@@ -149,23 +149,18 @@ impl DirectPlayback {
             return false;
         }
         let generation = session.playlist_playback_reset_generation();
-        let mut corrected = false;
+        let endpoint_revision = session.model.room.file_endpoint_revision;
         if let Some(prior) = &self.pending_file_end
             && prior.generation == generation
+            && (prior.revision != revision || prior.endpoint_revision == endpoint_revision)
         {
-            if prior.revision != revision
-                || prior.corrected
-                || (position - prior.position).abs() <= 0.001
-            {
-                return false;
-            }
-            corrected = true;
+            return false;
         }
         self.pending_file_end = Some(PendingFileEnd {
             revision,
             generation,
             position,
-            corrected,
+            endpoint_revision,
         });
         true
     }
@@ -405,6 +400,13 @@ impl DirectPlayback {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaylistEditIntent {
+    Replace,
+    Append,
+    Replay,
+}
+
 impl ClientSession {
     /// Removing the current occurrence needs a separate replay only if the
     /// successor has the same label. A changed target already resets on commit.
@@ -432,8 +434,9 @@ impl ClientSession {
         &self,
         actions: &[ClientRuntimeAction],
         sink: &mut impl ClientEffectSink,
-        reset: bool,
+        intent: PlaylistEditIntent,
     ) -> Result<bool, PlayerError> {
+        let reset = intent == PlaylistEditIntent::Replay;
         use ClientRuntimeAction::{SetPlaylist, SetPlaylistIndex};
         let (files, index) = match actions {
             [SetPlaylist { files }] => (files, None),
@@ -451,7 +454,8 @@ impl ClientSession {
                 let current = self.current_room_playlist();
                 let append_from = current
                     .filter(|list| {
-                        index.is_none()
+                        intent == PlaylistEditIntent::Append
+                            && index.is_none()
                             && !list.files.is_empty()
                             && files.len() > list.files.len()
                             && files.starts_with(&list.files)
@@ -487,17 +491,17 @@ impl ClientSession {
     /// A direct player follows the accepted room state, so dispatch only the
     /// wire effects. Keep the entire batch, including List after SetFile.
     pub fn direct_commands(&self, actions: &[ClientRuntimeAction]) -> Vec<ProtocolMessage> {
-        self.direct_commands_with_reset(actions, false)
+        self.direct_commands_with_intent(actions, PlaylistEditIntent::Replace)
     }
 
-    pub(crate) fn direct_commands_with_reset(
+    pub(crate) fn direct_commands_with_intent(
         &self,
         actions: &[ClientRuntimeAction],
-        reset: bool,
+        intent: PlaylistEditIntent,
     ) -> Vec<ProtocolMessage> {
         use ClientRuntimeAction as Action;
         let mut sink = QueuedRuntimeControl::default();
-        match self.send_playlist_edit(actions, &mut sink, reset) {
+        match self.send_playlist_edit(actions, &mut sink, intent) {
             Err(_) => return Vec::new(),
             Ok(true) => {}
             Ok(false) => {

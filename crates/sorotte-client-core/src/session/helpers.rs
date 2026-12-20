@@ -392,6 +392,7 @@ impl ClientSession {
     pub(super) fn update_local_room(&mut self, room_name: String) {
         if self.model.room.name.as_deref() != Some(room_name.as_str()) {
             self.model.room.file_hosts.clear();
+            self.model.room.file_endpoint_revision = 0;
             // Transport revisions are monotonic only inside one room
             // membership. A room can disappear and later be recreated with a
             // fresh counter, so the first snapshot in a successor membership

@@ -237,7 +237,8 @@ mod inbound_order;
 pub mod local_commands;
 pub mod media_resolution;
 mod playlist_additions;
-pub use playlist_additions::{playlist_import_lines, unique_playlist_additions};
+pub use playlist_additions::playlist_import_lines;
+pub use sorotte_player_api::unique_playlist_additions;
 mod model;
 pub mod native_seek;
 mod notifications;
@@ -300,10 +301,10 @@ pub use self::runtime::{
     PlaybackBarrierRoomBufferingConfig, PlaybackBarrierStartConfig, PlaybackBarrierTimeoutAction,
     PlaybackCoordinationSnapshot,
 };
-pub(crate) use self::session::ClientSessionLocalActionSnapshot;
 pub use self::session::{
     ClientSession, DesyncCorrectionDispatchSnapshot, DirectPlayback, playback_uri_is_trusted,
 };
+pub(crate) use self::session::{ClientSessionLocalActionSnapshot, PlaylistEditIntent};
 pub use self::views::{
     ClientMediaMatchPeerFileState, ClientParticipantStatusFreshness, ClientParticipantStatusView,
     ClientUserView, RoomPlaylistView, RoomPlaystateAuthority, RoomPlaystateView,

@@ -22,14 +22,16 @@ pub(crate) fn user_file_update_message(
     username: &str,
     room_name: &str,
     file: Value,
+    switched: Option<bool>,
 ) -> ProtocolMessage {
     let mut users = BTreeMap::new();
-    users.insert(
-        username.to_owned(),
-        UserSetPayload::new()
-            .with_room(RoomRef::new(room_name))
-            .with_file(file),
-    );
+    let mut update = UserSetPayload::new()
+        .with_room(RoomRef::new(room_name))
+        .with_file(file);
+    if let Some(switched) = switched {
+        update = update.with_event(json!({(sorotte_protocol::SOROTTE_FILE_SWITCH): switched}));
+    }
+    users.insert(username.to_owned(), update);
     ProtocolMessage::set(SetPayload::new().with_user(users))
 }
 

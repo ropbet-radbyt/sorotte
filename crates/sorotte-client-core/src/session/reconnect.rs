@@ -84,6 +84,7 @@ impl ClientSession {
         self.model.controller.reidentify_intent = None;
         self.model.room.users.clear();
         self.model.room.file_hosts.clear();
+        self.model.room.file_endpoint_revision = 0;
         self.model.room.participant_status_capabilities.clear();
         self.model.room.list_position_snapshots.clear();
         self.clear_participant_status_views();

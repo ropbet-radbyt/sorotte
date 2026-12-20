@@ -99,7 +99,31 @@ impl ClientSession {
         &self,
         username: &str,
     ) -> Option<&sorotte_protocol::file_privacy::FileEvidence> {
-        self.model.room.file_hosts.get(username)
+        self.model
+            .room
+            .file_hosts
+            .get(username)
+            .map(|p| &p.evidence)
+    }
+
+    /// A disconnected player cannot vouch for continuity. Require the
+    /// surviving host to confirm the binding. Other people's private copy
+    /// changes neither disprove nor rescue a host that changed videos.
+    pub fn file_binding_continues(
+        &self,
+        bound: &[(String, sorotte_protocol::file_privacy::FileEvidence)],
+    ) -> bool {
+        self.model
+            .room
+            .file_hosts
+            .iter()
+            .filter(|(name, _)| Some(name.as_str()) != self.username())
+            .min_by_key(|(_, peer)| peer.order)
+            .is_some_and(|(name, peer)| {
+                bound
+                    .iter()
+                    .any(|(before, evidence)| name == before && evidence.confirms(&peer.evidence))
+            })
     }
 
     pub fn user_file_name(&self, username: &str) -> Option<&str> {
@@ -399,6 +423,25 @@ impl ClientSession {
         Some((selected.or(agreed), selected.unwrap_or(longest)))
     }
 
+    pub(super) fn file_endpoint(&self) -> f64 {
+        if self
+            .current_room_playlist()
+            .is_some_and(|list| !list.files.is_empty())
+        {
+            return 0.;
+        }
+        self.selection_end_position(0.)
+    }
+
+    // Record changes as the roster arrives, even if several notifications
+    // restore the original duration before the player polls again.
+    pub(super) fn observe_file_endpoint(&mut self, previous: f64) {
+        if self.file_endpoint() != previous {
+            let revision = &mut self.model.room.file_endpoint_revision;
+            *revision = revision.wrapping_add(1);
+        }
+    }
+
     pub fn current_room_media_duration(&self) -> Option<f64> {
         self.room_media_durations()?.0
     }
@@ -485,17 +528,30 @@ impl ClientSession {
             match action {
                 ClientRuntimeAction::SetPlaylist { files } => {
                     playlist.revision = playlist.revision.wrapping_add(1);
-                    playlist.files = files.clone();
+                    let before = std::mem::replace(&mut playlist.files, files.clone());
                     if playlist.files.is_empty() {
                         playlist.index = None;
                     }
                     playlist.set_by = Some(local_username.clone());
-                    self.model
+                    let guarded = self
+                        .server_capabilities()
+                        .is_some_and(|c| c.playlist_edit_base);
+                    if !guarded {
+                        // A legacy native player applies edits immediately and
+                        // may receive no acknowledgement. Planning alone never
+                        // consumes Undo, including for unsent or refused edits.
+                        self.capture_playlist_undo_snapshot(&room_name, &before, files);
+                    }
+                    let tracker = self
+                        .model
                         .playlist
                         .pending_local_change_echoes
                         .entry(room_name.clone())
-                        .or_default()
-                        .record(playlist.revision, files);
+                        .or_default();
+                    if guarded {
+                        tracker.confirmed_files.get_or_insert(before);
+                    }
+                    tracker.record(playlist.revision, files);
                     playlist_changed = true;
                 }
                 ClientRuntimeAction::SetPlaylistIndex { index } => {

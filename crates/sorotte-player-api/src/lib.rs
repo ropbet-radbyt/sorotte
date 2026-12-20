@@ -1,6 +1,8 @@
 #[cfg(feature = "test-support")]
 pub mod scripted_events;
 
+mod playlist;
+pub use playlist::unique_playlist_additions;
 pub mod recovery;
 mod youtube;
 pub use youtube::{YoutubeVideo, youtube_video_id};

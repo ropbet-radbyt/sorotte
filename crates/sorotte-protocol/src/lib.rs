@@ -108,6 +108,11 @@ pub const SOROTTE_PLAYLIST_REJECTED: &str = "sorottePlaylistRejected";
 pub const SOROTTE_PLAYLIST_COMPLETION: &str = "sorottePlaylistCompletion";
 /// Explicit Set.user event. Syncplay treats an empty user file as omitted.
 pub const SOROTTE_FILE_WITHDRAWN: &str = "sorotteFileWithdrawn";
+/// Server decision on Set.user, including false for a guest changing copies.
+/// A late joiner's alphabetically sorted List cannot supply publication order.
+pub const SOROTTE_FILE_SWITCH: &str = "sorotteFileSwitch";
+/// Relative publication order for file-only participants in the viewer's room.
+pub const SOROTTE_FILE_ORDER: &str = "sorotteFileOrder";
 /// A natural pause in a room without a playlist carries a PlaybackScope.
 pub const SOROTTE_FILE_COMPLETION: &str = "sorotteFileCompletion";
 /// A spectator may answer a controller decision without joining the gate.

@@ -2220,6 +2220,21 @@ impl ServerRuntime {
         {
             self.add_empty_room_dummy_entries(&mut rooms);
         }
+        if let Some(viewer) = self.sessions.get(client_id)
+            && viewer.capabilities.follows_file_playback()
+            && let Some(users) = rooms.get_mut(&viewer.room)
+        {
+            for peer in self.sessions.values().filter(|s| s.room == viewer.room) {
+                if let Some(publication) = &peer.file_evidence
+                    && let Some(entry) = users.get_mut(&peer.username)
+                {
+                    entry.extra.insert(
+                        sorotte_protocol::SOROTTE_FILE_ORDER.into(),
+                        publication.order.into(),
+                    );
+                }
+            }
+        }
         self.sanitize_list_rooms_snapshot_for_client(client_id, &mut rooms);
         self.compact_list_for_limit(client_id, &mut rooms);
         rooms

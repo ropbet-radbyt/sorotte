@@ -57,7 +57,8 @@ pub struct ServerCapabilities {
 pub struct RoomState {
     pub(crate) name: Option<String>,
     pub(crate) users: BTreeMap<String, ClientUserView>,
-    pub(crate) file_hosts: BTreeMap<String, sorotte_protocol::file_privacy::FileEvidence>,
+    pub(crate) file_endpoint_revision: u64,
+    pub(crate) file_hosts: BTreeMap<String, sorotte_protocol::file_privacy::FilePublication>,
     pub(crate) participant_status_capabilities: BTreeMap<String, bool>,
     pub(crate) list_position_snapshots: BTreeMap<String, f64>,
     pub(crate) media_match_peer_tiers: BTreeMap<String, MediaMatchTier>,
@@ -663,6 +664,9 @@ pub(crate) struct PendingLocalPlaylistEcho {
 
 #[derive(Default)]
 pub(crate) struct PendingLocalPlaylistEchoTracker {
+    // The native projection can be several edits ahead of the server.
+    // Keep one authoritative baseline, not one copy per pending edit.
+    pub(crate) confirmed_files: Option<Vec<String>>,
     pub(crate) pending: VecDeque<PendingLocalPlaylistEcho>,
     pub(crate) invalidated: bool,
 }

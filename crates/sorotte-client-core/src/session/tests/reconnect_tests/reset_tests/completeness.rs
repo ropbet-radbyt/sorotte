@@ -76,6 +76,7 @@ impl PlaybackResetProjection {
 struct PlaylistEchoTrackerProjection {
     room: String,
     pending_revisions: Vec<u64>,
+    confirmed_files: Option<Vec<String>>,
     invalidated: bool,
 }
 
@@ -127,6 +128,7 @@ impl PlaylistResetProjection {
                 .pending_local_change_echoes
                 .iter()
                 .map(|(room, tracker)| PlaylistEchoTrackerProjection {
+                    confirmed_files: tracker.confirmed_files.clone(),
                     room: room.clone(),
                     pending_revisions: tracker
                         .pending
@@ -317,7 +319,8 @@ struct SessionResetProjection {
     connection_participant_status_v1: bool,
     room_name: Option<String>,
     room_users: BTreeMap<String, crate::ClientUserView>,
-    room_file_hosts: BTreeMap<String, sorotte_protocol::file_privacy::FileEvidence>,
+    room_file_endpoint_revision: u64,
+    room_file_hosts: BTreeMap<String, sorotte_protocol::file_privacy::FilePublication>,
     room_participant_status_capabilities: BTreeMap<String, bool>,
     room_legacy_list_position_snapshots: BTreeMap<String, f64>,
     room_participant_statuses: BTreeMap<String, crate::ClientParticipantStatusView>,
@@ -378,6 +381,7 @@ impl SessionResetProjection {
             connection_participant_status_v1: connection.participant_status_v1,
             room_name: room.name.clone(),
             room_users: room.users.clone(),
+            room_file_endpoint_revision: room.file_endpoint_revision,
             room_file_hosts: room.file_hosts.clone(),
             room_participant_status_capabilities: room.participant_status_capabilities.clone(),
             room_legacy_list_position_snapshots: room.list_position_snapshots.clone(),

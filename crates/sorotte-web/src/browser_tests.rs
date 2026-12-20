@@ -1437,7 +1437,7 @@ fn a_live_copy_can_follow_new_hosts_but_a_reconnect_needs_a_previously_confirmed
 }
 
 #[test]
-fn a_pending_file_end_can_correct_the_endpoint_once_on_the_same_playing_revision() {
+fn file_end_corrections_require_a_changed_endpoint_on_the_same_playing_revision() {
     for case in [
         "withdraw",
         "list",
@@ -1502,9 +1502,20 @@ fn a_pending_file_end_can_correct_the_endpoint_once_on_the_same_playing_revision
             );
             assert_eq!(report["sorotteFileCompletion"]["transportRevision"], 7);
             receive(json!({"Set":{"user":{"Host":{"event":{"sorotteFileWithdrawn":true}}}}}));
-            roster(57);
-            clock(60., false, 7);
-            assert_eq!(finish(), json!([]), "{case}");
+            for length in [57, 56, 61, 55, 54, 53, 52, 51, 50] {
+                roster(length);
+                clock(65., false, 7);
+                assert_eq!(
+                    finish()[0]["State"]["playstate"]["position"],
+                    f64::from(length),
+                    "{case}"
+                );
+                for _ in 0..3 {
+                    roster(length);
+                    assert_eq!(finish(), json!([]), "{case}");
+                }
+                receive(json!({"Set":{"user":{"Host":{"event":{"sorotteFileWithdrawn":true}}}}}));
+            }
         }
     }
 }
@@ -1546,4 +1557,90 @@ fn a_parked_decoder_cannot_finish_over_a_pending_seek() {
         call(json!({"op":"ended","position":50.,"now":1.})),
         json!([])
     );
+}
+
+#[test]
+fn only_explicit_appends_can_merge_even_when_insert_would_look_identical() {
+    for next in [true, false] {
+        join_with_features(json!({"sharedPlaylists":true,"sorottePlaylistEditBase":true}));
+        receive(
+            json!({"Set":{"playlistChange":{"files":["One.webm","Two.webm"],"sorottePlaylistEpoch":7}}}),
+        );
+        receive(json!({"Set":{"playlistIndex":{"index":1,"sorottePlaylistEpoch":7}}}));
+        let result = call(json!({"op":"import","text":"Four.webm","m3u":false,"next":next}));
+        let change = &result["message"][0]["Set"]["playlistChange"];
+        assert_eq!(
+            change["files"],
+            json!(["One.webm", "Two.webm", "Four.webm"])
+        );
+        let base = &change["sorottePlaylistEditBase"];
+        assert_eq!(base["index"], 1);
+        assert_eq!(base["appendFrom"].as_u64(), (!next).then_some(2));
+    }
+}
+
+#[test]
+fn only_the_continuous_host_can_disprove_the_binding_live_or_on_reconnect() {
+    for signal in [true, false] {
+        for switched in ["Zebra", "Aardvark"] {
+            join();
+            let row = |name: &str, rank| json!({"file":{"name":name,"duration":50},"sorotteFileOrder":rank});
+            let roster = |guest: &str, host: &str| {
+                receive(json!({"List":{"Movies":{
+                "Aardvark":row(guest,2),"Zebra":row(host,1)}}}))
+            };
+            roster("One", "One");
+            assert_eq!(
+                call(json!({"op":"bindFile","hosts":["Aardvark","Zebra"]})),
+                2
+            );
+            let mut change = json!({"file":{"name":"Two","duration":50}});
+            if signal {
+                change["event"] = json!({"sorotteFileSwitch":switched=="Zebra"});
+            }
+            let event = receive(json!({"Set":{"user":{(switched):change}}}));
+            assert_eq!(event["fileChanged"] == true, switched == "Zebra");
+            call(json!({"op":"retry","attempt":1}));
+            call(json!({"op":"join","name":"Viewer","room":"Movies","reconnect":true}));
+            receive(
+                json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5"}}),
+            );
+            if switched == "Zebra" {
+                roster("One", "Two");
+            } else {
+                roster("Two", "One");
+            }
+            assert_eq!(
+                call(json!({"op":"sameFileHost","reconnect":true})),
+                switched != "Zebra"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_endpoint_can_change_and_return_between_decoder_polls() {
+    join_with_features(json!({"sharedPlaylists":true,"sorotteFileCompletion":true}));
+    let long = json!({"file":{"name":"Long","duration":52}});
+    let roster = |peer: Value| {
+        receive(json!({"List":{"Movies":{
+        "Host":peer,"Viewer":{"file":{"name":"One","duration":50}}}}}))
+    };
+    roster(long.clone());
+    attach();
+    receive(
+        json!({"State":{"playstate":{"position":55.,"paused":false,"sorotteTransportRevision":7}}}),
+    );
+    let finish = || call(json!({"op":"ended","position":50.,"now":1.}));
+    for _ in 0..16 {
+        assert_eq!(finish()[0]["State"]["playstate"]["position"], 52.);
+        roster(long.clone());
+        assert_eq!(finish(), json!([]));
+        roster(json!({}));
+        roster(long.clone());
+    }
+    receive(
+        json!({"State":{"playstate":{"position":14.,"paused":false,"doSeek":true,"sorotteTransportRevision":8}}}),
+    );
+    assert_eq!(finish(), json!([]));
 }

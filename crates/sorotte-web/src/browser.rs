@@ -513,17 +513,7 @@ impl Browser {
             Request::SameFileHost { reconnect } => {
                 let local = session.file_host(session.username()?);
                 if reconnect {
-                    // A disconnected decoder cannot vouch for continuity.
-                    let mut found = false;
-                    for (name, before) in &self.bound_hosts {
-                        if let Some(current) = session.file_host(name) {
-                            if before.conflicts(current) {
-                                return Some(json!(false));
-                            }
-                            found |= before.confirms(current);
-                        }
-                    }
-                    return Some(json!(found));
+                    return Some(json!(session.file_binding_continues(&self.bound_hosts)));
                 }
                 // Direct host switches already retired this binding on receipt.
                 // A continuously published local copy may bridge a handoff.
@@ -900,7 +890,11 @@ impl Browser {
         if !sorotte_protocol::playlist_fits_limits(&next) {
             return json!({"error": "The room playlist is too long. Try adding fewer videos."});
         }
-        let messages = self.runtime.direct_playlist_edit(next);
+        let messages = if insert {
+            self.runtime.direct_playlist_edit(next)
+        } else {
+            self.runtime.direct_playlist_append(next)
+        };
         if messages.is_empty() {
             return json!({"error": "This room does not allow playlist edits."});
         }

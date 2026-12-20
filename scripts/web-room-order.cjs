@@ -72,7 +72,8 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         await hold(editor);
         await host.setInputFiles("#moreFiles", files("Three"));
         await host.locator("#items button").nth(3).waitFor();
-        await editor.setInputFiles("#moreFiles", files("Four"));
+        // The delayed editor adds an overlapping batch. Only Four is new.
+        await editor.setInputFiles("#moreFiles", files("Three", "Four"));
         await host.locator("#items button").nth(4).waitFor();
         await release(editor);
         await editor.locator("#items button").nth(4).waitFor();
@@ -82,6 +83,36 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
             await row(page, "Two");
         }
         await at(host, 19, true);
+
+        // Undo the accepted suffix, even after another selection wins a
+        // race against an earlier Undo request.
+        await editor.click("#manageList");
+        await hold(editor);
+        await host.locator("#items button").nth(0).click();
+        await row(host, "One");
+        const start = editor.received.length;
+        await editor.click("#undoList");
+        await until("Undo rejected", () => editor.received.slice(start).some(m =>
+            m.Set?.playlistChange?.sorottePlaylistRejected === "stale"));
+        await release(editor);
+        await editor.locator("#editMessage").filter({ hasText: /try again/ }).waitFor();
+        await editor.click("#undoList:enabled");
+        await host.locator("#items button").nth(4).waitFor({ state: "detached" });
+        assert.equal(await host.locator("#items button").count(), 4);
+        await row(host, "One");
+
+        // An OS picker can stay open while the selection leaves and returns.
+        // The positional import must not follow that change silently.
+        await editor.check("#insertNext");
+        const [picker] = await Promise.all([editor.waitForEvent("filechooser"), editor.click("#importList")]);
+        for (const [index, name] of [[1, "Two"], [0, "One"]]) {
+            await host.locator("#items button").nth(index).click();
+            await row(editor, name);
+        }
+        const before = editor.sent.length;
+        await picker.setFiles({ name: "next.txt", mimeType: "text/plain", buffer: Buffer.from("Late.webm") });
+        await editor.locator("#editMessage").filter({ hasText: /selection changed/ }).waitFor();
+        assert(!editor.sent.slice(before).some(m => m.Set?.playlistChange));
         await Promise.all([host.close(), editor.close()]);
     }
 

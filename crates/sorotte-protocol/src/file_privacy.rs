@@ -188,6 +188,33 @@ impl FileEvidence {
     }
 }
 
+/// A room without a playlist follows the first continuous publisher.
+/// Participants can arrive before they open a file. Joining order and
+/// lexical username order therefore cannot determine who started it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilePublication {
+    pub evidence: FileEvidence,
+    pub order: u64,
+}
+
+impl FilePublication {
+    pub fn next_order<'a>(active: impl Iterator<Item = &'a Self>) -> u64 {
+        active
+            .map(|p| p.order)
+            .max()
+            .unwrap_or_default()
+            .saturating_add(1)
+    }
+
+    pub fn new(evidence: FileEvidence, order: u64) -> Self {
+        Self { evidence, order }
+    }
+
+    pub fn is_host<'a>(&self, mut active: impl Iterator<Item = &'a Self>) -> bool {
+        active.all(|peer| self.order <= peer.order)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

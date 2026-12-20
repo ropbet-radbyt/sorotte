@@ -583,6 +583,7 @@ impl ServerRuntime {
                     client_id,
                     &previous_session,
                     None,
+                    false,
                     &mut replacement_outbound,
                 );
                 self.file_departed(&previous_session.room, &mut replacement_outbound);
@@ -817,6 +818,7 @@ impl ServerRuntime {
         client_id: &str,
         session: &ServerSession,
         file: Option<&ServerSharedFile>,
+        switched: bool,
         outbound: &mut Vec<DirectedProtocolMessage>,
     ) {
         let recipients = if self.isolate_rooms {
@@ -827,7 +829,12 @@ impl ServerRuntime {
         for peer in recipients {
             let message = if let Some(file) = file {
                 let payload = self.file_payload_for_client_from_source(&peer, client_id, file);
-                user_file_update_message(&session.username, &session.room, payload)
+                let viewer = &self.sessions[&peer];
+                let decision = (viewer.room == session.room
+                    && viewer.capabilities.follows_file_playback()
+                    && session.file_evidence.is_some())
+                .then_some(switched);
+                user_file_update_message(&session.username, &session.room, payload, decision)
             } else if self.sessions[&peer].capabilities.follows_file_playback() {
                 user_event_message(
                     &session.username,
@@ -842,43 +849,57 @@ impl ServerRuntime {
         }
     }
 
-    // A Set.file replacement is a playback boundary even on a paused
-    // clock. Joining with another copy or changing disclosure is not.
-    fn file_change_retires_playback(
+    fn file_publishers<'a>(
+        &'a self,
+        room: &'a str,
+    ) -> impl Iterator<Item = &'a sorotte_protocol::file_privacy::FilePublication> {
+        self.sessions
+            .values()
+            .filter(move |peer| peer.room == room)
+            .filter_map(|peer| peer.file_evidence.as_ref())
+    }
+
+    // Replacing the original publication retires the room's controls. A
+    // participant changing their own copy only updates that participant.
+    fn observe_file_publication(
         &self,
         session: &mut ServerSession,
         file: Option<&ServerSharedFile>,
     ) -> bool {
+        use sorotte_protocol::file_privacy::FilePublication;
         let room = &session.room;
-        if self
-            .room_playlists
-            .get(room)
-            .is_some_and(|list| !list.files.is_empty())
-        {
-            session.file_evidence = None;
-            return false;
-        }
-        let ended = self
-            .room_participant_status_scopes
-            .get(room)
-            .is_some_and(|s| s.terminal);
-        let Some(file) = file else {
+        let Some(file) = file.filter(|_| {
+            self.room_playlists
+                .get(room)
+                .is_none_or(|list| list.files.is_empty())
+        }) else {
             session.file_evidence = None;
             return false;
         };
-        if session
-            .file_evidence
-            .get_or_insert_default()
-            .observe(file.evidence())
-        {
-            return true;
+        if let Some(publication) = session.file_evidence.as_mut() {
+            return publication.evidence.observe(file.evidence())
+                && publication.is_host(self.file_publishers(room));
         }
-        // An additional copy can only disprove an already confirmed end
-        // by revealing a longer duration.
-        ended
+        let order = FilePublication::next_order(self.file_publishers(room));
+        session.file_evidence = Some(FilePublication::new(file.evidence(), order));
+        false
+    }
+
+    // A new longer copy invalidates a confirmed end but does not replace
+    // the current video or its subtitles.
+    fn file_extends_confirmed_end(
+        &self,
+        session: &ServerSession,
+        file: Option<&ServerSharedFile>,
+    ) -> bool {
+        session.file_evidence.is_some()
+            && self
+                .room_participant_status_scopes
+                .get(&session.room)
+                .is_some_and(|s| s.terminal)
             && file
-                .duration
-                .is_some_and(|d| d > self.room_playback_state(room).position + 0.001)
+                .and_then(|f| f.duration)
+                .is_some_and(|d| d > self.room_playback_state(&session.room).position + 0.001)
     }
 
     // A file-only room has no selected row. Only a player sharing media
@@ -1274,7 +1295,9 @@ impl ServerRuntime {
                     );
                     let left_file = session.file_evidence.is_some();
                     session.room = new_room_name;
-                    session.file_evidence = session.file.as_ref().map(ServerSharedFile::evidence);
+                    session.file_evidence = None;
+                    let carried = session.file.clone();
+                    self.observe_file_publication(&mut session, carried.as_ref());
                     self.sessions.insert(client_id.to_owned(), session.clone());
                     emit_server_lifecycle_transition(
                         "PLAYLIST-LOSE-AUTHORITY-001",
@@ -1338,6 +1361,7 @@ impl ServerRuntime {
                                     client_id,
                                     &file,
                                 ),
+                                None,
                             );
                             outbound_messages
                                 .push(DirectedProtocolMessage::new(peer_client, file_message));
@@ -1413,8 +1437,10 @@ impl ServerRuntime {
                         continue;
                     };
                     let withdrawn = session.file_evidence.is_some() && file_update.is_none();
+                    let switched =
+                        self.observe_file_publication(&mut session, file_update.as_ref());
                     let retired =
-                        self.file_change_retires_playback(&mut session, file_update.as_ref());
+                        switched || self.file_extends_confirmed_end(&session, file_update.as_ref());
                     if retired {
                         self.advance_transport_authority_revision(&session.room);
                     }
@@ -1429,6 +1455,7 @@ impl ServerRuntime {
                             client_id,
                             &session,
                             file_update.as_ref(),
+                            switched,
                             &mut outbound_messages,
                         );
                     }
@@ -1628,6 +1655,11 @@ impl ServerRuntime {
                             commands.next();
                         }
                         let playlist_changed = current.files != new_files;
+                        // A completely overlapping append confirms the existing
+                        // snapshot. Don't stale a third editor's pending change.
+                        let redundant_append = !playlist_changed
+                            && compound_index.is_none()
+                            && matches!(base, PlaylistEditGuard::Expected(b) if b.append_from.is_some());
                         let previous_selected_entry = lifecycle_authority.then(|| {
                             current
                                 .selected_entry_identity()
@@ -1648,7 +1680,11 @@ impl ServerRuntime {
                                     .map(|(_, file)| file.to_owned())
                             });
                             (
-                                room_playlist.advance_epoch(),
+                                if redundant_append {
+                                    room_playlist.epoch
+                                } else {
+                                    room_playlist.advance_epoch()
+                                },
                                 lifecycle_authority
                                     && (replay
                                         || selection_retired
@@ -1737,6 +1773,9 @@ impl ServerRuntime {
                             None
                         };
                         for peer_client in self.clients_in_room(&session.room) {
+                            if redundant_append && peer_client != client_id {
+                                continue;
+                            }
                             let mut playlist_message = self.playlist_change_message_for_client(
                                 &peer_client,
                                 new_files.clone(),
