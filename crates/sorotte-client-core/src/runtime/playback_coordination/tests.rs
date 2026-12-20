@@ -628,6 +628,7 @@ fn participant_status_adopted_generation_requires_matching_logical_media() {
         0.0,
     );
     coordination.desired_fingerprint = Some(RoomDesiredFingerprint {
+        selection_held: false,
         paused: false,
         position_seconds: 0.0,
         do_seek: false,
@@ -11055,8 +11056,7 @@ fn playlist_selection_holds_predecessor_play_until_physical_reset_and_new_author
     );
 }
 
-#[test]
-fn playlist_selection_replays_canonical_seek_received_before_physical_reset() {
+fn playlist_selection_with_held_seek() -> (ClientSession, RuntimePlaybackCoordination) {
     let mut session = ClientSession::default();
     session
         .apply_message_json_at(
@@ -11090,6 +11090,9 @@ fn playlist_selection_replays_canonical_seek_received_before_physical_reset() {
         MediaTransportKind::LocalFile,
         0.4,
     );
+    // The successor is prepared before mpv finishes its physical reset.
+    // An unbound player would skip the held clock entirely.
+    coordination.bind_prepared_playlist_selection(&session);
     coordination.update_desired_from_session(&session, 0.4);
     coordination.observe_transport(
         paused_transport(
@@ -11116,6 +11119,12 @@ fn playlist_selection_replays_canonical_seek_received_before_physical_reset() {
         } if (*position_seconds - 2.0).abs() <= f64::EPSILON
     )));
 
+    (session, coordination)
+}
+
+#[test]
+fn playlist_selection_replays_canonical_seek_received_before_physical_reset() {
+    let (mut session, mut coordination) = playlist_selection_with_held_seek();
     assert_eq!(
         session.take_pending_playlist_index_reset_intent(),
         Some(false)
@@ -11131,6 +11140,65 @@ fn playlist_selection_replays_canonical_seek_received_before_physical_reset() {
         )),
         "the newest canonical Seek must replay only after the successor load/reset fence opens"
     );
+}
+
+#[test]
+fn playlist_selection_replays_a_held_seek_after_a_periodic_state_clears_do_seek() {
+    let (mut session, mut coordination) = playlist_selection_with_held_seek();
+    // A periodic snapshot for the same revision carries the position, but
+    // only the original frame marked it as an explicit seek.
+    let heartbeat = r#"{"State":{"playstate":{"position":2.0,"paused":true,"doSeek":false,"setBy":"bob","sorotteTransportRevision":12}}}"#;
+    session.apply_message_json_at(heartbeat, 0.55).unwrap();
+    assert_eq!(
+        session.current_room_playstate().unwrap().do_seek,
+        Some(false)
+    );
+    assert_eq!(
+        session.take_pending_playlist_index_reset_intent(),
+        Some(false)
+    );
+
+    let released = coordination.update_desired_from_session(&session, 0.6);
+    assert!(
+        released.iter().any(|action| matches!(
+            action,
+            PlaybackCoordinatorAction::Execute {
+                command: CoordinatorPlayerCommand::SetPosition(position),
+                ..
+            } if (*position - 2.0).abs() <= f64::EPSILON
+        )),
+        "the held seek was lost: {released:?}"
+    );
+    session.apply_message_json_at(heartbeat, 0.7).unwrap();
+    let repeated = coordination.update_desired_from_session(&session, 0.7);
+    assert!(!repeated.iter().any(|action| matches!(
+        action,
+        PlaybackCoordinatorAction::Execute {
+            command: CoordinatorPlayerCommand::SetPosition(_),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn playlist_selection_uses_the_latest_target_when_a_held_seek_is_superseded() {
+    let (mut session, mut coordination) = playlist_selection_with_held_seek();
+    session.apply_message_json_at(
+        r#"{"State":{"playstate":{"position":4.0,"paused":true,"doSeek":false,"setBy":"bob","sorotteTransportRevision":13}}}"#,
+        0.55,
+    ).unwrap();
+    assert_eq!(
+        session.take_pending_playlist_index_reset_intent(),
+        Some(false)
+    );
+    let released = coordination.update_desired_from_session(&session, 0.6);
+    assert!(matches!(
+        released.as_slice(),
+        [PlaybackCoordinatorAction::Execute {
+            command: CoordinatorPlayerCommand::SetPosition(4.0),
+            ..
+        }]
+    ));
 }
 
 #[test]

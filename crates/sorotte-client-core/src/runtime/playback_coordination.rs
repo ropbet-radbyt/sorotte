@@ -145,6 +145,7 @@ pub struct PlaybackCoordinationSnapshot {
 
 #[derive(Debug, Clone, PartialEq)]
 struct RoomDesiredFingerprint {
+    selection_held: bool,
     paused: bool,
     position_seconds: f64,
     do_seek: bool,
@@ -1838,6 +1839,7 @@ impl RuntimePlaybackCoordination {
             raw.position.unwrap_or(position_seconds)
         };
         let fingerprint = RoomDesiredFingerprint {
+            selection_held: playlist_selection_transport_hold,
             paused,
             position_seconds: fingerprint_position_seconds,
             do_seek: raw.do_seek == Some(true),
@@ -1888,9 +1890,18 @@ impl RuntimePlaybackCoordination {
         if desired_changed {
             self.desired_revision = self.desired_revision.saturating_add(1).max(1);
             let authoritative_pause_alignment = !local_echo && pause_changed && paused;
+            // A periodic State may have replaced the one-shot doSeek frame
+            // while the player was held at zero. Align once to the latest
+            // room target when the physical reset releases that hold.
+            let selection_released = !playlist_selection_transport_hold
+                && self
+                    .desired_fingerprint
+                    .as_ref()
+                    .is_some_and(|previous| previous.selection_held);
             let forced_reconciliation = self.reconnect_reconciliation.is_some()
                 || (!local_echo
                     && (first_for_generation
+                        || selection_released
                         || explicit_seek_changed
                         || barrier_became_authoritative
                         || authoritative_pause_alignment));
