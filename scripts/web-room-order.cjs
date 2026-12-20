@@ -204,9 +204,23 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         await at(a, 48, true);
         await a.click("#toggle");
         await at(a, 48, false);
+        // The owner's video can start before Play reaches the remote. A
+        // still-paused remote treats /pause as a no-op.
+        await r.locator("#toggle:enabled").filter({ hasText: "Pause" }).waitFor();
         await hold(a);
+        const completed = () => a.sent.some(m => m.Set?.playlistIndex?.sorottePlaylistCompletion);
         await command(r, mutation);
-        await until("old end reached the server", () => a.sent.some(m => m.Set?.playlistIndex?.sorottePlaylistCompletion));
+        if (mutation === "delete 2") {
+            await r.locator("#items button").nth(2).waitFor({ state: "detached" });
+        } else {
+            await until("room accepted " + mutation, () => r.received.some(m => {
+                const clock = m.State?.playstate;
+                return clock?.sorotteAcceptedTransportBase &&
+                    (mutation === "pause" ? clock.paused : clock.sorotteAcceptedSeek === 15);
+            }));
+        }
+        assert(!completed(), "competing edit must precede the old end");
+        await until("player sent the old end", completed);
         await release(a);
         const next = mutation === "delete 2" ? "Three" : "One";
         if (mutation === "pause") await at(a, 48, true);
