@@ -415,6 +415,13 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     await at(longPlayer, 28, false);
     await Promise.all([longPlayer.close(), alternate.close()]);
 
+    async function waitForRemoteEnd(phone, since = 0) {
+        await until("confirmed final pause on the remote", () => phone.received.slice(since).some(m =>
+            m.State?.playstate?.sorottePlaylistEnded && m.State.playstate.position === 50 && m.State.playstate.paused));
+        // The socket observer runs before the page applies the new transport revision.
+        await phone.locator("#toggle:enabled").filter({ hasText: "Play" }).waitFor();
+    }
+
     console.log("Skipping to the final frame and replaying from a remote");
     for (const playing of [true, false]) {
         const room = playing ? "PlayingLast" : "PausedLast";
@@ -434,10 +441,8 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
                 m.State?.playstate?.position === 50 && m.State.playstate.paused));
             await owner.click("#toggle");
         }
-        await until("confirmed final pause on the remote", () => phone.received.some(m =>
-            m.State?.playstate?.sorottePlaylistEnded && m.State.playstate.position === 50 && m.State.playstate.paused));
+        await waitForRemoteEnd(phone);
         assert(owner.sent.some(m => m.State?.sorotteReadinessV2?.technical?.reason === "endOfFile"));
-        await phone.locator("#toggle").filter({ hasText: "Play" }).waitFor();
         await phone.click("#ahead");
         await phone.click("#toggle");
         await at(owner, 0, false);
@@ -545,9 +550,16 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     await final.waitForFunction(() => document.querySelector("#subtitleTrack").value === "1"
         && [...document.querySelector("video").textTracks].some(t => t.mode === "showing" && t.cues?.[0]?.text === "Two"));
     await final.selectOption("#subtitleTrack", "");
+    await phone.locator("#toggle:enabled").filter({ hasText: "Pause" }).waitFor();
+    const replay = phone.received.length;
+    // Force the player to see the terminal pause first. A seek from a remote
+    // still on the playing revision would correctly be rejected as stale.
+    await hold(phone);
     await seek(phone, 48);
     await until("second end", () => endings().length === 3);
     await final.waitForFunction(() => document.querySelector("#toggle").textContent === "Play");
+    await release(phone);
+    await waitForRemoteEnd(phone, replay);
     await command(phone, "seek 12");
     await at(final, 12, true);
     assert.equal(await final.inputValue("#subtitleTrack"), "");
