@@ -405,6 +405,7 @@ impl ClientSession {
                         // connection-generation replacement, not a metadata
                         // heartbeat. Retire both the old report and its old
                         // capability epoch before applying the new event.
+                        self.model.room.file_hosts.remove(&username);
                         self.invalidate_user_participant_status(&username);
                         self.model
                             .room
@@ -436,6 +437,7 @@ impl ClientSession {
 
                     if let Some(file) = user_payload.file {
                         self.set_user_file(&username, Some(file));
+                        self.observe_file_host(&username);
                     }
 
                     if let Some(controller) = user_payload.controller {
@@ -699,6 +701,9 @@ impl ClientSession {
                             );
                         }
                         self.model.playlist.received_first_list = true;
+                        if current_room_media_changed {
+                            self.model.room.file_hosts.clear();
+                        }
                         if current_room_media_changed && playlist_change_files.is_empty() {
                             self.model.playlist.last_seek_position_before_manual_seek = None;
                         }
@@ -887,6 +892,38 @@ impl ClientSession {
         }
     }
 
+    // Set.user can arrive well before the next complete List. Process both
+    // in wire order so that a quick One -> Two -> One still retires controls.
+    fn observe_file_host(&mut self, username: &str) {
+        if self.username() == Some(username)
+            || self.user_room(username) != self.room()
+            || self
+                .current_room_playlist()
+                .is_some_and(|list| !list.files.is_empty())
+        {
+            return;
+        }
+        let Some(file) = self.model.room.users[username].file.as_ref() else {
+            self.model.room.file_hosts.remove(username);
+            return;
+        };
+        let next = sorotte_protocol::file_privacy::FileEvidence::new(
+            file.name.as_deref(),
+            file.size.as_ref().map(FileSize::to_json_value),
+            file.duration.map(FileDuration::as_seconds),
+        );
+        if self
+            .model
+            .room
+            .file_hosts
+            .entry(username.to_owned())
+            .or_default()
+            .observe(next)
+        {
+            self.retire_playback_controls();
+        }
+    }
+
     pub(super) fn apply_list(&mut self, rooms: BTreeMap<String, BTreeMap<String, ClientListUser>>) {
         self.model.room.users.clear();
         self.model.room.participant_status_capabilities.clear();
@@ -906,6 +943,7 @@ impl ClientSession {
                 }
                 self.set_user_room(&username, Some(room_name.clone()));
                 self.set_user_file(&username, user_entry.file);
+                self.observe_file_host(&username);
                 self.set_user_controller(&username, user_entry.controller);
                 self.set_user_ready_state(&username, user_entry.ready);
                 self.set_user_capabilities(
@@ -920,6 +958,9 @@ impl ClientSession {
             }
         }
 
+        let room = &mut self.model.room;
+        room.file_hosts
+            .retain(|name, _| room.users.get(name).is_some_and(|u| u.room == room.name));
         if let Some(resolved_self_room) = resolved_self_room {
             self.update_local_room(resolved_self_room);
         }

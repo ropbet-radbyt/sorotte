@@ -625,7 +625,8 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
         if (legacy) {
             await once(host.connect(tcp, "127.0.0.1"), "connect");
             host.write(JSON.stringify({ Hello: { username: "First", room: { name: roomName }, version: "1.7.5" } }) + "\n");
-            const announce = name => host.write(JSON.stringify({ Set: { file: { name, size: bytes.length, duration: 50 } } }) + "\n");
+            const announce = (name, size = bytes.length) =>
+                host.write(JSON.stringify({ Set: { file: { name, size, duration: 50 } } }) + "\n");
             const local = await newPage();
             await disconnectable(local);
             const frames = [];
@@ -706,8 +707,14 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
                 buffer: Buffer.from("1\n00:00:01,000 --> 00:00:45,500\nStay here\n") });
             const track = local.locator("#subtitleTrack option:checked");
             await until("selected external subtitle", async () => (await track.textContent()) === "Track.srt");
+            announce("**Hidden filename**");
+            await local.locator("#people").filter({ hasText: name }).waitFor({ state: "detached" });
+            assert.equal(await track.textContent(), "Track.srt");
+            announce(name);
+            await local.locator("#people").filter({ hasText: name }).waitFor({ state: "attached" });
             await local.evaluate(() => { window.originalVideo = document.querySelector("video"); window.disconnectRoom(); });
             await local.waitForSelector("#connection.offline");
+            announce(name, 0);
             await local.waitForSelector("#toggle:enabled");
             await command(local, "seek 23");
             await at(23);
@@ -728,6 +735,11 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
                 await local.locator("#toggle").filter({ hasText: "Play" }).waitFor();
             }
             const phone = await newPage();
+            const controls = [];
+            phone.on("websocket", ws => ws.on("framesent", f => {
+                const state = JSON.parse(f.payload).State?.playstate;
+                if (state?.doSeek) controls.push(state.position);
+            }));
             await phone.goto(link);
             await phone.fill("#name", "Late");
             await phone.check("#remoteOnly");
@@ -741,7 +753,6 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             assert(!frames.slice(replayStart).some(m => m.Set?.file && !m.Set.file.name));
             await phone.click("#toggle");
             await local.locator("#toggle").filter({ hasText: "Play" }).waitFor();
-            await phone.close();
 
             // A different host file while away must release both the old
             // video and its private captions without announcing that copy.
@@ -753,6 +764,46 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             assert.equal(await local.locator("#subtitleTrack option").count(), 1);
             assert(!frames.slice(start).some(m => m.Set?.file?.name));
             await local.close();
+
+            // A paused, file-only switch invalidates both the accepted
+            // Undo origin and a gesture that has yet to send its first seek.
+            const slider = phone.locator("#position");
+            await command(phone, "seek 7");
+            await until("paused remote seek", async () => Number(await slider.inputValue()) === 7);
+            controls.length = 0;
+            await slider.scrollIntoViewIfNeeded();
+            const box = await slider.boundingBox();
+            const move = fraction => phone.mouse.move(box.x + box.width * fraction, box.y + box.height / 2);
+            await move(0.14);
+            await phone.mouse.down();
+            await move(0.66);
+            assert(Number(await slider.inputValue()) > 25);
+            announce(name);
+            await phone.locator("#people").filter({ hasText: name }).waitFor({ state: "attached" });
+            await phone.mouse.up();
+            await phone.click("#undoSeek");
+            await phone.locator("#notice").filter({ hasText: "no seek to undo" }).waitFor();
+            assert.equal(Number(await slider.inputValue()), 7);
+            assert.deepEqual(controls, []);
+
+            // Browsers also emit a complete change on every key repeat.
+            await slider.focus();
+            await phone.keyboard.down("ArrowRight");
+            await until("initial arrow seek", () => controls.length === 1);
+            await until("arrow seek accepted", async () => Number(await slider.inputValue()) > 7);
+            announce("Next.webm");
+            await phone.locator("#people").filter({ hasText: "Next.webm" }).waitFor({ state: "attached" });
+            // The slider can lose focus between Set.user and List. Test
+            // both targets without depending on the clock polling interval.
+            await slider.focus();
+            await phone.keyboard.down("ArrowRight");
+            await slider.blur();
+            await phone.keyboard.down("ArrowRight");
+            await phone.keyboard.up("ArrowRight");
+            await phone.click("#undoSeek");
+            await phone.locator("#notice").filter({ hasText: "no seek to undo" }).waitFor();
+            assert.equal(controls.length, 1);
+            await phone.close();
             announce(name);
         } else {
             // A different Plex library has different tokens and item IDs.

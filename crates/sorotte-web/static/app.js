@@ -541,7 +541,9 @@ function loadCopy(item, copy) {
     const transcoding = Boolean(copy.plex && ["720", "1080"].includes(quality));
     // A file-only copy belongs to the room and the peers sharing that
     // video, independently of the name or privacy of our own file.
-    const fileOnly = playlist.length ? null : { room: identity.room, peers: fileEvidence() };
+    const fileOnly = playlist.length ? null : {
+        room: identity.room, hosts: call("bindFile", { hosts: sharedFiles().map(([name]) => name) }),
+    };
     openMedia({ ...copy, quality, transcoding, fileOnly, roomKey: item?.key,
         url: copy.file ? URL.createObjectURL(copy.file) : copy.url });
 }
@@ -640,11 +642,9 @@ function fileEvidence() {
     return sharedFiles().map(([name, peer]) => [name, JSON.stringify(peer.file)]);
 }
 
-function sameFileHost(binding) {
-    const current = new Map(fileEvidence());
-    return binding.room === identity.room && (binding.peers.length
-        ? binding.peers.some(([name, file]) => current.get(name) === file)
-        : !current.size);
+function sameFileHost(binding, reconnect = false) {
+    return binding.room === identity.room && (binding.hosts
+        ? call("sameFileHost", { reconnect }) : !sharedFiles().length);
 }
 
 function roomTarget() {
@@ -1034,6 +1034,14 @@ function handle(message) {
         if (el("roomsDialog").open) showRooms();
     }
     if (message.refresh) requestRoster();
+    if (message.fileChanged) {
+        // Set.user can precede List. Fence the gesture and pending pickers
+        // immediately, then resolve against the fresh roster.
+        haveRoster = false;
+        invalidateSelection({ keepListUndo: true });
+        cancelLookup();
+        if (player.selection?.fileOnly) retireMedia("");
+    }
     if (message.users) {
         haveRoster = true;
         members = new Map(Object.entries(message.users));
@@ -1063,7 +1071,7 @@ function handle(message) {
         if (haveRoster && resumeCopy.clock) {
             message.playback = resumeCopy.clock;
             resumeCopy = null;
-            if (sameFileHost(player.selection.fileOnly)) {
+            if (sameFileHost(player.selection.fileOnly, true)) {
                 mediaEvents().attach(player.selection);
                 shareMedia();
             } else {
@@ -1342,17 +1350,15 @@ el("back").onclick = () => skip(-seekStep());
 el("ahead").onclick = () => skip(seekStep());
 const scrubber = el("position");
 let scrubGeneration;
-function invalidateSelection() {
+function invalidateSelection({ keepListUndo = false } = {}) {
+    if (!keepListUndo) el("undoList").disabled = true;
     awaitingRoster = null;
     ++selectionGeneration;
-    el("undoList").disabled = true;
+    if (scrubGeneration != null) scrubber.value = currentTime();
     dragging = false;
     remoteDuration = 0;
 }
-function beginScrub() {
-    scrubGeneration = selectionGeneration;
-}
-scrubber.onpointerdown = scrubber.onkeydown = beginScrub;
+scrubber.onpointerdown = () => { scrubGeneration = selectionGeneration; };
 scrubber.onpointercancel = () => { dragging = false; scrubGeneration = undefined; };
 scrubber.oninput = () => {
     scrubGeneration ??= selectionGeneration;
@@ -1388,13 +1394,24 @@ el("full").onclick = async () => {
         else await el("stage").requestFullscreen();
     } catch { note("Fullscreen is unavailable in this browser."); }
 };
+// A held key can emit many changes. When the slider disappears during
+// a roster refresh, the same key can even become a page-level shortcut.
+const heldControls = new Map();
+document.addEventListener("keyup", event => heldControls.delete(event.key));
 document.addEventListener("keydown", event => {
-    if (!connected() || (!remote && !player.media) || document.querySelector("dialog[open]") || event.altKey || event.ctrlKey || event.metaKey ||
-        event.target.closest("input,button,select,a")) return;
+    const slider = event.target === scrubber;
+    if (!connected() || (!remote && !player.media) || document.querySelector("dialog[open]") ||
+        event.altKey || event.ctrlKey || event.metaKey || (!slider && event.target.closest("input,button,select,a"))) return;
+    if (![" ", "ArrowLeft", "ArrowRight"].includes(event.key) &&
+        !(slider && ["ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key))) return;
+    if (!event.repeat) heldControls.set(event.key, selectionGeneration);
+    if (heldControls.get(event.key) !== selectionGeneration) return event.preventDefault();
+    if (slider) {
+        scrubGeneration = selectionGeneration;
+        return;
+    }
     if (event.key === " ") toggle();
-    else if (event.key === "ArrowLeft") skip(-seekStep());
-    else if (event.key === "ArrowRight") skip(seekStep());
-    else return;
+    else skip(event.key === "ArrowLeft" ? -seekStep() : seekStep());
     event.preventDefault();
 });
 

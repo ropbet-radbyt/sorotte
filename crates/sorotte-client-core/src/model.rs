@@ -56,6 +56,7 @@ pub struct ServerCapabilities {
 pub struct RoomState {
     pub(crate) name: Option<String>,
     pub(crate) users: BTreeMap<String, ClientUserView>,
+    pub(crate) file_hosts: BTreeMap<String, sorotte_protocol::file_privacy::FileEvidence>,
     pub(crate) participant_status_capabilities: BTreeMap<String, bool>,
     pub(crate) list_position_snapshots: BTreeMap<String, f64>,
     pub(crate) media_match_peer_tiers: BTreeMap<String, MediaMatchTier>,

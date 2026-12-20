@@ -42,6 +42,14 @@ impl std::fmt::Debug for ServerSharedFile {
 }
 
 impl ServerSharedFile {
+    pub(crate) fn evidence(&self) -> sorotte_protocol::file_privacy::FileEvidence {
+        sorotte_protocol::file_privacy::FileEvidence::new(
+            self.name.as_deref(),
+            self.size.as_ref().map(ServerFileSize::to_value),
+            self.duration,
+        )
+    }
+
     pub(crate) fn to_wire_value(&self, include_media_match: bool) -> Value {
         let mut fields: serde_json::Map<String, Value> = self.extra.clone().into_iter().collect();
         if let Some(name) = &self.name {

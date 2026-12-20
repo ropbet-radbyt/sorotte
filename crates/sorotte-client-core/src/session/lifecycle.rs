@@ -312,13 +312,19 @@ impl ClientSession {
         }
     }
 
-    pub(super) fn queue_playlist_index_reset_intent(&mut self, pause_before_sync: bool) {
+    // Also used for a new file-only video. It invalidates pending controls
+    // without manufacturing a playlist selection or resetting the room clock.
+    pub(super) fn retire_playback_controls(&mut self) {
         self.model.playlist.last_seek_position_before_manual_seek = None;
         self.model.playlist.playback_reset_generation = self
             .model
             .playlist
             .playback_reset_generation
             .wrapping_add(1);
+    }
+
+    pub(super) fn queue_playlist_index_reset_intent(&mut self, pause_before_sync: bool) {
+        self.retire_playback_controls();
         let room = self.model.room.name.clone();
         let base_transport_revision = room.as_deref().and_then(|room| {
             self.model

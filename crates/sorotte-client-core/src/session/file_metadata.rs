@@ -79,59 +79,8 @@ impl ClientSession {
             .and_then(|username| self.user_file_name(username))
     }
 
-    pub(super) fn hex_value(byte: u8) -> Option<u8> {
-        match byte {
-            b'0'..=b'9' => Some(byte - b'0'),
-            b'a'..=b'f' => Some(byte - b'a' + 10),
-            b'A'..=b'F' => Some(byte - b'A' + 10),
-            _ => None,
-        }
-    }
-
-    pub(super) fn percent_decode_lossy(input: &str) -> String {
-        let bytes = input.as_bytes();
-        let mut decoded = Vec::with_capacity(bytes.len());
-        let mut index = 0;
-
-        while index < bytes.len() {
-            if bytes[index] == b'%'
-                && index + 2 < bytes.len()
-                && let (Some(high), Some(low)) = (
-                    Self::hex_value(bytes[index + 1]),
-                    Self::hex_value(bytes[index + 2]),
-                )
-            {
-                decoded.push((high << 4) | low);
-                index += 3;
-                continue;
-            }
-            decoded.push(bytes[index]);
-            index += 1;
-        }
-
-        String::from_utf8_lossy(&decoded).into_owned()
-    }
-
     pub(super) fn strip_filename_for_compare(filename: &str, strip_url: bool) -> String {
-        let decoded_filename = Self::percent_decode_lossy(filename);
-        let normalized_name = if strip_url {
-            let last_segment = decoded_filename
-                .rsplit('/')
-                .next()
-                .unwrap_or(&decoded_filename);
-            Self::percent_decode_lossy(last_segment)
-        } else {
-            decoded_filename
-        };
-        normalized_name
-            .chars()
-            .filter(|ch| {
-                !matches!(
-                    ch,
-                    '-' | '~' | '_' | '.' | '[' | ']' | '(' | ')' | ':' | ' '
-                )
-            })
-            .collect()
+        sorotte_protocol::file_privacy::strip_filename_for_compare(filename, strip_url)
     }
 
     pub(super) fn privacy_hashes_match(
@@ -147,30 +96,20 @@ impl ClientSession {
             || left_hash == right_hash
     }
 
-    pub(super) fn is_web_url(filename: &str) -> bool {
-        let filename = filename.trim_start();
-        filename
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
-            || filename
-                .get(..8)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
-    }
-
     pub(super) fn is_plex_uri(filename: &str) -> bool {
         is_plex_playlist_uri(filename)
     }
 
     pub(super) fn is_url(filename: &str) -> bool {
-        Self::is_web_url(filename)
+        sorotte_protocol::file_privacy::is_web_url(filename)
     }
 
     pub(super) fn hash_filename_for_compare(filename: &str) -> String {
-        lowercase_hex(Sha256::digest(filename.as_bytes()))[..12].to_owned()
+        sorotte_protocol::file_privacy::privacy_hash(filename)
     }
 
     pub(super) fn hash_filesize_for_compare(filesize_raw: &str) -> String {
-        lowercase_hex(Sha256::digest(filesize_raw.as_bytes()))[..12].to_owned()
+        sorotte_protocol::file_privacy::privacy_hash(filesize_raw)
     }
 
     pub(super) fn filename_with_privacy_mode(

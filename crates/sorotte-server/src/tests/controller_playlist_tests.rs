@@ -2011,3 +2011,128 @@ fn file_end_requires_a_playing_member_at_the_longest_boundary_and_expires_with_t
         );
     }
 }
+
+#[test]
+fn paused_file_replacement_expires_queued_controls_and_publishes_the_new_revision() {
+    for case in [
+        "switch",
+        "masked-switch",
+        "privacy",
+        "extra-copy",
+        "withdraw-after-clear",
+    ] {
+        let mut runtime = completion_room();
+        let file = r#"{"Set":{"file":{"name":"One.webm","size":100,"duration":50}}}"#;
+        if case == "withdraw-after-clear" {
+            runtime.handle_line_fanout("alice", file).unwrap();
+        }
+        let cleared = runtime
+            .handle_line_fanout("alice", r#"{"Set":{"playlistChange":{"files":[]}}}"#)
+            .unwrap();
+        acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&cleared));
+        runtime.room_playback_state_mut("room1").paused = true;
+        runtime.room_playback_state_mut("room1").position = 17.;
+        if case != "withdraw-after-clear" {
+            runtime.handle_line_fanout("alice", file).unwrap();
+        }
+        let scope = completion_request(&runtime,"bob")["Set"]["playlistIndex"]["sorottePlaylistCompletion"].clone();
+        let revision = scope["transportRevision"].as_u64().unwrap();
+        let queued = serde_json::json!({"State":{"playstate":{
+            "sorotteTransportRevision":revision,"sorotteQueuedTransport":scope,
+            "position":37.,"doSeek":true,"paused":true},"ignoringOnTheFly":{"client":1}}});
+        let mask = r#"{"Set":{"file":{"name":"**Hidden filename**","size":0,"duration":50}}}"#;
+        if case == "masked-switch" {
+            runtime.handle_line_fanout("alice", mask).unwrap();
+            assert_eq!(
+                runtime.transport_authority_revision_for_room("room1"),
+                Some(revision)
+            );
+        }
+        let (id, update) = match case {
+            "privacy" => ("alice", mask),
+            "extra-copy" => ("bob", file),
+            "withdraw-after-clear" => ("alice", r#"{"Set":{"file":{}}}"#),
+            _ => (
+                "alice",
+                r#"{"Set":{"file":{"name":"Two.webm","size":100,"duration":50}}}"#,
+            ),
+        };
+        let changed = case.ends_with("switch");
+        let replies = runtime.handle_line_fanout(id, update).unwrap();
+        assert_eq!(
+            runtime.transport_authority_revision_for_room("room1"),
+            Some(revision + u64::from(changed)),
+            "{case}"
+        );
+        if changed {
+            for peer in ["alice", "bob"] {
+                assert!(replies.iter().any(|r| r.client_id==peer && serde_json::from_str::<serde_json::Value>(&r.line).unwrap()["State"]["playstate"]["sorotteTransportRevision"] == revision+1), "{case} {peer}");
+            }
+        }
+        let result = runtime
+            .handle_line_fanout("bob", &queued.to_string())
+            .unwrap();
+        assert_eq!(
+            result
+                .iter()
+                .any(|r| r.line.contains("sorotteTransportRejected")),
+            changed,
+            "{case}"
+        );
+        assert_eq!(
+            runtime.room_playback_state("room1").position,
+            if changed { 17. } else { 37. },
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn delayed_completion_after_the_endpoint_survives_privacy_or_an_equivalent_copy_leaving() {
+    for case in [
+        "mask",
+        "withdraw",
+        "withdraw-longest",
+        "switch",
+        "pause",
+        "seek",
+    ] {
+        let mut runtime = completion_room();
+        runtime.room_playlist_state_mut("room1").files.clear();
+        runtime.room_playlist_state_mut("room1").index = None;
+        for name in ["alice", "bob"] {
+            let duration = if name == "bob" && case == "withdraw-longest" {
+                45
+            } else {
+                50
+            };
+            let file = serde_json::json!({"Set":{"file":{"name":"One.webm","size":100,"duration":duration}}});
+            runtime.handle_line_fanout(name, &file.to_string()).unwrap();
+        }
+        runtime.room_playback_state_mut("room1").position = 54.;
+        let scope=completion_request(&runtime,"bob")["Set"]["playlistIndex"]["sorottePlaylistCompletion"].clone();
+        let update = match case {
+            "mask" => r#"{"Set":{"file":{"name":"One.webm","duration":50,"size":0}}}"#,
+            "switch" => r#"{"Set":{"file":{"name":"Two.webm","duration":50,"size":100}}}"#,
+            "pause" => r#"{"State":{"playstate":{"paused":true,"position":54}}}"#,
+            "seek" => r#"{"State":{"playstate":{"paused":false,"position":14,"doSeek":true}}}"#,
+            _ => r#"{"Set":{"file":{}}}"#,
+        };
+        let replies = runtime.handle_line_fanout("alice", update).unwrap();
+        acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&replies));
+        let end = serde_json::json!({"State":{"playstate":{
+            "sorotteTransportRevision":scope["transportRevision"],"sorotteFileCompletion":scope,
+            "position":50.,"doSeek":false,"paused":true}}});
+        runtime.handle_line_fanout("bob", &end.to_string()).unwrap();
+        let admitted = matches!(case, "mask" | "withdraw");
+        assert_eq!(
+            runtime.room_participant_status_scopes["room1"].terminal, admitted,
+            "{case}"
+        );
+        if admitted {
+            let clock = runtime.room_playback_state("room1");
+            assert!(clock.paused);
+            assert_eq!(clock.position, 50.);
+        }
+    }
+}

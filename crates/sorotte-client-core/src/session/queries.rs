@@ -93,6 +93,15 @@ impl ClientSession {
             .map(|user| user.file.is_some())
     }
 
+    /// Evidence from a peer's current file-only announcement, independent
+    /// of the local copy and of changes to the peer's disclosure settings.
+    pub fn file_host(
+        &self,
+        username: &str,
+    ) -> Option<&sorotte_protocol::file_privacy::FileEvidence> {
+        self.model.room.file_hosts.get(username)
+    }
+
     pub fn user_file_name(&self, username: &str) -> Option<&str> {
         self.model
             .room

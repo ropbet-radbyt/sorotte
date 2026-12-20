@@ -378,6 +378,7 @@ pub struct ServerSession {
     pub version: String,
     pub capabilities: ServerClientCapabilities,
     pub(crate) file: Option<ServerSharedFile>,
+    pub(crate) file_evidence: Option<sorotte_protocol::file_privacy::FileEvidence>,
 }
 
 #[derive(Debug, thiserror::Error)]

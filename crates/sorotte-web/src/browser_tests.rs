@@ -1268,3 +1268,101 @@ fn an_unconfirmed_file_boundary_needs_an_explicit_seek_or_legacy_decoder_end() {
         assert_eq!(sample["paused"], supported);
     }
 }
+
+#[test]
+fn file_only_undo_and_pending_commands_follow_the_host_across_set_and_list() {
+    for case in ["copy", "mask", "set", "list", "queued", "roundtrip"] {
+        join();
+        let roster = |name: &str, copy: &str| {
+            receive(json!({"List":{"Movies":{
+                "Host":{"file":{"name":name,"size":123,"duration":50}},
+                "Viewer":{"file":{"name":copy,"duration":50}}
+            }}}))
+        };
+        let announce = |name: &str| {
+            receive(json!({"Set":{"user":{"Host":{"room":{"name":"Movies"},
+            "file":{"name":name,"duration":50,"size":0}}}}}))
+        };
+        let seek = |position| {
+            call(json!({"op":"transport","position":position,"seek":true,"roomTime":true,"now":1.}))
+        };
+        roster("One", "Local");
+        receive(
+            json!({"State":{"playstate":{"position":11.,"paused":true,"sorotteTransportRevision":3}}}),
+        );
+        seek(22.);
+        if case == "queued" {
+            seek(37.);
+            assert_eq!(announce("Two")["fileChanged"], true);
+        }
+        let accepted = receive(
+            json!({"State":{"playstate":{"position":22.,"paused":true,"doSeek":true,
+            "setBy":"Viewer","sorotteTransportRevision":4,"sorotteAcceptedTransportBase":3,"sorotteAcceptedSeek":22.},
+            "ignoringOnTheFly":{"client":1,"server":2}}}),
+        );
+        assert!(
+            !accepted["reply"]
+                .to_string()
+                .contains("sorotteQueuedTransport")
+        );
+        match case {
+            "copy" => assert!(roster("One", "Alternate")["fileChanged"].is_null()),
+            "mask" => assert!(announce("**Hidden filename**")["fileChanged"].is_null()),
+            "list" => assert_eq!(roster("Two", "Local")["fileChanged"], true),
+            "set" | "roundtrip" => {
+                announce("**Hidden filename**");
+                assert_eq!(announce("Two")["fileChanged"], true);
+                if case == "roundtrip" {
+                    assert_eq!(announce("One")["fileChanged"], true);
+                }
+            }
+            _ => {}
+        }
+        receive(
+            json!({"State":{"playstate":{"position":4.,"paused":true,"doSeek":true,
+            "setBy":"Host","sorotteTransportRevision":5}}}),
+        );
+        let undo = call(json!({"op":"undoSeek","now":1.}));
+        if matches!(case, "copy" | "mask") {
+            assert_eq!(undo[0]["State"]["playstate"]["position"], 11., "{case}");
+        } else {
+            assert_eq!(undo["error"], "There is no seek to undo.", "{case}");
+        }
+    }
+}
+
+#[test]
+fn file_copy_reconnect_needs_consistent_evidence_from_an_original_host() {
+    for (new_name, duration, expected) in [
+        ("One", None, true),
+        ("**Hidden filename**", Some(50), true),
+        ("**Hidden filename**", None, false),
+        ("Two", Some(50), false),
+        ("One", Some(60), false),
+    ] {
+        join();
+        receive(
+            json!({"List":{"Movies":{"Host":{"file":{"name":"One","size":123,"duration":50}}}}}),
+        );
+        assert_eq!(
+            call(json!({"op":"bindFile","hosts":["Departed","Host"]})),
+            1
+        );
+        assert_eq!(call(json!({"op":"sameFileHost","reconnect":false})), true);
+        call(json!({"op":"retry","attempt":1}));
+        call(json!({"op":"join","name":"Viewer","room":"Movies","reconnect":true}));
+        receive(json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5"}}));
+        receive(
+            json!({"List":{"Movies":{"Other":{"file":{"name":"One","size":123,"duration":50}}}}}),
+        );
+        assert_eq!(call(json!({"op":"sameFileHost","reconnect":true})), false);
+        receive(
+            json!({"List":{"Movies":{"Host":{"file":{"name":new_name,"size":0,"duration":duration}}}}}),
+        );
+        assert_eq!(
+            call(json!({"op":"sameFileHost","reconnect":true})),
+            expected,
+            "{new_name} {duration:?}"
+        );
+    }
+}

@@ -7,6 +7,7 @@ use sorotte_secret::SecretValue;
 mod chat;
 mod codec;
 mod envelope;
+pub mod file_privacy;
 mod hello;
 mod list;
 mod message;

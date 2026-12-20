@@ -558,6 +558,7 @@ impl ServerRuntime {
                 version: version.to_owned(),
                 capabilities: capabilities.clone(),
                 file: None,
+                file_evidence: None,
             },
         )?;
         let mut replacement_outbound = Vec::new();
@@ -607,6 +608,7 @@ impl ServerRuntime {
                 version: version.to_owned(),
                 capabilities: capabilities.clone(),
                 file: None,
+                file_evidence: None,
             },
         );
         // Membership itself is represented in participant snapshots even
@@ -801,36 +803,58 @@ impl ServerRuntime {
             && playback.transport_revision != 0
     }
 
-    // An ordinary paused clock has no EOF in flight. Withdrawing the
-    // previous row's file after a clear must not stale a fresh room seek.
+    // A Set.file replacement is a playback boundary even on a paused
+    // clock. Joining with another copy or changing disclosure is not.
     fn file_change_retires_playback(
         &self,
-        session: &ServerSession,
+        session: &mut ServerSession,
         file: Option<&ServerSharedFile>,
     ) -> bool {
         let room = &session.room;
-        if session.file.as_ref() == file
-            || self
-                .room_playlists
-                .get(room)
-                .is_some_and(|list| !list.files.is_empty())
+        if self
+            .room_playlists
+            .get(room)
+            .is_some_and(|list| !list.files.is_empty())
         {
+            session.file_evidence = None;
             return false;
         }
-        let clock = self.room_playback_state(room);
         let ended = self
             .room_participant_status_scopes
             .get(room)
             .is_some_and(|s| s.terminal);
-        if session.file.is_some() {
-            return ended || !clock.paused;
+        let Some(file) = file else {
+            // A withdrawal after a playlist clear has no file-only authority.
+            // Another player at the same boundary can still finish the video.
+            if session.file_evidence.take().is_none() {
+                return false;
+            }
+            let length = session
+                .file
+                .as_ref()
+                .map_or(0., |f| f.duration.unwrap_or_default());
+            return !self.sessions.values().any(|peer| {
+                peer.room == *room
+                    && peer.username != session.username
+                    && peer
+                        .file
+                        .as_ref()
+                        .is_some_and(|f| f.duration.unwrap_or_default() + 0.001 >= length)
+            });
+        };
+        if session
+            .file_evidence
+            .get_or_insert_default()
+            .observe(file.evidence())
+        {
+            return true;
         }
-        // Another player can open a copy of the ended video. Only a
-        // longer duration disproves the existing boundary.
+        // An additional copy can only disprove an already confirmed end
+        // by revealing a longer duration.
         ended
             && file
-                .and_then(|f| f.duration)
-                .is_some_and(|d| d > clock.position + 0.001)
+                .duration
+                .is_some_and(|d| d > self.room_playback_state(room).position + 0.001)
     }
 
     // A file-only room has no selected row. Only a player sharing media
@@ -1216,6 +1240,7 @@ impl ServerRuntime {
                         now_seconds,
                     );
                     session.room = new_room_name;
+                    session.file_evidence = session.file.as_ref().map(ServerSharedFile::evidence);
                     self.sessions.insert(client_id.to_owned(), session.clone());
                     emit_server_lifecycle_transition(
                         "PLAYLIST-LOSE-AUTHORITY-001",
@@ -1351,7 +1376,9 @@ impl ServerRuntime {
                     let Some(file_update) = file.take() else {
                         continue;
                     };
-                    if self.file_change_retires_playback(&session, file_update.as_ref()) {
+                    let retired =
+                        self.file_change_retires_playback(&mut session, file_update.as_ref());
+                    if retired {
                         self.advance_transport_authority_revision(&session.room);
                     }
                     session.file = file_update.clone();
@@ -1381,6 +1408,15 @@ impl ServerRuntime {
                         );
                         outbound_messages
                             .push(DirectedProtocolMessage::new(peer_client, file_message));
+                    }
+                    if retired {
+                        // Pair the new announcement with its revision, subject
+                        // to outstanding correction acknowledgements.
+                        let now = self.current_time_seconds();
+                        let clock = self.room_playback_state_at(&session.room, now);
+                        for peer in self.clients_in_room(&session.room) {
+                            outbound_messages.extend(self.room_clock_update(&peer, &clock, now));
+                        }
                     }
                 }
                 "controllerAuth" => {
@@ -1599,6 +1635,16 @@ impl ServerRuntime {
                                 canonical_index,
                             )
                         };
+                        if playlist_changed && new_files.is_empty() {
+                            session.file_evidence = None;
+                            for peer in self
+                                .sessions
+                                .values_mut()
+                                .filter(|peer| peer.room == session.room)
+                            {
+                                peer.file_evidence = None;
+                            }
+                        }
                         let transaction_identities = [
                             ("playlist-epoch", playlist_epoch),
                             ("membership-epoch", self.client_room_join_order(client_id)),

@@ -37,6 +37,12 @@ enum Request {
     Publish {
         file: Option<Media>,
     },
+    BindFile {
+        hosts: Vec<String>,
+    },
+    SameFileHost {
+        reconnect: bool,
+    },
     Ready,
     InlinePassword {
         room: String,
@@ -198,6 +204,8 @@ pub(crate) struct Browser {
     controller_destination: Option<String>,
     switching_to: Option<String>,
     switch_clock: Option<Message>,
+    // The user's private copy can survive the socket, unlike the roster.
+    bound_hosts: Vec<(String, sorotte_protocol::file_privacy::FileEvidence)>,
     forward_delay: f64,
     last_heartbeat: f64,
 }
@@ -216,6 +224,7 @@ impl Default for Browser {
             controller_destination: None,
             switching_to: None,
             switch_clock: None,
+            bound_hosts: Vec::new(),
             forward_delay: 0.0,
             last_heartbeat: 0.0,
         }
@@ -322,7 +331,9 @@ impl Browser {
                 let delay = self.runtime.drain_reconnect_requests().first().copied();
                 // Preserve the desktop session's pending readiness intent and
                 // reconnect token. A new socket owns a fresh command ledger.
-                let (session, _, _) = std::mem::take(self).runtime.into_parts();
+                let previous = std::mem::take(self);
+                self.bound_hosts = previous.bound_hosts;
+                let (session, _, _) = previous.runtime.into_parts();
                 self.runtime = ClientRuntime::new(
                     session,
                     DirectPlayback::default(),
@@ -490,12 +501,34 @@ impl Browser {
                     "gate":self.runtime.player().barrier_phase(session)
                 })
             }
+            Request::BindFile { hosts } => {
+                self.bound_hosts.clear();
+                for name in hosts {
+                    if let Some(evidence) = session.file_host(&name) {
+                        self.bound_hosts.push((name, evidence.clone()));
+                    }
+                }
+                json!(self.bound_hosts.len())
+            }
+            Request::SameFileHost { reconnect } => {
+                let mut found = false;
+                for (name, before) in &self.bound_hosts {
+                    if let Some(current) = session.file_host(name) {
+                        if before.conflicts(current) {
+                            return Some(json!(false));
+                        }
+                        found |= !reconnect || before.confirms(current);
+                    }
+                }
+                json!(found)
+            }
             Request::InlinePassword { room } => {
                 json!(ClientSession::room_has_inline_password(&room))
             }
             Request::BeginSwitch { room } => {
                 // Retire the old player and its outstanding control receipts
                 // before the wire can address a different membership.
+                self.bound_hosts.clear();
                 self.switching_to = Some(room);
                 self.switch_clock = None;
                 self.viewer = crate::Viewer::default();
@@ -924,6 +957,12 @@ impl Browser {
                 .ok()?;
         }
         let session = self.runtime.session();
+        if reset != session.playlist_playback_reset_generation()
+            && (matches!(&frame, Message::List(_))
+                || matches!(&frame, Message::Set(m) if m.set.user.is_some() && m.set.playlist_index.is_none() && m.set.playlist_change.is_none()))
+        {
+            event["fileChanged"] = json!(true);
+        }
         if self.switching_to.is_some()
             || matches!(frame, Message::Hello(_))
             || old_room.as_deref() != session.room()
@@ -1080,9 +1119,9 @@ impl Browser {
                 event["canControl"] = json!(session.local_can_control());
                 let mut users = serde_json::Map::new();
                 for name in session.usernames_in_room(session.room()?) {
-                    let file = session.user_file_name(&name).map(|filename| {
+                    let file = (session.user_has_file(&name) == Some(true)).then(|| {
                         json!({
-                            "name": filename,
+                            "name": session.user_file_name(&name).unwrap_or_default(),
                             "size": session.user_file_size(&name).and_then(|s| s.as_u64()),
                             "duration": session.user_file_duration(&name),
                         })

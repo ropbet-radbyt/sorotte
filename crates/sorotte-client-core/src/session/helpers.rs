@@ -391,6 +391,7 @@ impl ClientSession {
 
     pub(super) fn update_local_room(&mut self, room_name: String) {
         if self.model.room.name.as_deref() != Some(room_name.as_str()) {
+            self.model.room.file_hosts.clear();
             // Transport revisions are monotonic only inside one room
             // membership. A room can disappear and later be recreated with a
             // fresh counter, so the first snapshot in a successor membership
@@ -636,6 +637,9 @@ impl ClientSession {
         };
 
         if previous_room != room_name {
+            if previous_room.is_some() {
+                self.model.room.file_hosts.remove(username);
+            }
             self.model.room.participant_statuses.remove(username);
             self.model.room.participant_status_receipts.remove(username);
             if self.model.connection.username.as_deref() == Some(username) {
@@ -757,6 +761,7 @@ impl ClientSession {
 
     pub(super) fn remove_user(&mut self, username: &str) {
         self.model.room.users.remove(username);
+        self.model.room.file_hosts.remove(username);
         self.model.room.media_match_peer_tiers.remove(username);
         self.model
             .room
