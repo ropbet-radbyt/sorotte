@@ -4346,7 +4346,9 @@ fn legacy_players_discard_unrelated_or_premature_ends_without_a_clock_guard() {
 #[test]
 fn scoped_native_eof_waits_for_room_time_and_rechecks_a_late_copy_or_seek() {
     for (index, name) in [(0, "episode1.mkv"), (2, "episode3.mkv")] {
-        for mode in ["offset", "longer", "seek", "pause"] {
+        for mode in [
+            "offset", "longer", "seek", "pause", "raise", "same", "lower",
+        ] {
             let mut runtime = natural_completion_playlist_runtime(index, name);
             let crate::ConnectionPhase::Active(caps) = &mut runtime.session.model.connection.phase
             else {
@@ -4375,6 +4377,35 @@ fn scoped_native_eof_waits_for_room_time_and_rechecks_a_late_copy_or_seek() {
                     .unwrap()
             );
             assert!(runtime.has_pending_natural_playback_completion());
+            if matches!(mode, "raise" | "same" | "lower") {
+                // Lowering an offset to exactly the physical boundary
+                // still leaves the same attempt at EOF.
+                for offset in match mode {
+                    "raise" => [12., 15.],
+                    "same" => [10., 10.],
+                    _ => [15., 10.],
+                } {
+                    let changed = runtime.local_playback_offset_seconds() != offset;
+                    assert_eq!(
+                        runtime
+                            .set_local_playback_offset_seconds(
+                                offset,
+                                unix_wall_clock_time_seconds()
+                            )
+                            .unwrap(),
+                        changed
+                    );
+                    assert_eq!(runtime.local_playback_offset_seconds(), offset);
+                    assert!(runtime.has_pending_natural_playback_completion());
+                    assert!(
+                        !runtime
+                            .player
+                            .commands
+                            .iter()
+                            .any(|action| matches!(action, PlayerCommand::SetPosition(_)))
+                    );
+                }
+            }
             let mut boundary = 240.;
             if mode == "longer" {
                 boundary = 246.;

@@ -112,6 +112,7 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
     /// reconciliation. No transport command goes to the room.
     pub fn set_direct_offset(&mut self, seconds: f64) {
         if seconds.is_finite() && self.local_playback_offset_seconds() != seconds {
+            self.invalidate_pending_natural_playback_completion();
             self.commit_local_offset(seconds);
         }
     }

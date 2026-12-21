@@ -798,8 +798,20 @@ where
         actions: &[ClientRuntimeAction],
         causal_state: Option<StatePayload>,
     ) -> Result<(), PlayerError> {
+        // At a retained EOF the old room pause still owns the final
+        // frame. Moving mpv before the new seek is admitted lets a late
+        // correction drag it back there. Apply the accepted target once,
+        // just like a remote rewind. Native gestures have already moved.
+        let wait_for_room = !actions.is_empty()
+            && causal_state.is_some()
+            && self.session.confirmed_playback_end()
+            && self.session.local_can_control() == Some(true);
         let result = self
-            .dispatch_runtime_actions_with_causal_tracking(actions)
+            .dispatch_runtime_actions_with_causal_tracking(if wait_for_room {
+                &[]
+            } else {
+                actions
+            })
             .and_then(|()| {
                 let Some(state) = causal_state else {
                     return Ok(());
@@ -808,8 +820,11 @@ where
                 self.control
                     .emit_causal_state(state.clone())
                     .map_err(client_effect_player_error)?;
-                self.playback_coordination
-                    .record_emitted_local_transport(&self.session, &state);
+                self.playback_coordination.record_emitted_local_transport(
+                    &self.session,
+                    &state,
+                    !wait_for_room,
+                );
                 Ok(())
             });
         match result {

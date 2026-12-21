@@ -66,7 +66,7 @@ fn sparse_player_deltas_keep_offset_positions_ranges_and_real_observation_clocks
         .latest_observation
         .as_ref()
         .unwrap();
-    assert_eq!(after.position_seconds, Some(10.0));
+    assert_eq!(after.position_seconds, None);
     assert_eq!(
         after.seekable_ranges,
         Some(vec![PlayerSeekableRange::new(12.0, 22.0)])
@@ -107,7 +107,7 @@ fn sparse_player_deltas_keep_offset_positions_ranges_and_real_observation_clocks
         .unwrap();
     assert_eq!(
         fixture.runtime.session().local_position_seconds(),
-        Some(10.0),
+        None,
         "a positionless update cannot restore the previous offset coordinates"
     );
     assert_eq!(
@@ -213,7 +213,13 @@ fn local_offset_keeps_heartbeat_and_later_seek_in_room_coordinates() {
             .is_empty()
     );
 
+    assert!(fixture.runtime.run_state_sync_heartbeat_with_ping(false));
+    assert!(fixture.take_response().playstate.is_none());
     fixture.queue_observation(true, 5.0);
+    fixture
+        .runtime
+        .drain_player_transport_coordination(1.2)
+        .unwrap();
     assert!(fixture.runtime.run_state_sync_heartbeat_with_ping(false));
     let heartbeat = fixture.take_response();
     let playstate = heartbeat
@@ -340,5 +346,71 @@ fn transport_reconnect_preserves_local_offset() {
     assert_eq!(
         fixture.runtime.session().local_position_seconds(),
         Some(2.0)
+    );
+}
+
+#[test]
+fn offset_waits_for_new_coordinates_on_both_outbound_paths() {
+    for offset in [-8., 8.] {
+        for dont_slow in [false, true] {
+            let mut fixture = SeekFixture::new();
+            let frame = || {
+                StatePayload::new().with_playstate(
+                    PlaystatePayload::new()
+                        .with_position(18.)
+                        .with_paused(true)
+                        .with_do_seek(false)
+                        .with_transport_revision(34),
+                )
+            };
+            fixture.reconcile(frame());
+            fixture.queue_observation(true, 18.);
+            let runtime = &mut fixture.runtime;
+            assert!(
+                runtime
+                    .set_local_playback_offset_seconds(offset, 1.4)
+                    .unwrap()
+            );
+            assert!(runtime.run_state_sync_heartbeat_with_ping(dont_slow));
+            assert!(fixture.take_response().playstate.is_none());
+
+            // An in-flight position observed on the old side of the seek
+            // can arrive after command acceptance.
+            fixture.queue_observation(true, 18.);
+            assert!(fixture.reconcile(frame()).playstate.is_none());
+            fixture.queue_observation(true, 18. + offset);
+            let settled = fixture.reconcile(frame()).playstate.unwrap();
+            assert_eq!(settled.position, Some(18.));
+            assert_ne!(settled.do_seek, Some(true));
+        }
+    }
+}
+
+#[test]
+fn offset_in_flight_preserves_explicit_transport_and_newer_authority() {
+    for paused in [false, true] {
+        let mut fixture = SeekFixture::with_paused(paused);
+        let runtime = &mut fixture.runtime;
+        assert!(runtime.set_local_playback_offset_seconds(5., 1.1).unwrap());
+        assert!(runtime.run_set_paused(!paused).unwrap());
+        assert!(runtime.run_state_sync_heartbeat_with_ping(false));
+        let change = fixture.take_response().playstate.unwrap();
+        assert_eq!(change.paused, Some(!paused));
+        assert_eq!(change.transport_revision().unwrap(), Some(34));
+        assert_ne!(change.do_seek, Some(true));
+    }
+    let mut fixture = SeekFixture::new();
+    fixture
+        .runtime
+        .set_local_playback_offset_seconds(5., 1.1)
+        .unwrap();
+    let command = fixture.emit_seek();
+    assert_eq!(command.playstate.unwrap().position, Some(11.));
+    fixture.queue_observation(true, 16.);
+    fixture.reconcile(fixture.echo());
+    assert!(fixture.runtime.run_state_sync_heartbeat_with_ping(false));
+    assert_eq!(
+        fixture.take_response().playstate.unwrap().position,
+        Some(11.)
     );
 }

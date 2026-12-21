@@ -319,6 +319,7 @@ pub(crate) struct ClientPlaystate {
     // Absent on older servers. A present null denotes a rejected seek.
     accepted_seek: Option<Option<f64>>,
     accepted_transport_base: Option<u64>,
+    pub(crate) ended: bool,
     pub(crate) position: Option<f64>,
     pub(crate) paused: Option<bool>,
     pub(crate) do_seek: Option<bool>,
@@ -862,6 +863,11 @@ fn normalize_client_state_payload_with_participant_status(
         playstate: state.playstate.map(|playstate| {
             let transport_revision = playstate.transport_revision().unwrap_or(Some(0));
             ClientPlaystate {
+                ended: playstate
+                    .extra
+                    .get(sorotte_protocol::SOROTTE_PLAYLIST_ENDED)
+                    .and_then(Value::as_bool)
+                    == Some(true),
                 accepted_transport_base: playstate
                     .extra
                     .get(sorotte_protocol::SOROTTE_ACCEPTED_TRANSPORT_BASE)

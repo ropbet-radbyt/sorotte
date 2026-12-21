@@ -112,7 +112,7 @@ fn captured_correction_requires_unchanged_intent_scope_and_admitted_room_state()
                 "the corrected seek must no longer hold or rebase a later Play/Pause"
             );
         } else {
-            assert!(owner.rejected_local_seek.is_none(), "{change}");
+            assert!(owner.local_seek_to_apply.is_none(), "{change}");
             assert_eq!(owner.unacknowledged_local_seek, pending, "{change}");
         }
     }
@@ -158,7 +158,7 @@ fn correction_authority_expires_when_room_revision_or_identity_changes() {
             !owner.local_seek_correction_is_current(&fixture.runtime.session),
             "{change} must retire the old physical correction"
         );
-        assert!(owner.rejected_local_seek.is_none(), "{change}");
+        assert!(owner.local_seek_to_apply.is_none(), "{change}");
     }
 }
 

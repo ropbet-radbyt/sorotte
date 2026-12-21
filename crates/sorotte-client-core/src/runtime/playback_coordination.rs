@@ -262,6 +262,7 @@ pub(crate) struct RuntimePlaybackCoordination {
     shared_playlist_sync_disabled: bool,
     latest_observation: Option<PlayerTransportObservation>,
     latest_position_observation: Option<LocalPositionObservation>,
+    awaiting_offset_position: bool,
     participant_status_evidence_times: ParticipantStatusEvidenceTimes,
     adapter_clock_offset_seconds: Option<f64>,
     last_external_now_seconds: Option<f64>,
@@ -274,7 +275,7 @@ pub(crate) struct RuntimePlaybackCoordination {
     unacknowledged_local_seek: Option<PendingLocalTransportEcho>,
     unacknowledged_local_seek_position_confirmed: bool,
     unacknowledged_local_seek_position: Option<LocalPositionObservation>,
-    rejected_local_seek: Option<(PendingLocalTransportEcho, u64)>,
+    local_seek_to_apply: Option<(PendingLocalTransportEcho, u64)>,
     pending_remote_pause_observation: Option<PlayerCommandRegistration>,
     local_transport_counter_high_watermark: Option<PendingLocalTransportEcho>,
     last_local_pause_intent_stage_accepted: Option<bool>,
@@ -395,12 +396,13 @@ impl RuntimePlaybackCoordination {
         self.last_technical_readiness_fingerprint = None;
         self.latest_observation = None;
         self.latest_position_observation = None;
+        self.awaiting_offset_position = false;
         self.participant_status_evidence_times = ParticipantStatusEvidenceTimes::default();
         self.desired_generation = None;
         self.desired_fingerprint = None;
         self.pending_local_pause_intent = None;
         self.pending_local_transport_echo = None;
-        self.rejected_local_seek = None;
+        self.local_seek_to_apply = None;
         self.clear_unacknowledged_local_seek();
         self.pending_remote_pause_observation = None;
         self.last_local_pause_intent_stage_accepted = None;
@@ -500,6 +502,7 @@ impl RuntimePlaybackCoordination {
         self.prepared_playlist_selection = None;
         self.latest_observation = None;
         self.latest_position_observation = None;
+        self.awaiting_offset_position = false;
         self.participant_status_evidence_times = ParticipantStatusEvidenceTimes::default();
         self.transport_telemetry_observed = false;
         self.last_transport_telemetry_received_at_seconds = None;
@@ -538,7 +541,7 @@ impl RuntimePlaybackCoordination {
             self.desired_fingerprint = None;
             self.pending_local_pause_intent = None;
             self.pending_local_transport_echo = None;
-            self.rejected_local_seek = None;
+            self.local_seek_to_apply = None;
             self.clear_unacknowledged_local_seek();
             self.pending_remote_pause_observation = None;
             self.last_local_pause_intent_stage_accepted = None;
@@ -650,6 +653,7 @@ impl RuntimePlaybackCoordination {
         self.last_technical_readiness_fingerprint = None;
         self.latest_observation = None;
         self.latest_position_observation = None;
+        self.awaiting_offset_position = false;
         self.participant_status_evidence_times = ParticipantStatusEvidenceTimes::default();
         self.adapter_clock_offset_seconds = None;
         self.last_external_now_seconds = None;
@@ -663,7 +667,7 @@ impl RuntimePlaybackCoordination {
         self.participant_status_owner_clock_invalidated = false;
         self.pending_local_pause_intent = None;
         self.pending_local_transport_echo = None;
-        self.rejected_local_seek = None;
+        self.local_seek_to_apply = None;
         self.clear_unacknowledged_local_seek();
         self.pending_remote_pause_observation = None;
         self.last_local_pause_intent_stage_accepted = None;
@@ -935,7 +939,7 @@ impl RuntimePlaybackCoordination {
         self.connection_generation = self.connection_generation.saturating_add(1).max(1);
         self.clear_unacknowledged_local_seek();
         self.pending_remote_pause_observation = None;
-        self.rejected_local_seek = None;
+        self.local_seek_to_apply = None;
         self.participant_status.next_participant_status_sequence = 0;
         self.participant_status.last_participant_status_fingerprint = None;
         self.participant_status

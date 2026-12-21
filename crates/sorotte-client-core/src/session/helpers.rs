@@ -31,6 +31,15 @@ impl ClientSession {
         {
             return;
         }
+        // Like the completion receipt this belongs to one playback
+        // occurrence. Only an accepted revision can grant or revoke replay.
+        self.model.playlist.confirmed_end_revision = playstate.transport_revision.filter(|_| {
+            playstate.ended
+                && playstate.paused == Some(true)
+                && playstate
+                    .position
+                    .is_some_and(|end| end.is_finite() && end > 0.)
+        });
         // Only an accepted clock can reopen a completion. An edit also
         // needs the server's proof that the same occurrence survived.
         if let Some(mut sent) = self.model.playlist.completion
@@ -148,6 +157,14 @@ impl ClientSession {
         current_gate_holds_play: Option<bool>,
     ) -> Vec<ClientRuntimeAction> {
         let effective_paused = self.effective_local_paused_state(now_seconds);
+        // A revisioned room command still needs a causal effect when
+        // the player already reports the requested state. The gate and
+        // cache checks below decide whether Play can take effect.
+        let room_change = self.current_room_transport_revision().is_some()
+            && self.current_room_playstate().and_then(|state| state.paused) == Some(!paused)
+            && self.local_can_control() == Some(true);
+        let player_requires_play_command = effective_paused || (room_change && !paused);
+
         // Cache starvation can stop playback while mpv's durable `pause`
         // property remains false. Treat that as paused for Toggle and deferred
         // Play decisions, but never as proof that an explicit/system pause has
@@ -155,13 +172,14 @@ impl ClientSession {
         // observation can swallow Pause while the player is already advancing
         // again.
         let player_requires_pause_command = !effective_paused
+            || (room_change && paused)
             || (self.model.playback.local_paused_for_cache == Some(true)
                 && self.model.playback.local_paused != Some(true));
         if self.model.connection.username.is_none() || !self.server_readiness_supported() {
             let player_state_change_required = if paused {
                 player_requires_pause_command
             } else {
-                effective_paused
+                player_requires_play_command
             };
             if !player_state_change_required {
                 return Vec::new();
@@ -263,7 +281,7 @@ impl ClientSession {
             // controller's Play is an ordinary transport transition. Legacy
             // instaplay readiness predicates do not govern V2 authority.
             self.model.playback.local_paused = Some(false);
-            let mut actions = effective_paused
+            let mut actions = player_requires_play_command
                 .then_some(ClientRuntimeAction::SetPaused(false))
                 .into_iter()
                 .collect::<Vec<_>>();
@@ -297,7 +315,7 @@ impl ClientSession {
         {
             self.model.playback.last_paused_on_leave_at_seconds = None;
             self.model.playback.local_paused = Some(false);
-            let mut actions = effective_paused
+            let mut actions = player_requires_play_command
                 .then_some(ClientRuntimeAction::SetPaused(false))
                 .into_iter()
                 .collect::<Vec<_>>();
@@ -308,7 +326,7 @@ impl ClientSession {
         }
 
         self.model.playback.local_paused = Some(false);
-        let mut actions = effective_paused
+        let mut actions = player_requires_play_command
             .then_some(ClientRuntimeAction::SetPaused(false))
             .into_iter()
             .collect::<Vec<_>>();

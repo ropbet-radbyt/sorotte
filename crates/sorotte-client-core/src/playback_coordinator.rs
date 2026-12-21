@@ -1824,12 +1824,8 @@ impl PlaybackCoordinator {
 
     pub(crate) fn shift_local_player_timeline(&mut self, delta_seconds: f64) {
         if let Some(observed) = self.observed.as_mut() {
-            observed.position_seconds = observed
-                .position_seconds
-                .map(|position| (position + delta_seconds).max(0.0));
-            if let Some(sample) = observed.position_sample.as_mut() {
-                sample.position_seconds = (sample.position_seconds + delta_seconds).max(0.0);
-            }
+            observed.position_seconds = None;
+            observed.position_sample = None;
             observed.seekable_window = observed
                 .seekable_window
                 .map(|(start, end)| (start + delta_seconds, end + delta_seconds));

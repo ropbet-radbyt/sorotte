@@ -286,6 +286,7 @@ impl ClientSession {
         self.model.playlist.received_first_index = false;
         self.model.playlist.selection_start = None;
         self.model.playlist.completion = None;
+        self.model.playlist.confirmed_end_revision = None;
         self.model.playlist.pending_index_reset_pause_before_sync = None;
         self.model.playlist.pending_index_reset_room = None;
         self.model
@@ -317,6 +318,7 @@ impl ClientSession {
     // without manufacturing a playlist selection or resetting the room clock.
     pub(super) fn retire_playback_controls(&mut self) {
         self.model.playlist.completion = None;
+        self.model.playlist.confirmed_end_revision = None;
         self.model.playlist.last_seek_position_before_manual_seek = None;
         self.model.playlist.playback_reset_generation = self
             .model

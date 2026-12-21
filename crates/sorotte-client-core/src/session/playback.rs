@@ -1,6 +1,19 @@
 use super::*;
 
 impl ClientSession {
+    pub(crate) fn confirmed_playback_end(&self) -> bool {
+        self.model.playlist.confirmed_end_revision.is_some()
+            && self.model.playlist.confirmed_end_revision == self.current_room_transport_revision()
+    }
+
+    // Only an explicit Play on the accepted terminal pause means replay.
+    // Ordinary samples, physical EOF and manual near-end pauses never do.
+    pub(super) fn play_restarts_selection(&self, pause: Option<bool>) -> bool {
+        pause == Some(false)
+            && self.confirmed_playback_end()
+            && self.local_can_control() == Some(true)
+    }
+
     pub(crate) fn terminal_playstate(&self, position: f64) -> PlaystatePayload {
         self.with_current_transport_revision(
             PlaystatePayload::new()

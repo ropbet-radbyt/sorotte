@@ -338,7 +338,13 @@ fn run_connected_session_branch_runtime_steps(
             outcome.map_err(|error| ("synchronize room pause state", error.into()))?;
         }
         match event {
-            ConnectedSessionEvent::InboundMessage(_) => {
+            // Preparing needs an explicit pause to establish playability.
+            // Otherwise receiving a packet is not an unpause attempt.
+            // The compatibility check assumes a player already playing.
+            ConnectedSessionEvent::InboundMessage(_)
+                if runtime.readiness_gate_holds_current_playback()
+                    || runtime.session().local_paused() == Some(false) =>
+            {
                 runtime
                     .run_readiness_unpause_attempt(
                         now_seconds,
@@ -364,7 +370,8 @@ fn run_connected_session_branch_runtime_steps(
                     )
                     .map_err(|error| ("advance autoplay", error.into()))?;
             }
-            ConnectedSessionEvent::PlayerCoordinationTick
+            ConnectedSessionEvent::InboundMessage(_)
+            | ConnectedSessionEvent::PlayerCoordinationTick
             | ConnectedSessionEvent::LocalInput { .. } => {}
         }
         if matches!(

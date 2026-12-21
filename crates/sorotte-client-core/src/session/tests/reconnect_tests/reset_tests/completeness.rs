@@ -104,6 +104,7 @@ struct PlaylistResetProjection {
     received_first_list: bool,
     received_first_index: bool,
     completion: Option<crate::model::CompletionReceipt>,
+    confirmed_end_revision: Option<u64>,
     selection_start: Option<sorotte_protocol::PlaylistStart>,
     pending_index_reset_pause_before_sync: Option<bool>,
     pending_index_reset_room: Option<String>,
@@ -159,6 +160,7 @@ impl PlaylistResetProjection {
             received_first_list: playlist.received_first_list,
             received_first_index: playlist.received_first_index,
             completion: playlist.completion,
+            confirmed_end_revision: playlist.confirmed_end_revision,
             selection_start: playlist.selection_start,
             pending_index_reset_pause_before_sync: playlist.pending_index_reset_pause_before_sync,
             pending_index_reset_room: playlist.pending_index_reset_room.clone(),
@@ -829,6 +831,7 @@ fn seed_playlist_state(session: &mut ClientSession, seed: u64) {
     playlist.shuffle_nonce = 307 + seed;
     playlist.received_first_list = true;
     playlist.received_first_index = true;
+    playlist.confirmed_end_revision = Some(307 + seed);
     playlist.completion = Some(crate::model::CompletionReceipt {
         position: 42.,
         revision: seed,

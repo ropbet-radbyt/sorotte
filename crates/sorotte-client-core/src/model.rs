@@ -527,6 +527,7 @@ pub(crate) struct CompletionReceipt {
 #[derive(Default)]
 pub struct PlaylistState {
     pub(crate) completion: Option<CompletionReceipt>,
+    pub(crate) confirmed_end_revision: Option<u64>,
     pub(crate) rooms: BTreeMap<String, RoomPlaylistView>,
     pub(crate) pending: Option<RoomPlaylistView>,
     pub(crate) pending_remote_revision: u64,

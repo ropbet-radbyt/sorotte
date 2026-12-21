@@ -8,7 +8,6 @@ pub struct DirectPlayback {
     ping: ClientPingMetrics,
     pending: Option<DirectTransport>,
     last_receipt: Option<TransportReceipt>,
-    terminal_revision: Option<u64>,
     pending_file_end: Option<PendingFileEnd>,
     remote_start_phase: Option<sorotte_protocol::PlaybackBarrierPhase>,
 }
@@ -81,7 +80,7 @@ impl DirectPlayback {
         } else {
             position
         };
-        if self.confirmed_end(session) && target >= clock {
+        if session.confirmed_playback_end() && target >= clock {
             return clock;
         }
         session.room_seek_target(target)
@@ -95,11 +94,6 @@ impl DirectPlayback {
                     .current_room_playstate()
                     .and_then(|state| state.paused)
             })
-    }
-
-    fn confirmed_end(&self, session: &ClientSession) -> bool {
-        self.terminal_revision.is_some()
-            && self.terminal_revision == session.current_room_transport_revision()
     }
 
     /// A decoder can supply replay evidence on older servers. A remote
@@ -131,7 +125,7 @@ impl DirectPlayback {
             && local_end.is_some_and(|end| {
                 end > 0. && clock >= end && session.duration_can_complete_selection(end)
             });
-        if file_only && resume && !legacy_replay && !self.confirmed_end(session) {
+        if file_only && resume && !legacy_replay && !session.confirmed_playback_end() {
             let boundary = session.selection_end_position(0.);
             if boundary > 0. && clock >= boundary {
                 return None;
@@ -204,13 +198,6 @@ impl DirectPlayback {
         now: f64,
     ) -> Vec<ProtocolMessage> {
         let before = session.current_room_playstate_receipt_sequence();
-        let terminal = state.playstate.as_ref().is_some_and(|p| {
-            p.paused == Some(true)
-                && p.extra
-                    .get(sorotte_protocol::SOROTTE_PLAYLIST_ENDED)
-                    .and_then(Value::as_bool)
-                    == Some(true)
-        });
         let remote_start_phase = state.playstate.as_ref().and_then(|p| {
             if p.paused != Some(true) {
                 return None;
@@ -243,11 +230,6 @@ impl DirectPlayback {
         );
         if session.current_room_playstate_receipt_sequence() != before {
             self.remote_start_phase = remote_start_phase;
-            self.terminal_revision = if terminal {
-                session.current_room_transport_revision()
-            } else {
-                None
-            };
         }
         if !ping_requested {
             reply.ping = None;
@@ -360,7 +342,7 @@ impl DirectPlayback {
         let previous = state.and_then(|p| p.paused);
         // Use the accepted endpoint, never the duration of an alternate
         // copy. A clamped skip must not replace replay or seek undo history.
-        let ended = previous == Some(true) && self.confirmed_end(session);
+        let ended = previous == Some(true) && session.confirmed_playback_end();
         if ended
             && seek
             && pause.is_none()
@@ -370,7 +352,7 @@ impl DirectPlayback {
         {
             return messages;
         }
-        let replay = ended && !seek && pause == Some(false);
+        let replay = !seek && session.play_restarts_selection(pause);
         let position = if replay { 0. } else { position };
         let change = pause.filter(|&value| Some(value) != previous);
         // Stay paused answers Ask Controller through the same readiness

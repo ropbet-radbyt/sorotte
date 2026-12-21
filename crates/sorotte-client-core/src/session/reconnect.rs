@@ -541,12 +541,14 @@ impl ClientSession {
                 received_at_seconds,
             );
 
-            let seeked = seeked && seek_anchor.is_none();
-            let position = self.transport_command_position(
-                reconciled_local_position,
-                local_pause_mutation_intent.map(|intent| intent.paused),
-                seeked,
-            );
+            let pause = local_pause_mutation_intent.map(|intent| intent.paused);
+            let replay = self.play_restarts_selection(pause);
+            let seeked = replay || (seeked && seek_anchor.is_none());
+            let position = if replay {
+                0.
+            } else {
+                self.transport_command_position(reconciled_local_position, pause, seeked)
+            };
             let mut playstate = PlaystatePayload::new()
                 .with_position(position)
                 .with_paused(reconciled_local_paused);

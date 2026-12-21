@@ -300,7 +300,13 @@ fn cli_offset_probe(command: &str) -> (f64, f64, Vec<Value>) {
         panic!("ordinary input must run");
     };
     let mut user_offset = 0.0;
-    assert!(run_planned_local_runtime_action(&mut runtime, &mut user_offset, now, action).unwrap());
+    let emitted =
+        run_planned_local_runtime_action(&mut runtime, &mut user_offset, now, action).unwrap();
+    assert_eq!(
+        emitted,
+        command != "offset 0",
+        "an unchanged offset must be a no-op"
+    );
     let mut wire = Vec::new();
     while let Some(pending) = runtime.pending_protocol_line().unwrap() {
         let line = pending.line().to_owned();
@@ -347,7 +353,8 @@ fn explicit_seek_changes_room() {
 
 #[test]
 fn zero_offset_keeps_room_position() {
-    let (physical, canonical, _) = cli_offset_probe("offset 0");
+    let (physical, canonical, wire) = cli_offset_probe("offset 0");
+    assert!(wire.is_empty());
     assert_eq!(physical, 0.0);
     assert_eq!(canonical, 0.0);
 }

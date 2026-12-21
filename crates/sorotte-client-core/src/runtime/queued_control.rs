@@ -87,8 +87,11 @@ where
                 .control
                 .queue_connection_scoped_causal_state(state.clone());
             if queued {
-                self.playback_coordination
-                    .record_emitted_local_transport(&self.session, &state);
+                self.playback_coordination.record_emitted_local_transport(
+                    &self.session,
+                    &state,
+                    false,
+                );
                 // Advisory status must retain its independent coalescing and
                 // cancellation rules across room/media changes. Never freeze
                 // it inside a reliable transport command.
@@ -133,11 +136,20 @@ where
     }
 
     fn outbound_state_sync_position_seconds_for_pause_mutation(
-        &self,
+        &mut self,
         now_seconds: f64,
         dont_slow_down_with_me: bool,
         has_local_pause_mutation_intent: bool,
     ) -> Option<f64> {
+        // A held final frame and an outstanding local-only move are
+        // neither room clock samples nor implicit seeks. Keep deliberate
+        // Play/Pause available at the accepted room position.
+        if self.pending_natural_playback_completion.is_some()
+            || self.awaiting_local_offset_position(now_seconds)
+        {
+            return has_local_pause_mutation_intent
+                .then(|| self.local_offset_room_position_at(now_seconds));
+        }
         self.outbound_state_sync_position_seconds(now_seconds, dont_slow_down_with_me)
             .or_else(|| {
                 has_local_pause_mutation_intent.then_some(())?;

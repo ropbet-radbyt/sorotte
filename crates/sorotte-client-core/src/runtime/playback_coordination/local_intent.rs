@@ -880,16 +880,17 @@ where
         }
 
         let gate_holds = self.readiness_gate_holds_current_playback();
-        let controller_can_own_v2_transport = self.session.server_readiness_v2_supported()
-            && self.session.local_can_control().unwrap_or(false)
-            && !gate_holds;
+        let controller_can_play = self.native_play_can_control_room()
+            && !self
+                .playback_coordination
+                .has_active_local_pause_intent(false, &self.session);
         let pause_correction_cause = self
             .playback_coordination
             .cause_for_coordinator_command(CoordinatorPlayerCommand::SetPaused(true));
         let native_promotion_allowed = matches!(
             pause_correction_cause,
             PlayerCommandCause::ReadinessGateHold | PlayerCommandCause::RemoteRoomSynchronization
-        ) && (gate_holds || controller_can_own_v2_transport);
+        ) && (gate_holds || controller_can_play);
         let promoted = if native_promotion_allowed {
             self.confirm_pending_native_player_play(PlayerInteractionSurface::NativePlayerControl)?
         } else {
@@ -1013,21 +1014,36 @@ where
         }
     }
 
+    // An ordinary room has the same transport controls with or without
+    // readiness. Legacy instaplay and Preparing retain their own policy.
+    fn native_play_can_control_room(&self) -> bool {
+        (!self.session.server_readiness_supported() || self.session.server_readiness_v2_supported())
+            && self.session.local_can_control() == Some(true)
+            && !self.readiness_gate_holds_current_playback()
+            && !self.session.has_pending_playlist_index_reset_intent()
+            && self.session.local_paused_for_cache() != Some(true)
+            && !matches!(
+                self.session.current_room_playstate_authority(),
+                Some(RoomPlaystateAuthority::ServerBufferingPolicy { .. })
+            )
+    }
+
     pub(super) fn dispatch_native_player_readiness_action(
         &mut self,
         action: NativePlayerAction,
         surface: PlayerInteractionSurface,
     ) -> Result<(), PlayerError> {
         let paused = action == NativePlayerAction::Pause;
-        let readiness_v2_supported = self.session.server_readiness_v2_supported();
-        let controller_can_own_v2_transport = readiness_v2_supported
-            && self.session.local_can_control().unwrap_or(false)
-            && !self.readiness_gate_holds_current_playback();
-        if !readiness_v2_supported || controller_can_own_v2_transport {
-            // Rooms without coordinated start still need a short transport overlay while the
-            // canonical self-echo is in flight. Readiness V2 uses the same
-            // overlay only after the classifier proves an authorized native
-            // gesture outside the exact Preparing gate.
+        let owns_transport = if paused {
+            !self.session.server_readiness_v2_supported()
+                || (self.session.local_can_control() == Some(true)
+                    && !self.readiness_gate_holds_current_playback())
+        } else {
+            self.native_play_can_control_room()
+                || (self.session.server_readiness_supported()
+                    && !self.session.server_readiness_v2_supported())
+        };
+        if owns_transport {
             self.playback_coordination
                 .stage_local_pause_intent(paused, &self.session);
             if let Some(intent) = &mut self.playback_coordination.pending_local_pause_intent {

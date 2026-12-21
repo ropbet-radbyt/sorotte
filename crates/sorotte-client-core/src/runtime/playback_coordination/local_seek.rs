@@ -16,7 +16,7 @@ impl RuntimePlaybackCoordination {
     pub(crate) fn clear_local_transport_echo(&mut self) {
         self.retire_local_transport_echo();
         self.clear_unacknowledged_local_seek();
-        self.rejected_local_seek = None;
+        self.local_seek_to_apply = None;
     }
 
     fn retire_local_transport_echo(&mut self) {
@@ -28,14 +28,14 @@ impl RuntimePlaybackCoordination {
 
     pub(super) fn local_seek_correction_is_current(&mut self, session: &ClientSession) -> bool {
         let current = self
-            .rejected_local_seek
+            .local_seek_to_apply
             .as_ref()
             .is_some_and(|(seek, revision)| {
                 self.local_transport_scope_matches(seek, session)
                     && session.current_room_transport_revision() == Some(*revision)
             });
         if !current {
-            self.rejected_local_seek = None;
+            self.local_seek_to_apply = None;
         }
         current
     }
@@ -110,10 +110,11 @@ impl RuntimePlaybackCoordination {
         if self.pending_local_transport_echo.as_ref() == Some(&candidate.seek) {
             self.retire_local_transport_echo();
         }
-        // setBy names the last controller, including this client when its
-        // newer seek was rejected. It is not proof that the seek succeeded.
-        if corrected {
-            self.rejected_local_seek = Some((candidate.seek, candidate.revision));
+        // setBy alone cannot prove the player already moved. Both a
+        // corrected seek and a server-confirmed replay need a physical
+        // seek, even when this client is the named controller.
+        if corrected || !candidate.seek.seek_already_applied {
+            self.local_seek_to_apply = Some((candidate.seek, candidate.revision));
         }
     }
 
@@ -141,6 +142,7 @@ impl RuntimePlaybackCoordination {
         &mut self,
         session: &ClientSession,
         state: &StatePayload,
+        seek_already_applied: bool,
     ) {
         let (Some(room), Some(username), Some(local_media_generation), Some(receipt)) = (
             session.room(),
@@ -179,6 +181,7 @@ impl RuntimePlaybackCoordination {
             local_media_generation,
             connection_generation: self.connection_generation,
             receipt,
+            seek_already_applied,
             position_observation_fence: self
                 .latest_position_observation
                 .map(|position| position.last_actual_position_observed_at_seconds),
@@ -386,6 +389,7 @@ pub(crate) struct PendingLocalTransportEcho {
     local_media_generation: u64,
     connection_generation: u64,
     pub(super) receipt: TransportReceipt,
+    seek_already_applied: bool,
     position_observation_fence: Option<f64>,
 }
 

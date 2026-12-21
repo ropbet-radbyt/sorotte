@@ -4,6 +4,7 @@ mod offset_progress;
 
 mod correction_authority;
 mod local_offset;
+mod room_play;
 
 fn native_delta(fixture: &mut SeekFixture, phase: PlayerTransportPhase, position: f64) {
     fixture.sequence += 1;
@@ -226,7 +227,7 @@ fn rejected_seek_is_corrected_even_when_canonical_state_names_the_local_user() {
                     fixture
                         .runtime
                         .playback_coordination
-                        .rejected_local_seek
+                        .local_seek_to_apply
                         .is_some()
                 );
                 fixture.emit_seek();
@@ -234,7 +235,7 @@ fn rejected_seek_is_corrected_even_when_canonical_state_names_the_local_user() {
                     fixture
                         .runtime
                         .playback_coordination
-                        .rejected_local_seek
+                        .local_seek_to_apply
                         .is_none(),
                     "a new seek must not inherit an earlier correction"
                 );
@@ -472,7 +473,7 @@ fn an_older_pause_frame_cannot_replace_the_predecessor_of_a_newer_command() {
         fixture
             .runtime
             .playback_coordination
-            .record_emitted_local_transport(&fixture.runtime.session, &older_frame);
+            .record_emitted_local_transport(&fixture.runtime.session, &older_frame, true);
         assert_eq!(
             fixture
                 .runtime
@@ -1856,7 +1857,7 @@ fn malformed_or_unversioned_emitted_states_cannot_arm_seek_correlation() {
         fixture
             .runtime
             .playback_coordination
-            .record_emitted_local_transport(&fixture.runtime.session, &state);
+            .record_emitted_local_transport(&fixture.runtime.session, &state, true);
         assert!(
             fixture
                 .runtime

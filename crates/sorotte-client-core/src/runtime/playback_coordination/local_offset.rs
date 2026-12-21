@@ -26,12 +26,10 @@ fn shift_transport_snapshot(transport: &mut PlayerTransportSnapshot, delta: f64)
 
 impl RuntimePlaybackCoordination {
     fn shift_local_player_timeline(&mut self, delta: f64) {
-        // Re-express retained evidence without manufacturing observation clocks.
-        // The next real sample will describe the newly requested physical seek.
+        // Ranges describe the same file. A sample taken before the move
+        // cannot describe the decoder after it, even in new coordinates.
         if let Some(observation) = self.latest_observation.as_mut() {
-            observation.position_seconds = observation
-                .position_seconds
-                .map(|position| shifted_position(position, delta));
+            observation.position_seconds = None;
             if let Some(ranges) = observation.seekable_ranges.as_mut() {
                 for range in ranges {
                     *range = range.shifted(delta);
@@ -41,9 +39,8 @@ impl RuntimePlaybackCoordination {
                 .known_live_seekable_window
                 .map(|range| range.shifted(delta));
         }
-        if let Some(position) = self.latest_position_observation.as_mut() {
-            position.position_seconds = shifted_position(position.position_seconds, delta);
-        }
+        self.latest_position_observation = None;
+        self.awaiting_offset_position = true;
         self.coordinator.shift_local_player_timeline(delta);
     }
 }
@@ -100,6 +97,9 @@ where
                 "local playback offset must be finite".to_owned(),
             ));
         }
+        if offset_seconds == self.local_playback_offset_seconds {
+            return Ok(false);
+        }
         // Consume preceding physical samples in their original coordinates.
         self.drain_ordered_player_events(now_seconds)?;
         let room_position = self.local_offset_room_position_at(now_seconds);
@@ -109,31 +109,57 @@ where
                 "local playback offset exceeds the player timeline".to_owned(),
             ));
         }
-        self.interrupt_playback_recovery(now_seconds)?;
-        self.player_mut().set_position(player_target.max(0.0))?;
+        // A decoder parked at its own end need not emit another EOF.
+        // Only moving it back into the file retires this physical proof.
+        let held = self
+            .pending_natural_playback_completion
+            .as_ref()
+            .is_some_and(|end| {
+                end.completed_file
+                    .as_ref()
+                    .and_then(|file| file.duration_seconds)
+                    .is_some_and(|duration| player_target >= duration)
+                    && (end.selection.matches_current(&self.session)
+                        || end.selection.awaiting_moved_index(&self.session))
+            });
+        if !held {
+            self.interrupt_playback_recovery(now_seconds)?;
+            self.player_mut().set_position(player_target.max(0.0))?;
+            self.invalidate_pending_natural_playback_completion();
+        }
         self.commit_local_offset(offset_seconds);
         Ok(true)
     }
 
+    /// The adapter can still deliver pre-command positions after a seek.
+    /// Resume publishing only once a fresh sample agrees with the current
+    /// room trajectory (including any more recent explicit seek).
+    pub(in crate::runtime) fn awaiting_local_offset_position(&mut self, now_seconds: f64) -> bool {
+        if !self.playback_coordination.awaiting_offset_position {
+            return false;
+        }
+        if let Some(position) = self.projected_local_position_at(now_seconds)
+            && self
+                .playback_coordination
+                .coordinator
+                .position_matches_target(position, self.local_offset_room_position_at(now_seconds))
+        {
+            self.playback_coordination.awaiting_offset_position = false;
+        }
+        self.playback_coordination.awaiting_offset_position
+    }
+
     pub(super) fn commit_local_offset(&mut self, offset_seconds: f64) {
-        self.invalidate_pending_natural_playback_completion();
         let delta = self.local_playback_offset_seconds - offset_seconds;
         self.local_playback_offset_seconds = offset_seconds;
-        // Sparse later deltas merge into this retained transport snapshot.
-        // Keep its coordinates aligned without changing its observation clocks.
-        shift_transport_snapshot(&mut self.ordered_player_events.transport, delta);
+        let transport = &mut self.ordered_player_events.transport;
+        transport.position_seconds = SnapshotField::Unavailable;
+        shift_transport_snapshot(transport, delta);
         self.playback_coordination
             .shift_local_player_timeline(delta);
-        self.session.model.playback.local_position = self
-            .session
-            .model
-            .playback
-            .local_position
-            .map(|position| shifted_position(position, delta));
+        self.session.model.playback.local_position = None;
         if let Some(update) = self.pending_player_playback_telemetry_updates.back_mut() {
-            update.position_seconds = update
-                .position_seconds
-                .map(|position| shifted_position(position, delta));
+            update.position_seconds = None;
         }
     }
 
