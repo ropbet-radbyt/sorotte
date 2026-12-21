@@ -365,9 +365,10 @@ async function playlistFixture(url) {
     await installEditDelay(first);
     const edits = [], reports = new Map();
     const row = (page, index) => page.locator("#items button").nth(index);
-    const current = (page, name) => page.waitForFunction(name =>
+    const current = (page, name, preparing = false) => page.waitForFunction(({ name, preparing }) =>
         document.querySelector('#items button[aria-current="true"]')?.textContent.endsWith(name) &&
-        document.querySelector("#title").textContent === name && !document.querySelector("#toggle").disabled, name);
+        document.querySelector("#title").textContent === name && document.querySelector("#toggle").disabled === preparing,
+    { name, preparing });
     for (const page of [first, second]) {
         page.setDefaultTimeout(6000);
         page.on("pageerror", e => errors.push(e.message));
@@ -456,11 +457,12 @@ async function playlistFixture(url) {
     await first.click("#preferences .primary");
     await row(first, 0).click();
     for (const page of [first, second]) {
-        await current(page, "One.webm");
+        await current(page, "One.webm", true);
         await page.getByText("Waiting for viewers", {exact:true}).waitFor();
         await page.click("#ready");
     }
     for (const page of [first, second]) {
+        await current(page, "One.webm");
         await until("coordinated start", () => page.evaluate(() => document.querySelector("video").currentTime > 0.4));
         await until("observed playback ack", () => reports.get(page)?.some(s => s.sorottePlaybackBarrierV1?.started));
         assert(reports.get(page).some(s => s.sorotteReadinessV2?.technical));
@@ -670,11 +672,25 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await editor.waitForSelector("#toggle:enabled");
             await local.waitForSelector("#items button[aria-current=true]");
             await local.locator("#people").filter({ hasText: "Past.webm" }).waitFor({ state: "attached" });
+            // This host never changes any disclosed metadata. Clearing
+            // the playlist must retire its old publication and allow it
+            // to share the identical file again, even without a withdrawal.
+            announce(name);
+            await local.locator("#people").filter({ hasText: name }).waitFor({ state: "attached" });
             await editor.fill("#message", "/delete 1");
             await editor.press("#message", "Enter");
             await local.waitForSelector("#items button", { state: "detached" });
             await local.getByRole("button", { name: "Open videos" }).waitFor();
+            await local.locator("#people").filter({ hasText: name }).waitFor({ state: "detached" });
             await editor.close();
+            announce(name);
+            await waiting(name);
+            const abandoned = await choose();
+            host.write(JSON.stringify({ Set: { file: {} } }) + "\n");
+            await local.getByRole("button", { name: "Open videos" }).waitFor();
+            await abandoned.setFiles(copy);
+            await local.locator("#notice").filter({ hasText: "selection changed" }).waitFor();
+            assert(!frames.some(m => m.Set?.playlistChange));
             announce(name);
             await waiting(name);
             const stale = await choose();
@@ -1864,6 +1880,32 @@ async function roomFixture(url, web, tcp) {
     // Play or timeout must not satisfy the coordinated-start assertion.
     await alice.click("#toggle");
     await until("room paused", async () => await paused(alice) && await mpvPaused());
+    // Keep the same physical mpv attempt at EOF. A paused rewind and
+    // one-click replay each need fresh player evidence. The second pass
+    // must also reach a confirmed room finish.
+    const atEnd = () => until("confirmed room and mpv end", async () =>
+        room?.sorottePlaylistEnded && room.paused && await mpvPaused() &&
+        await command("get_property", "eof-reached") && await time(alice) > 49);
+    const seek = async seconds => {
+        await alice.fill("#message", "/seek " + seconds);
+        await alice.press("#message", "Enter");
+        await until("both players seek to " + seconds, async () =>
+            Math.abs(await time(alice) - seconds) < 0.7 && Math.abs(await mpvTime() - seconds) < 0.7);
+    };
+    await seek(47);
+    await alice.click("#toggle");
+    await atEnd();
+    await seek(47);
+    assert(await mpvPaused());
+    await alice.click("#toggle");
+    await atEnd();
+    await alice.click("#toggle");
+    await playingTogether("replay after a second mpv finish", [alice]);
+    assert(await mpvTime() < 10);
+    await alice.click("#toggle");
+    await until("replayed room paused", async () => await paused(alice) && await mpvPaused());
+    console.log("Mixed mpv rewind, second finish and replay passed.");
+
     const next = path.join(output, "Next.webm");
     fs.copyFileSync(video, next);
     await alice.click("#settingsButton");
@@ -1872,6 +1914,8 @@ async function roomFixture(url, web, tcp) {
     await alice.setInputFiles("#moreFiles", next);
     await alice.locator("#items button").nth(1).click();
     await alice.getByText("Waiting for viewers", {exact:true}).waitFor();
+    assert(await alice.isDisabled("#position"));
+    assert(await alice.isDisabled("#toggle"));
     await until("desktop switched file", async () => (await command("get_property", "filename")) === "Next.webm");
     desktop.stdin.write("ready\n");
     if (await alice.getAttribute("#ready", "aria-pressed") !== "true") await alice.click("#ready");

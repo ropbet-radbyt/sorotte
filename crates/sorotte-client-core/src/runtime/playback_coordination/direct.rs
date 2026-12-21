@@ -38,7 +38,11 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
             .server_capabilities()
             .is_some_and(|caps| caps.file_completion)
         {
-            return self.request_direct_transport(end, false, Some(true), end);
+            let messages = self.request_direct_transport(end, false, Some(true), end);
+            if !messages.is_empty() {
+                self.session.record_submitted_end(end);
+            }
+            return messages;
         }
         let Some(scope) = self.session.playback_scope() else {
             return Vec::new();

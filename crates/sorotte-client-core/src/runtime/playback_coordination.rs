@@ -50,6 +50,7 @@ const LOCAL_PAUSE_INTENT_MISMATCH_WINDOW_SECONDS: f64 = 10.0;
 const MAX_DESYNC_POSITION_SAMPLE_AGE_SECONDS: f64 = 2.0;
 
 mod ordered_events;
+pub(super) use ordered_events::OrderedCompletionSelection;
 pub(crate) use ordered_events::OrderedPlayerEventConsumer;
 
 const PARTICIPANT_STATUS_TRANSPORT_TELEMETRY_STALE_SECONDS: f64 = 5.0;
@@ -2892,22 +2893,12 @@ where
         self.record_player_playback_projection(
             PlayerPlaybackTelemetryUpdate::default().with_paused(true),
         );
-        let (playlist_revision, playlist_index) = self
-            .session
-            .current_room_playlist()
-            .map_or((None, None), |playlist| {
-                (Some(playlist.revision), playlist.index)
-            });
-        let playlist_selection_revision = self.session.current_room_playlist_selection_revision();
-        let canonical_playlist_epoch = self.session.current_room_playlist_canonical_epoch();
         self.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
             scope: self.session.playback_scope(),
             attempt_id: None,
             media_generation: None,
-            playlist_revision,
-            playlist_selection_revision,
-            canonical_playlist_epoch,
-            playlist_index,
+            selection: OrderedCompletionSelection::capture(&self.session),
+            canonical_playlist_epoch: self.session.current_room_playlist_canonical_epoch(),
             completed_file: Some(completed_file),
             terminal_position_seconds,
         });

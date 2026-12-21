@@ -488,6 +488,24 @@ impl ClientSession {
             .copied()
     }
 
+    pub(crate) fn record_submitted_end(&mut self, position: f64) {
+        self.model.playlist.completion = self.current_room_transport_revision().map(|revision| {
+            crate::model::CompletionReceipt {
+                position,
+                revision,
+                epoch: self.current_room_playlist_canonical_epoch(),
+                retry_revision: None,
+            }
+        });
+    }
+
+    pub fn submitted_playback_end(&self) -> Option<f64> {
+        self.model
+            .playlist
+            .completion
+            .map(|receipt| receipt.position)
+    }
+
     pub fn current_room_playlist_canonical_epoch(&self) -> Option<u64> {
         self.model
             .room

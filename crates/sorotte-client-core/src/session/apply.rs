@@ -347,12 +347,13 @@ impl ClientSession {
                     playlist_change = Some((files, user, canonical_epoch, renewal));
                 }
                 ClientSetCommand::PlaylistIndex {
+                    retry,
                     start,
                     index,
                     user,
                     canonical_epoch,
                 } => {
-                    playlist_index = Some((index, user, canonical_epoch, start));
+                    playlist_index = Some((index, user, canonical_epoch, start, retry));
                 }
                 ClientSetCommand::Features {
                     username,
@@ -733,11 +734,20 @@ impl ClientSession {
                                 &playlist_change_files,
                             );
                         }
+                        // A clear ends every publication for the old playlist. The
+                        // projected files may already be empty for the local editor.
+                        let cleared = self.model.playlist.received_first_list
+                            && self.room() == Some(room_name.as_str())
+                            && !confirmed.as_ref().unwrap_or(&current_files).is_empty()
+                            && playlist_change_files.is_empty();
                         self.model.playlist.received_first_list = true;
-                        if current_room_media_changed {
+                        if current_room_media_changed || cleared {
                             self.model.room.file_hosts.clear();
                         }
-                        if current_room_media_changed && playlist_change_files.is_empty() {
+                        if cleared {
+                            for name in self.usernames_in_room(&room_name) {
+                                self.set_user_file(&name, None);
+                            }
                             self.model.playlist.last_seek_position_before_manual_seek = None;
                         }
 
@@ -783,8 +793,13 @@ impl ClientSession {
                 }
             }
 
-            if let Some((playlist_index_value, playlist_index_user, canonical_epoch, start)) =
-                playlist_index
+            if let Some((
+                playlist_index_value,
+                playlist_index_user,
+                canonical_epoch,
+                start,
+                retry,
+            )) = playlist_index
             {
                 let room_name =
                     self.resolve_room_for_playlist_update(playlist_index_user.as_deref());
@@ -867,6 +882,12 @@ impl ClientSession {
                         playlist_index_value.is_some() && canonical_epoch == Some(s.playlist_epoch)
                     });
                 }
+                if let Some(receipt) = &mut self.model.playlist.completion
+                    && let Some(retry) = retry
+                    && retry.previous_revision == receipt.revision
+                {
+                    receipt.retry_revision = Some(retry.transport_revision);
+                }
                 if should_queue_playlist_reset {
                     self.note_recent_rewind(
                         now_seconds.unwrap_or_else(unix_wall_clock_time_seconds),
@@ -927,7 +948,7 @@ impl ClientSession {
 
     // Local withdrawals take effect at publication. Even a delayed List
     // followed by our own withdrawal echo cannot retire a new attachment.
-    fn has_remote_file_host(&self) -> bool {
+    pub fn has_remote_file_host(&self) -> bool {
         self.model
             .room
             .file_hosts

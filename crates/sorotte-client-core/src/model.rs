@@ -514,8 +514,19 @@ impl ClientModel {
     }
 }
 
+// The player may stay at EOF across multiple room decisions. This receipt
+// gates a single request, separately from that physical observation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CompletionReceipt {
+    pub(crate) position: f64,
+    pub(crate) revision: u64,
+    pub(crate) epoch: Option<u64>,
+    pub(crate) retry_revision: Option<u64>,
+}
+
 #[derive(Default)]
 pub struct PlaylistState {
+    pub(crate) completion: Option<CompletionReceipt>,
     pub(crate) rooms: BTreeMap<String, RoomPlaylistView>,
     pub(crate) pending: Option<RoomPlaylistView>,
     pub(crate) pending_remote_revision: u64,

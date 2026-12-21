@@ -121,6 +121,40 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         await page.close();
     }
 
+    // Reload the same invitation twice with failed imports. Only the
+    // latest retry may restore a draft. A new visit has its own defaults.
+    {
+        const page = await newPage();
+        await page.goto(url + "/#room=Previous");
+        await page.fill("#name", "Original");
+        await page.click("#connect");
+        await page.waitForSelector("#session");
+        await page.route("**/folders.js", route => route.abort(), { times: 2 });
+        await page.reload();
+        for (const [name, room] of [["Changed", "Chosen"], ["", ""]]) {
+            await page.waitForSelector("#retryStartup");
+            await page.fill("#name", name);
+            await page.fill("#room", room);
+            await page.check("#remoteOnly");
+            await Promise.all([page.waitForEvent("domcontentloaded"), page.click("#retryStartup")]);
+            assert.equal(await page.inputValue("#name"), name);
+            assert.equal(await page.inputValue("#room"), room);
+            assert(await page.isChecked("#remoteOnly"));
+            assert(await page.isHidden("#session"));
+        }
+        await page.waitForSelector("#connect:enabled");
+        assert(await page.evaluate(() => !history.state?.lobbyRetry));
+        await page.fill("#name", "Final");
+        await page.fill("#room", "New");
+        await page.click("#connect");
+        await page.waitForSelector("#session");
+        assert.equal(await page.innerText("#roomTitle"), "New");
+        await page.reload();
+        await page.waitForSelector("#session");
+        assert.equal(await page.innerText("#roomTitle"), "New");
+        await page.close();
+    }
+
     console.log("An older editor cannot switch the active row or overwrite another addition");
     {
         const host = await guest("Edit base", "Host");
@@ -562,11 +596,17 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
 
     console.log("Personal boundaries and coordinated selection");
     const prefs = { start: "allEligible", buffering: "pauseAnyEligible", timeout: 45 };
+    async function openPreparing(page) {
+        await page.setInputFiles("#file", files("One", "Two", "Three"));
+        await page.waitForFunction(() => document.querySelector("#position:disabled")?.max > 49
+            && document.querySelector("video").readyState >= 2 && document.querySelector("#ready:enabled"));
+        assert(await page.isDisabled("#toggle"));
+    }
     const a = await guest("Policy", "Owner", prefs);
-    await open(a, "One", "Two", "Three");
+    await openPreparing(a);
     const b = await guest("Policy", "Guest", { ...prefs, offset: 3 });
     await row(b, "One");
-    await open(b, "One", "Two", "Three");
+    await openPreparing(b);
     const remote = await guest("Policy", "Clicker", {}, true);
     async function policy(n) {
         const requests = () => [a, b].flatMap(page => page.sent.map(m => m.Set?.sorottePlaybackBarrierV1));

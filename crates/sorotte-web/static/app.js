@@ -81,7 +81,6 @@ function applyPlaybackPreferences(previous) {
     }
 }
 let legacyStart, phaseTimer, resumeCopy, awaitingRoster;
-const clearedFiles = new Map();
 // Room edits and clock updates are separate WebSocket messages. The sender
 // can receive both after the other viewers have already seen the new order.
 let pendingEdit = null;
@@ -95,7 +94,7 @@ const copies = new Map();
 const roomLogs = new Map();
 const youtubeTitles = new Map();
 let reconnects = 0;
-let lookup, tracking, haveRoster = false;
+let lookup, tracking, haveRoster = false, preparing = false;
 const library = createLibrary(sourcesChanged, () => {
     endProgress();
     forgetProgress();
@@ -282,6 +281,7 @@ function hasPlaybackSource() {
 function playbackBlock() {
     if (!connected()) return "Wait for the room to connect and try again.";
     if (pendingEdit) return waitingForEdit;
+    if (preparing) return "Wait for the coordinated start before changing playback.";
     if (!canControl) return "Only a controller can change playback in this room.";
     if (!player.target || (remote && !haveRoster) || resumeCopy) return "The room is updating. Check the video and try again.";
     if (!hasPlaybackSource()) return "Wait for a player to share a video and try again.";
@@ -306,7 +306,9 @@ function setControls() {
     el("openImport").disabled = editing || !connected() || !canControl || !features.sharedPlaylists;
     el("roomsButton").disabled = !connected();
     el("retryYoutube").disabled = !connected();
-    for (const id of ["choose", "replace"]) el(id).disabled = editing || !connected();
+    for (const button of document.querySelectorAll("#choose, #replace, .plex")) {
+        button.disabled = editing || !connected() || (!playlist.length && !haveRoster);
+    }
     for (const id of ["addFiles", "addPlex", "manageList"]) el(id).disabled = editing || !connected() || !canControl;
     for (const button of el("items").querySelectorAll("button")) button.disabled = !connected() || editing || (!canControl && button.getAttribute("aria-current") !== "true");
     const blocked = Boolean(playbackBlock());
@@ -583,7 +585,7 @@ function addToRoom(sources) {
     send(message);
 }
 
-function useCopies(sources) {
+function useCopies(sources, { localOnly = false } = {}) {
     if (!connected() || !sources.length) return;
     if (pendingEdit) return note(waitingForEdit);
     if (!playlist.length) {
@@ -592,7 +594,10 @@ function useCopies(sources) {
             awaitingRoster = sources;
             return;
         }
-        if (!sharedFiles().length && !player.selection && features.sharedPlaylists) return addToRoom(sources);
+        if (!sharedFiles().length && !player.selection && features.sharedPlaylists) {
+            if (localOnly) return note("The room video changed. Use Add videos to start a playlist.");
+            return addToRoom(sources);
+        }
         const target = roomTarget();
         if (sources.length !== 1) return note("Choose one video to open as your local copy.");
         return loadCopy(target, sources[0]);
@@ -657,7 +662,7 @@ function followSelection(reset = false, previousIndex) {
 
 function sharedFiles() {
     return [...members].filter(([name, peer]) =>
-        name !== identity?.name && peer.file && !clearedFiles.has(name));
+        name !== identity?.name && peer.file);
 }
 
 function fileEvidence() {
@@ -748,7 +753,10 @@ function resolveCurrent(skipLocal = false) {
 // A file-only host can leave or change videos without a playlist event.
 function copySelection(item) {
     const owner = identity, generation = selectionGeneration;
-    const evidence = !playlist.length && haveRoster ? JSON.stringify(fileEvidence()) : null;
+    // File and Plex pickers may complete after every publisher has left.
+    // Only a gesture begun in a known empty room may start a playlist.
+    if (!playlist.length && !haveRoster) return () => false;
+    const evidence = playlist.length ? null : JSON.stringify(fileEvidence());
     return () => {
         const current = roomTarget();
         return connected() && owner === identity && generation === selectionGeneration &&
@@ -929,6 +937,10 @@ function chat(message) {
 }
 
 function handle(message) {
+    if (typeof message.preparing === "boolean") {
+        preparing = message.preparing;
+        if (joined) setControls();
+    }
     if (message.unsafeRoom) return leave("The server did not confirm the requested controlled room. Please rejoin.");
     if (message.Error && switching) {
         // Rejoin the last confirmed room to recover a fresh snapshot.
@@ -959,7 +971,6 @@ function handle(message) {
             retireMedia("");
             legacyStart = null;
             selected = null;
-            clearedFiles.clear();
             playlist = [];
             members.clear();
             el("message").value = "";
@@ -1032,11 +1043,12 @@ function handle(message) {
             invalidateSelection();
         }
         el("undoList").disabled = !message.playlist.canUndo;
-        // The last playlist copies can still be in the roster when the
-        // clear arrives. Ignore just those announcements until they change.
         if (playlist.length && !message.playlist.items.length) {
-            for (const [name, file] of fileEvidence()) clearedFiles.set(name, file);
-        } else if (message.playlist.items.length) clearedFiles.clear();
+            // Wait for the post-clear roster before deciding that a pick
+            // should start a playlist. The same host may reopen the same file.
+            haveRoster = false;
+            requestRoster();
+        }
         playlist = message.playlist.items;
         selected = message.playlist.index;
         if (message.playlist.reset || previous?.key !== playlist[selected]?.key) legacyStart = null;
@@ -1064,6 +1076,10 @@ function handle(message) {
         if (el("roomsDialog").open) showRooms();
     }
     if (message.refresh) requestRoster();
+    if (message.filePublished && !sharedFiles().length) {
+        haveRoster = false;
+        setControls();
+    }
     if (message.fileChanged) {
         // Set.user can precede List. Fence the gesture and pending pickers
         // immediately, then resolve against the fresh roster.
@@ -1075,9 +1091,6 @@ function handle(message) {
     if (message.users) {
         haveRoster = true;
         members = new Map(Object.entries(message.users));
-        for (const [name, file] of clearedFiles) {
-            if (JSON.stringify(members.get(name)?.file) !== file) clearedFiles.delete(name);
-        }
         remoteDuration = message.duration || 0;
         if (remote) setScrubRange(remoteDuration);
         const binding = player.selection?.fileOnly;
@@ -1085,7 +1098,9 @@ function handle(message) {
         if (awaitingRoster) {
             const sources = awaitingRoster;
             awaitingRoster = null;
-            useCopies(sources);
+            // A pick made without a confirmed roster cannot authorize
+            // disclosing a name, even if every publisher has since left.
+            useCopies(sources, { localOnly: true });
         }
         roster();
     }
@@ -1209,7 +1224,6 @@ function leave(error = "") {
     members.clear();
     roomLogs.clear();
     copies.clear();
-    clearedFiles.clear();
     youtubeTitles.clear();
     el("youtubeDialog").close();
     playlist = [];

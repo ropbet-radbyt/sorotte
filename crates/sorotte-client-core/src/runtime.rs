@@ -20,10 +20,8 @@ struct PendingNaturalPlaybackCompletion {
     scope: Option<sorotte_protocol::PlaybackScope>,
     attempt_id: Option<sorotte_player_api::LoadAttemptId>,
     media_generation: Option<sorotte_player_api::PlayerMediaGeneration>,
-    playlist_revision: Option<u64>,
-    playlist_selection_revision: Option<u64>,
+    selection: playback_coordination::OrderedCompletionSelection,
     canonical_playlist_epoch: Option<u64>,
-    playlist_index: Option<i64>,
     completed_file: Option<LocalFileUpdate>,
     terminal_position_seconds: Option<f64>,
 }

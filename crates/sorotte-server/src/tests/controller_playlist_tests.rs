@@ -2929,3 +2929,55 @@ fn temporary_playlist_extensions_restore_replay_only_for_the_same_paused_occurre
         );
     }
 }
+
+#[test]
+fn clear_retires_every_publication_before_the_next_snapshot_or_end_check() {
+    for isolated in [false, true] {
+        let mut runtime = completion_room();
+        runtime.isolate_rooms = isolated;
+        let old = r#"{"Set":{"file":{"name":"Past.webm","duration":50}}}"#;
+        for id in ["alice", "bob"] {
+            runtime.handle_line_fanout(id, old).unwrap();
+        }
+        let cleared = runtime
+            .handle_line_fanout("alice", r#"{"Set":{"playlistChange":{"files":[]}}}"#)
+            .unwrap();
+        for id in ["alice", "bob"] {
+            assert!(runtime.sessions[id].file.is_none());
+            assert!(runtime.sessions[id].file_evidence.is_none());
+            let snapshot = cleared
+                .iter()
+                .find(|frame| frame.client_id == id && frame.line.contains("\"List\""))
+                .unwrap();
+            assert!(!snapshot.line.contains("Past.webm"));
+        }
+        let fresh = runtime
+            .handle_line_fanout(
+                "bob",
+                r#"{"Set":{"file":{"name":"Current.webm","duration":44}}}"#,
+            )
+            .unwrap();
+        assert!(fresh.iter().any(|msg| msg.line.contains("Current.webm")));
+        let before = runtime.transport_authority_revision_for_room("room1");
+        let late = runtime
+            .handle_line_fanout("alice", r#"{"Set":{"file":{}}}"#)
+            .unwrap();
+        assert!(!late.iter().any(|msg| msg.line.contains("playstate")));
+        assert_eq!(
+            runtime.transport_authority_revision_for_room("room1"),
+            before
+        );
+        assert!(
+            runtime.list_rooms_snapshot()["room1"]["alice"]
+                .file
+                .as_ref()
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(runtime.sessions["bob"].file_evidence.is_some());
+        runtime.handle_line_fanout("alice", old).unwrap();
+        assert!(runtime.sessions["alice"].file_evidence.is_some());
+    }
+}

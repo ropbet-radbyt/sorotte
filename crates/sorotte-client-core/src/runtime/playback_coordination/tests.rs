@@ -4406,26 +4406,27 @@ fn scoped_native_eof_waits_for_room_time_and_rechecks_a_late_copy_or_seek() {
                         .run_advance_playlist_after_natural_completion()
                         .unwrap()
                 );
-                assert!(!runtime.has_pending_natural_playback_completion());
+                assert!(runtime.has_pending_natural_playback_completion());
                 assert!(runtime.control().outbound_messages().is_empty());
-                continue;
             }
             let revision = if mode == "seek" { 8 } else { 7 };
             runtime
                 .session_mut()
                 .apply_message_json(&clock(boundary, revision))
                 .unwrap();
-            assert_eq!(
+            assert!(
                 runtime
                     .run_advance_playlist_after_natural_completion()
-                    .unwrap(),
-                mode != "seek"
+                    .unwrap()
             );
             assert!(!runtime.has_pending_natural_playback_completion());
+            assert!(
+                !runtime
+                    .run_advance_playlist_after_natural_completion()
+                    .unwrap()
+            );
             let messages = runtime.control().outbound_messages();
-            if mode == "seek" {
-                assert!(messages.is_empty());
-            } else {
+            {
                 let frame = serde_json::to_value(&messages[0]).unwrap();
                 let position = if index == 0 {
                     &frame["Set"]["playlistIndex"]["sorottePlaylistCompletion"]["endPosition"]
@@ -4439,24 +4440,221 @@ fn scoped_native_eof_waits_for_room_time_and_rechecks_a_late_copy_or_seek() {
 }
 
 #[test]
+fn scoped_native_end_between_list_and_index_waits_for_the_confirmed_occurrence() {
+    for (selected, before_list) in [(0, true), (1, true), (0, false), (1, false)] {
+        let mut runtime = natural_completion_eof_race_runtime();
+        let crate::ConnectionPhase::Active(caps) = &mut runtime.session.model.connection.phase
+        else {
+            unreachable!()
+        };
+        caps.playlist_completion = true;
+        runtime.last_local_file_update =
+            Some(LocalFileUpdate::new("episode.mkv").with_duration_seconds(240.));
+        runtime.session_mut().apply_message_json(
+            r#"{"State":{"playstate":{"position":240,"paused":false,"sorotteTransportRevision":7}}}"#,
+        ).unwrap();
+        let epoch = PlayerAttachmentEpoch::new(1);
+        runtime.player.ordered_batches.push_back(ordered_batch(
+            epoch,
+            2,
+            2,
+            None,
+            vec![SequencedPlayerEvent {
+                order: PlayerEventOrder::new(epoch, 2),
+                event: PlayerEvent::LogicalPlaybackTerminal {
+                    attempt_id: LoadAttemptId::new(1),
+                    media_generation: PlayerMediaGeneration::new(1),
+                    outcome: PlayerPhysicalLoadOutcome::Ended,
+                },
+            }],
+            Vec::new(),
+        ));
+        if before_list {
+            runtime.drain_player_transport_coordination(2.).unwrap();
+        }
+        runtime.session_mut().apply_message_json(
+            r#"{"Set":{"playlistChange":{"files":["episode2.mkv","episode.mkv","episode3.mkv"],"user":"bob","sorottePlaylistEpoch":5}}}"#,
+        ).unwrap();
+        if !before_list {
+            runtime.drain_player_transport_coordination(2.).unwrap();
+        }
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        assert!(runtime.has_pending_natural_playback_completion());
+        assert!(runtime.control().outbound_messages().is_empty());
+        let index = serde_json::json!({"Set":{"playlistIndex":{
+            "index":selected,"user":"bob","sorottePlaylistEpoch":5
+        }}});
+        runtime
+            .session_mut()
+            .apply_message_json(&index.to_string())
+            .unwrap();
+        assert_eq!(
+            runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap(),
+            selected == 1
+        );
+        assert!(!runtime.has_pending_natural_playback_completion());
+        let messages = runtime.control().outbound_messages();
+        if selected == 1 {
+            let frame = serde_json::to_value(&messages[0]).unwrap();
+            assert_eq!(frame["Set"]["playlistIndex"]["index"], 2);
+            assert_eq!(
+                frame["Set"]["playlistIndex"]["sorotteExpectedPlaylistEpoch"],
+                5
+            );
+        } else {
+            assert!(messages.is_empty());
+        }
+    }
+}
+
+#[test]
+fn conditional_native_finish_waits_for_confirmation_and_retries_only_the_retained_occurrence() {
+    for mode in [
+        "append",
+        "remove",
+        "wrong-receipt",
+        "replay",
+        "member",
+        "withdraw",
+    ] {
+        let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
+        let crate::ConnectionPhase::Active(caps) = &mut runtime.session.model.connection.phase
+        else {
+            unreachable!()
+        };
+        caps.playlist_completion = true;
+        let playlist = |files: &[&str], epoch| {
+            serde_json::json!({"Set":{"playlistChange":{
+                "files":files,"user":"bob","sorottePlaylistEpoch":epoch
+            }}})
+            .to_string()
+        };
+        if mode == "append" {
+            runtime
+                .session_mut()
+                .apply_message_json(&playlist(&["episode1.mkv"], 3))
+                .unwrap();
+        }
+        let clock = |revision| {
+            serde_json::json!({"State":{"playstate":{
+                "position":240., "paused":false, "sorotteTransportRevision":revision
+            }}})
+            .to_string()
+        };
+        runtime.session_mut().apply_message_json(&clock(7)).unwrap();
+        runtime
+            .observe_external_player_end_of_file(
+                LocalFileUpdate::new("episode1.mkv").with_duration_seconds(240.),
+                Some(240.),
+                unix_wall_clock_time_seconds(),
+            )
+            .unwrap();
+        assert!(
+            runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        assert_eq!(
+            runtime.session().current_room_playlist().unwrap().index,
+            Some(0)
+        );
+        assert_eq!(runtime.session().submitted_playback_end(), Some(240.));
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        if mode == "replay" {
+            runtime.session_mut().apply_message_json(r#"{"Set":{"playlistIndex":{"index":0,"user":"bob","sorottePlaylistEpoch":4}}}"#).unwrap();
+        } else {
+            let mut files = vec!["episode1.mkv"];
+            if mode == "append" {
+                files.push("episode2.mkv");
+            }
+            runtime
+                .session_mut()
+                .apply_message_json(&playlist(&files, 4))
+                .unwrap();
+            let revision = if mode == "wrong-receipt" { 6 } else { 7 };
+            let retry = serde_json::json!({"Set":{"playlistIndex":{
+                "index":0,"user":"room1","sorottePlaylistEpoch":4,
+                "sorotteCompletionRetry":{"previousRevision":revision,"transportRevision":8}
+            }}});
+            runtime
+                .session_mut()
+                .apply_message_json(&retry.to_string())
+                .unwrap();
+            if mode == "member" {
+                runtime
+                    .pending_natural_playback_completion
+                    .as_mut()
+                    .unwrap()
+                    .scope
+                    .as_mut()
+                    .unwrap()
+                    .membership_epoch = Some(30);
+            }
+            if mode == "withdraw" {
+                runtime.invalidate_pending_natural_playback_completion();
+            }
+        }
+        // The index alone cannot authorize a request using the prior clock.
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        runtime.session_mut().apply_message_json(&clock(8)).unwrap();
+        let retained = matches!(mode, "append" | "remove");
+        assert_eq!(
+            runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap(),
+            retained,
+            "{mode}"
+        );
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        let sent = runtime.control().outbound_messages();
+        assert_eq!(sent.len(), 1 + usize::from(retained));
+        if retained {
+            let request = serde_json::to_value(&sent[1]).unwrap();
+            let scope = if mode == "append" {
+                assert_eq!(
+                    request["Set"]["playlistIndex"]["sorotteExpectedPlaylistEpoch"],
+                    4
+                );
+                &request["Set"]["playlistIndex"]["sorottePlaylistCompletion"]
+            } else {
+                assert_eq!(request["State"]["playstate"]["position"], 240.);
+                &request["State"]["playstate"]["sorottePlaylistCompletion"]
+            };
+            assert_eq!(scope["transportRevision"], 8);
+        }
+    }
+}
+
+#[test]
 fn natural_completion_advances_once_only_while_completed_file_is_canonical() {
     let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the selected playlist should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
         scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch,
-        playlist_index,
         completed_file: Some(
             LocalFileUpdate::new("episode1.mkv").with_path("C:/library/show/episode1.mkv"),
         ),
@@ -4501,12 +4699,7 @@ fn natural_completion_retains_legacy_unconditional_index_compatibility_without_e
         .session_mut()
         .apply_message_json(r#"{"Set":{"playlistIndex":{"index":0,"user":"alice"}}}"#)
         .expect("legacy index snapshot should apply");
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the selected playlist should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     assert_eq!(
         runtime.session().current_room_playlist_canonical_epoch(),
         None
@@ -4516,10 +4709,8 @@ fn natural_completion_retains_legacy_unconditional_index_compatibility_without_e
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch: None,
-        playlist_index,
         completed_file: Some(LocalFileUpdate::new("episode1.mkv")),
     });
 
@@ -4554,23 +4745,15 @@ fn final_no_loop_natural_completion_publishes_one_bounded_terminal_pause() {
             r#"{"State":{"playstate":{"position":239.5,"paused":false,"doSeek":false,"setBy":"bob","sorotteTransportRevision":9}}}"#,
         )
         .expect("canonical playing state should apply");
-        let (playlist_revision, playlist_index) = runtime
-            .session()
-            .current_room_playlist()
-            .map(|playlist| (Some(playlist.revision), playlist.index))
-            .expect("the final selection should exist");
-        let playlist_selection_revision =
-            runtime.session().current_room_playlist_selection_revision();
+        let selection = OrderedCompletionSelection::capture(runtime.session());
         let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
         runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
             scope: runtime.session.playback_scope(),
             terminal_position_seconds: None,
             attempt_id: Some(LoadAttemptId::new(4)),
             media_generation: Some(PlayerMediaGeneration::new(7)),
-            playlist_revision,
-            playlist_selection_revision,
+            selection,
             canonical_playlist_epoch,
-            playlist_index,
             completed_file: Some(LocalFileUpdate::new("episode3.mkv").with_duration_seconds(240.0)),
         });
 
@@ -4653,20 +4836,14 @@ fn controlled_room_noncontroller_cannot_publish_terminal_pause() {
         CoordinatedTestPlayer::default(),
         QueuedRuntimeControl::default(),
     );
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the controlled final selection should exist");
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
         scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision: runtime.session().current_room_playlist_selection_revision(),
+        selection,
         canonical_playlist_epoch: runtime.session().current_room_playlist_canonical_epoch(),
-        playlist_index,
         completed_file: Some(LocalFileUpdate::new("episode2.mkv").with_duration_seconds(240.0)),
     });
 
@@ -4701,12 +4878,7 @@ fn natural_completion_uses_verified_path_when_published_name_is_lossy() {
             r#"{"Set":{"playlistIndex":{"index":0,"user":"alice","sorottePlaylistEpoch":4}}}"#,
         )
         .expect("absolute-path selection should apply");
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the absolute-path playlist should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
 
     assert!(
@@ -4721,10 +4893,8 @@ fn natural_completion_uses_verified_path_when_published_name_is_lossy() {
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch,
-        playlist_index,
         completed_file: Some(
             LocalFileUpdate::new("episode1.mkv").with_path("C:/library/show/episode1.mkv"),
         ),
@@ -4749,12 +4919,7 @@ fn natural_completion_uses_verified_path_when_published_name_is_lossy() {
 #[test]
 fn late_natural_completion_cannot_skip_a_selection_advanced_by_a_peer() {
     let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the completed selection should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
     runtime
         .session_mut()
@@ -4765,10 +4930,8 @@ fn late_natural_completion_cannot_skip_a_selection_advanced_by_a_peer() {
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch,
-        playlist_index,
         completed_file: Some(LocalFileUpdate::new("episode1.mkv")),
     });
 
@@ -4792,12 +4955,10 @@ fn late_natural_completion_cannot_skip_a_selection_advanced_by_a_peer() {
 #[test]
 fn late_natural_completion_cannot_advance_after_same_row_reselection() {
     let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the completed selection should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
+    let playlist = runtime.session().current_room_playlist().unwrap();
+    let identity = (Some(playlist.revision), playlist.index);
+    let revision = runtime.session().current_room_playlist_selection_revision();
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
 
     runtime
@@ -4810,12 +4971,12 @@ fn late_natural_completion_cannot_advance_after_same_row_reselection() {
             .session()
             .current_room_playlist()
             .map(|playlist| (Some(playlist.revision), playlist.index)),
-        Some((playlist_revision, playlist_index)),
+        Some(identity),
         "same-row replay leaves the visible content revision and index unchanged"
     );
     assert_ne!(
         runtime.session().current_room_playlist_selection_revision(),
-        playlist_selection_revision,
+        revision,
         "same-row replay must establish a new canonical selection generation"
     );
 
@@ -4824,10 +4985,8 @@ fn late_natural_completion_cannot_advance_after_same_row_reselection() {
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch,
-        playlist_index,
         completed_file: Some(LocalFileUpdate::new("episode1.mkv")),
     });
 
@@ -4874,12 +5033,7 @@ fn late_natural_completion_cannot_skip_a_duplicate_playlist_target() {
         CoordinatedTestPlayer::default(),
         QueuedRuntimeControl::default(),
     );
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the completed duplicate selection should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
     runtime
         .session_mut()
@@ -4890,10 +5044,8 @@ fn late_natural_completion_cannot_skip_a_duplicate_playlist_target() {
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch,
-        playlist_index,
         completed_file: Some(LocalFileUpdate::new("same.mkv")),
     });
 

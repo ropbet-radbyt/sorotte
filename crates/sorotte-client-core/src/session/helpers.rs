@@ -31,6 +31,18 @@ impl ClientSession {
         {
             return;
         }
+        // Only an accepted clock can reopen a completion. An edit also
+        // needs the server's proof that the same occurrence survived.
+        if let Some(mut sent) = self.model.playlist.completion
+            && let Some(revision) = playstate.transport_revision
+            && let (Some(position), Some(paused)) = (playstate.position, playstate.paused)
+        {
+            let retry = sent.retry_revision.take() == Some(revision) && !paused;
+            let playing = !paused && sent.epoch == self.current_room_playlist_canonical_epoch();
+            let reopen =
+                retry || (revision > sent.revision && (position < sent.position || playing));
+            self.model.playlist.completion = (!reopen).then_some(sent);
+        }
         let room_playstate = self.model.room.playstates.entry(room_name).or_default();
         let authority_changed = room_playstate.set_by != playstate.set_by
             || playstate.do_seek == Some(true)

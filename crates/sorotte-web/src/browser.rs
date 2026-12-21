@@ -562,7 +562,8 @@ impl Browser {
                 else {
                     return Some(json!([]));
                 };
-                if self.viewer.completed_at.is_some()
+                if self.viewer.legacy_completed
+                    || session.submitted_playback_end().is_some()
                     || *generation != session.playlist_playback_reset_generation()
                     || session.local_can_control() != Some(true)
                     || session.current_room_playstate().and_then(|s| s.paused) != Some(false)
@@ -581,7 +582,6 @@ impl Browser {
                 {
                     return Some(json!([]));
                 }
-                let revision = session.current_room_transport_revision();
                 if session
                     .current_room_playlist()
                     .is_none_or(|p| p.files.is_empty())
@@ -591,14 +591,11 @@ impl Browser {
                         .is_some_and(|caps| caps.file_completion);
                     let messages = self.runtime.request_direct_file_completion(terminal);
                     if !scoped && !messages.is_empty() {
-                        self.viewer.completed_at = Some(terminal);
-                        self.viewer.completion_revision = revision;
+                        self.viewer.legacy_completed =
+                            self.runtime.session().submitted_playback_end().is_none();
                     }
                     return Some(json!(messages));
                 }
-                let receipts = session
-                    .server_capabilities()
-                    .is_some_and(|caps| caps.playlist_completion);
                 self.runtime
                     .observe_external_player_end_of_file(file.clone(), Some(terminal), now)
                     .ok()?;
@@ -610,13 +607,8 @@ impl Browser {
                     return Some(json!([]));
                 }
                 let messages = self.runtime.drain_direct_messages();
-                self.viewer.completed_at = Some(terminal);
-                // Advances and terminal pauses share one conditional receipt.
-                self.viewer.completion_revision = revision.filter(|_| receipts);
-                self.viewer.completion_epoch = self
-                    .runtime
-                    .session()
-                    .current_room_playlist_canonical_epoch();
+                self.viewer.legacy_completed =
+                    self.runtime.session().submitted_playback_end().is_none();
                 json!(messages)
             }
             Request::Shuffle { all } => json!(self.runtime.direct_shuffle(all)),
@@ -895,6 +887,7 @@ impl Browser {
             return Some(json!(frame));
         }
         let old_room = self.runtime.session().room().map(str::to_owned);
+        let gate = self.runtime.player().barrier_phase(self.runtime.session());
         if let Message::Set(msg) = &frame
             && let Some(created) = &msg.set.new_controlled_room
         {
@@ -937,6 +930,7 @@ impl Browser {
         // A periodic server refresh can adopt mpv's clock without doSeek.
         // Compare accepted room clocks at the same instant, never the local
         // player's lag. A new target must supersede an old embed recovery.
+        let submitted_end = self.runtime.session().submitted_playback_end();
         let mut previous_position = None;
         if let Message::State(msg) = &frame {
             if self.viewer.youtube {
@@ -1013,6 +1007,11 @@ impl Browser {
                 if set.user.is_some() || set.ready.is_some() || set.controller_auth.is_some() {
                     event["refresh"] = json!(true);
                 }
+                if set.user.is_some() && session.has_remote_file_host() {
+                    // A publication can precede the full roster. Do not infer
+                    // an empty room while the browser is waiting for List.
+                    event["filePublished"] = json!(true);
+                }
                 if set.playlist_change.is_some() || set.playlist_index.is_some() {
                     if let Some(change) = &set.playlist_change {
                         event["editId"] =
@@ -1082,33 +1081,15 @@ impl Browser {
                                 && index.is_some()
                                 && (reset || index != previous_index)
                         });
-                    // Wait for the matching clock after a rejected end. A
-                    // filename cannot distinguish replay or duplicate rows.
-                    if self.viewer.completed_at.is_some()
-                        && !reset
-                        && let Some(retry) = set
-                            .playlist_index
-                            .as_ref()
-                            .and_then(|i| i.extra.get(sorotte_protocol::SOROTTE_COMPLETION_RETRY))
-                            .and_then(|v| {
-                                serde_json::from_value::<sorotte_protocol::CompletionRetry>(
-                                    v.clone(),
-                                )
-                                .ok()
-                            })
-                        && self.viewer.completion_revision == Some(retry.previous_revision)
-                    {
-                        self.viewer.retry_revision = Some(retry.transport_revision);
-                    }
                     // A legacy server has no conditional retry receipt.
                     if !reset
-                        && self.viewer.completion_revision.is_none()
+                        && self.viewer.legacy_completed
                         && index == previous_index
                         && let Some((old, new)) = previous.as_ref().zip(list)
                         && new.files.len() > old.files.len()
                         && new.files.starts_with(&old.files)
                     {
-                        self.viewer.completed_at = None;
+                        self.viewer.legacy_completed = false;
                     }
                     event["indexSnapshot"] = json!(set.playlist_index.is_some());
                     event["listSnapshot"] = json!(set.playlist_change.is_some());
@@ -1148,30 +1129,10 @@ impl Browser {
                     && let Some(p) = session.current_room_playstate()
                     && let (Some(position), Some(paused)) = (p.position, p.paused)
                 {
-                    let revision = session.current_room_transport_revision();
-                    let retry = self
-                        .viewer
-                        .retry_revision
-                        .take()
-                        .is_some_and(|r| Some(r) == revision && !paused);
-                    // A held decoder may never emit another ended event,
-                    // even after a seek. Reopen the decision on a newer
-                    // clock, never resend the old command. An edited list
-                    // still needs its specific retry receipt.
-                    let newer = revision
-                        .zip(self.viewer.completion_revision)
-                        .is_some_and(|(new, old)| new > old);
-                    let rewound = self.viewer.completed_at.is_some_and(|end| position < end);
-                    let playing = !paused
-                        && self.viewer.completion_epoch
-                            == session.current_room_playlist_canonical_epoch();
-                    if retry || (newer && (rewound || playing)) {
-                        self.viewer.completed_at = None;
-                        self.viewer.completion_revision = None;
-                        self.viewer.completion_epoch = None;
-                        if rewound {
-                            self.viewer.ended_at = None;
-                        }
+                    if session.submitted_playback_end().is_none()
+                        && submitted_end.is_some_and(|end| position < end)
+                    {
+                        self.viewer.ended_at = None;
                     }
                     self.forward_delay = if paused {
                         0.0
@@ -1192,6 +1153,11 @@ impl Browser {
                 }
             }
             _ => {}
+        }
+        let current_gate = self.runtime.player().barrier_phase(self.runtime.session());
+        if gate != current_gate || event.get("Hello").is_some() {
+            event["preparing"] =
+                json!(current_gate == Some(sorotte_protocol::PlaybackBarrierPhase::Preparing));
         }
         if event.get("Hello").is_some() {
             self.runtime.run_controller_reidentify_if_needed().ok()?;

@@ -579,7 +579,7 @@ impl ServerRuntime {
                 )?,
             );
             self.remove_session_tracking(client_id);
-            if self.has_active_publication(&previous_session) {
+            if previous_session.file.is_some() {
                 self.publish_file_update(
                     client_id,
                     &previous_session,
@@ -815,15 +815,19 @@ impl ServerRuntime {
             && playback.transport_revision != 0
     }
 
-    // A player may still have metadata after its playlist was cleared.
-    // Withdrawing that retired copy must not reset the new file-only room.
-    pub(crate) fn has_active_publication(&self, session: &ServerSession) -> bool {
-        session.file.is_some()
-            && (session.file_evidence.is_some()
-                || self
-                    .room_playlists
-                    .get(&session.room)
-                    .is_some_and(|list| !list.files.is_empty()))
+    // Retire the entire publication, including the editor's working copy.
+    // A later Set.file, even with identical metadata, is a fresh publication.
+    fn retire_playlist_files(&mut self, editor: &mut ServerSession) -> bool {
+        let mut retired = false;
+        for peer in self.sessions.values_mut().filter(|p| p.room == editor.room) {
+            retired |= peer.file.take().is_some();
+            peer.file_evidence = None;
+            peer.file_end_revision = None;
+        }
+        editor.file = None;
+        editor.file_evidence = None;
+        editor.file_end_revision = None;
+        retired
     }
 
     fn publish_file_update(
@@ -1371,7 +1375,7 @@ impl ServerRuntime {
                         new_room_should_seed_position.then_some(room_playback.position),
                         now_seconds,
                     );
-                    let left_file = self.has_active_publication(&session);
+                    let left_file = session.file.is_some();
                     session.room = new_room_name;
                     session.file_evidence = None;
                     let carried = session.file.clone();
@@ -1518,7 +1522,7 @@ impl ServerRuntime {
                     let Some(file_update) = file.take() else {
                         continue;
                     };
-                    let withdrawn = self.has_active_publication(&session) && file_update.is_none();
+                    let withdrawn = session.file.is_some() && file_update.is_none();
                     let switched =
                         self.observe_file_publication(&mut session, file_update.as_ref());
                     session.file = file_update.clone();
@@ -1774,16 +1778,9 @@ impl ServerRuntime {
                                 canonical_index,
                             )
                         };
-                        if playlist_changed && new_files.is_empty() {
-                            session.file_evidence = None;
-                            for peer in self
-                                .sessions
-                                .values_mut()
-                                .filter(|peer| peer.room == session.room)
-                            {
-                                peer.file_evidence = None;
-                            }
-                        }
+                        let retired_files = playlist_changed
+                            && new_files.is_empty()
+                            && self.retire_playlist_files(&mut session);
                         let transaction_identities = [
                             ("playlist-epoch", playlist_epoch),
                             ("membership-epoch", self.client_room_join_order(client_id)),
@@ -1951,6 +1948,19 @@ impl ServerRuntime {
                                     now_seconds,
                                 ));
                             }
+                        }
+                        if retired_files {
+                            // One filtered snapshot per observer, after the clear,
+                            // regardless of the number of old publishers.
+                            let viewers = if self.isolate_rooms {
+                                self.clients_in_room(&session.room)
+                            } else {
+                                self.clients_all()
+                            };
+                            self.enqueue_list_snapshots_for_clients(
+                                &mut outbound_messages,
+                                viewers,
+                            );
                         }
                         outbound_messages.extend(readiness_outbound);
                         if playlist_changed || selection_changed {
@@ -2403,13 +2413,14 @@ impl ServerRuntime {
         // Barrier observations are acknowledgements, not playback-control
         // commands. Ignore any stale optimistic playstate bundled alongside
         // them, especially the paused sample sent with the final MediaReady.
+        let preparing = self
+            .room_playback_barriers
+            .get(&session.room)
+            .is_some_and(|barrier| barrier.phase == PlaybackBarrierPhase::Preparing);
         if had_barrier_ack
             || had_readiness_report
             || buffering_changed_room_playback
-            || self
-                .room_playback_barriers
-                .get(&session.room)
-                .is_some_and(|barrier| barrier.phase == PlaybackBarrierPhase::Preparing)
+            || (preparing && (!revisioned_control || terminal.is_some()))
         {
             return Ok(barrier_outbound);
         }
@@ -2470,11 +2481,10 @@ impl ServerRuntime {
                             .is_some_and(|room| room.retains(scope.transport_revision)))
             }
         };
-        if !valid {
-            // This sample was generated against older (or impossible future)
-            // transport authority. It may still carry useful ping/status
-            // telemetry, which was consumed above, but it must not refresh the
-            // slowest-client clock or mutate canonical pause/seek state.
+        if preparing || !valid {
+            // A control racing preparation needs the same private rejection
+            // as a stale command. Otherwise its sender waits for an echo
+            // that cannot arrive, even after the barrier commits.
             let mut correction = self.forced_state_sync_message_for_client(
                 client_id,
                 room_state_before.position,

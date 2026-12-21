@@ -238,6 +238,7 @@ pub(crate) enum ClientSetCommand {
         canonical_epoch: Option<u64>,
     },
     PlaylistIndex {
+        retry: Option<sorotte_protocol::CompletionRetry>,
         start: Option<sorotte_protocol::PlaylistStart>,
         index: Option<i64>,
         user: Option<String>,
@@ -709,6 +710,10 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                     "playlistIndex" => set.playlist_index.take().map(|playlist| {
                         let canonical_epoch = playlist.playlist_epoch();
                         ClientSetCommand::PlaylistIndex {
+                            retry: playlist
+                                .extra
+                                .get(sorotte_protocol::SOROTTE_COMPLETION_RETRY)
+                                .and_then(|value| serde_json::from_value(value.clone()).ok()),
                             start: playlist
                                 .extra
                                 .get(sorotte_protocol::SOROTTE_PLAYLIST_START)

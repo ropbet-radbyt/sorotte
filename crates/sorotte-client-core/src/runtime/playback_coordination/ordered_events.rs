@@ -8,7 +8,7 @@
 use super::*;
 
 #[derive(Clone, PartialEq, Eq)]
-struct OrderedCompletionSelection {
+pub(in crate::runtime) struct OrderedCompletionSelection {
     room: Option<String>,
     target: Option<String>,
     playlist_revision: Option<u64>,
@@ -43,7 +43,7 @@ impl PendingNativePlayerAuthorityFence {
 }
 
 impl OrderedCompletionSelection {
-    fn capture(session: &ClientSession) -> Self {
+    pub(in crate::runtime) fn capture(session: &ClientSession) -> Self {
         let playlist = session.current_room_playlist();
         let index = playlist.and_then(|playlist| playlist.index);
         let target = playlist.and_then(|playlist| {
@@ -64,7 +64,28 @@ impl OrderedCompletionSelection {
         }
     }
 
-    fn matches_current(&self, session: &ClientSession) -> bool {
+    // A reorder sends the list before its index. The old index can briefly
+    // point to an unrelated file. Keep the original binding without issuing
+    // Next until the index confirms which occurrence survived.
+    pub(in crate::runtime) fn awaiting_moved_index(&self, session: &ClientSession) -> bool {
+        let (Some(room), Some(target), Some(playlist)) =
+            (&self.room, &self.target, session.current_room_playlist())
+        else {
+            return false;
+        };
+        self.target_is_unique
+            && session.room() == Some(room.as_str())
+            && self.playback_reset_generation == session.playlist_playback_reset_generation()
+            && session
+                .model
+                .playlist
+                .active_targets_before_index_update
+                .get(room)
+                == Some(target)
+            && playlist.files.iter().filter(|f| *f == target).count() == 1
+    }
+
+    pub(in crate::runtime) fn matches_current(&self, session: &ClientSession) -> bool {
         let current = Self::capture(session);
         self.room == current.room
             && self.target == current.target
@@ -305,18 +326,23 @@ impl OrderedPlayerEventConsumer {
         }
     }
 
-    fn completion_matches_current_selection(
+    fn completion_selection(
         &self,
         attempt_id: LoadAttemptId,
         media_generation: PlayerMediaGeneration,
         session: &ClientSession,
-    ) -> bool {
-        self.completion_bindings
-            .get(&attempt_id)
-            .is_some_and(|binding| {
-                binding.media_generation == media_generation
-                    && binding.selection.matches_current(session)
-            })
+    ) -> Option<OrderedCompletionSelection> {
+        let binding = self.completion_bindings.get(&attempt_id)?;
+        if binding.media_generation != media_generation {
+            return None;
+        }
+        if binding.selection.matches_current(session) {
+            return Some(OrderedCompletionSelection::capture(session));
+        }
+        binding
+            .selection
+            .awaiting_moved_index(session)
+            .then(|| binding.selection.clone())
     }
 
     pub(super) fn begin_batch(&mut self, batch: &PlayerEventBatch) -> Result<(), PlayerError> {
@@ -1433,33 +1459,21 @@ where
                     .is_some_and(|binding| binding.media_generation == media_generation);
                 if terminal_is_owned {
                     if outcome == sorotte_player_api::PlayerPhysicalLoadOutcome::Ended
-                        && self
-                            .ordered_player_events
-                            .completion_matches_current_selection(
-                                attempt_id,
-                                media_generation,
-                                &self.session,
-                            )
+                        && let Some(selection) = self.ordered_player_events.completion_selection(
+                            attempt_id,
+                            media_generation,
+                            &self.session,
+                        )
                     {
-                        let (playlist_revision, playlist_index) = self
-                            .session
-                            .current_room_playlist()
-                            .map_or((None, None), |playlist| {
-                                (Some(playlist.revision), playlist.index)
-                            });
-                        let playlist_selection_revision =
-                            self.session.current_room_playlist_selection_revision();
-                        let canonical_playlist_epoch =
-                            self.session.current_room_playlist_canonical_epoch();
                         self.pending_natural_playback_completion =
                             Some(PendingNaturalPlaybackCompletion {
                                 scope: self.session.playback_scope(),
                                 attempt_id: Some(attempt_id),
                                 media_generation: Some(media_generation),
-                                playlist_revision,
-                                playlist_selection_revision,
-                                canonical_playlist_epoch,
-                                playlist_index,
+                                selection,
+                                canonical_playlist_epoch: self
+                                    .session
+                                    .current_room_playlist_canonical_epoch(),
                                 completed_file: self.last_local_file_update.clone(),
                                 terminal_position_seconds: self
                                     .last_local_file_update

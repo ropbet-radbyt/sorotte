@@ -1875,3 +1875,29 @@ fn a_live_player_can_bridge_host_succession_but_never_an_offline_replacement() {
         }
     }
 }
+
+#[test]
+fn a_file_published_again_after_clear_is_a_new_host_even_before_list() {
+    for withdraw in [true, false] {
+        join();
+        let file = json!({"name":"Past.webm","duration":50});
+        receive(json!({"Set":{"playlistChange":{"files":["Past.webm"]}}}));
+        receive(json!({"Set":{"playlistIndex":{"index":0}}}));
+        receive(json!({"List":{"Movies":{"Host":{"file":file}}}}));
+        receive(json!({"Set":{"playlistChange":{"files":[]}}}));
+        receive(json!({"Set":{"playlistIndex":{"index":null}}}));
+        let bind = || call(json!({"op":"bindFile","hosts":["Host"]}));
+        assert_eq!(bind(), 0);
+        if withdraw {
+            receive(json!({"Set":{"user":{"Host":{"event":{"sorotteFileWithdrawn":true}}}}}));
+        }
+        let update =
+            receive(json!({"Set":{"user":{"Host":{"room":{"name":"Movies"},"file":file}}}}));
+        assert_eq!(update["filePublished"], true);
+        assert_eq!(bind(), 1);
+        let snapshot =
+            receive(json!({"List":{"Movies":{"Host":{"file":file,"sorotteFileOrder":1}}}}));
+        assert_eq!(snapshot["users"]["Host"]["file"]["name"], "Past.webm");
+        assert_eq!(bind(), 1);
+    }
+}

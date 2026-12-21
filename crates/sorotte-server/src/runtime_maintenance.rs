@@ -618,7 +618,7 @@ impl ServerRuntime {
                 .into_iter()
                 .map(|peer_client| DirectedProtocolMessage::new(peer_client, left_message.clone())),
         );
-        if self.has_active_publication(&session) {
+        if session.file.is_some() {
             self.file_departed(&session.room, &mut outbound_messages);
         }
         if self.persistent_rooms_enabled {

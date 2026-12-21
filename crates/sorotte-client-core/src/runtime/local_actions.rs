@@ -381,21 +381,44 @@ where
         let Some(index) = playlist.index.and_then(|index| usize::try_from(index).ok()) else {
             return Ok(false);
         };
-        let current_selection_revision = self.session.current_room_playlist_selection_revision();
-        let current_canonical_epoch = self.session.current_room_playlist_canonical_epoch();
-        let completion_matches_selection_identity =
-            completion.playlist_selection_revision.is_some()
-                && completion.playlist_selection_revision == current_selection_revision
-                && completion.canonical_playlist_epoch == current_canonical_epoch
-                && completion.playlist_revision == Some(playlist.revision)
-                && completion.playlist_index == playlist.index
-                && completion.scope == self.session.playback_scope();
-        if !completion_matches_selection_identity {
-            // File names are not playlist-entry identities: duplicate rows,
-            // loop wraparound, and a peer mutation may all select the same
-            // visible target. Only the exact canonical selection observed at
-            // EOF may advance. A completion received before any playlist
-            // snapshot cannot acquire that identity retroactively.
+        // A held EOF is physical evidence, not permission to send the old
+        // Next. Reuse the attempt's occurrence check even after a row moves.
+        // Older servers and one-shot direct requests keep the exact guard.
+        let current_scope = self.session.playback_scope();
+        let current_epoch = self.session.current_room_playlist_canonical_epoch();
+        let local_end = completion
+            .completed_file
+            .as_ref()
+            .and_then(|file| file.duration_seconds);
+        let scoped = self
+            .session
+            .server_capabilities()
+            .is_some_and(|caps| caps.playlist_completion)
+            && completion
+                .scope
+                .as_ref()
+                .zip(current_scope.as_ref())
+                .is_some_and(|(before, now)| {
+                    before.room == now.room && before.membership_epoch == now.membership_epoch
+                });
+        let held = !await_confirmation && scoped && local_end.is_some();
+        let same_occurrence = if held {
+            completion.selection.matches_current(&self.session)
+        } else {
+            completion.selection
+                == super::playback_coordination::OrderedCompletionSelection::capture(&self.session)
+                && completion.canonical_playlist_epoch == current_epoch
+                && completion.scope == current_scope
+        };
+        if held && !same_occurrence && completion.selection.awaiting_moved_index(&self.session) {
+            return Ok(false);
+        }
+        if !same_occurrence
+            || self
+                .session
+                .current_room_playlist_selection_revision()
+                .is_none()
+        {
             self.pending_natural_playback_completion = None;
             return Ok(false);
         }
@@ -412,33 +435,22 @@ where
             return Ok(false);
         }
 
-        let local_end = completion
-            .completed_file
-            .as_ref()
-            .and_then(|file| file.duration_seconds);
+        if self.session.submitted_playback_end().is_some() {
+            return Ok(false);
+        }
         let mut terminal = completion.terminal_position_seconds;
-        let scoped = completion.scope.is_some()
-            && self
-                .session
-                .server_capabilities()
-                .is_some_and(|caps| caps.playlist_completion);
-        // Direct players already waited against their monotonic clock.
-        // A native decoder can report offset-adjusted EOF while the room
-        // is still playing. Retain only the exact occurrence checked above.
-        let end = if !await_confirmation
-            && scoped
-            && let Some(duration) = local_end
-        {
+        let end = if held && let Some(duration) = local_end {
             let clock = self.current_room_playstate_with_ping_at(unix_wall_clock_time_seconds());
             let Some(position) = clock
-                .filter(|p| {
-                    p.paused == Some(false) && self.session.local_can_control() == Some(true)
-                })
+                .filter(|p| p.paused == Some(false))
                 .and_then(|p| p.position)
             else {
-                self.pending_natural_playback_completion = None;
                 return Ok(false);
             };
+            if self.session.local_can_control() != Some(true) {
+                self.pending_natural_playback_completion = None;
+                return Ok(false);
+            }
             let Some(boundary) = self.session.reached_selection_end(duration, position) else {
                 return Ok(false);
             };
@@ -472,8 +484,11 @@ where
                     .local_position
                     .filter(|position| position.is_finite() && *position >= 0.0)
             });
-        let expected_epoch = completion.canonical_playlist_epoch;
-        let actions = if await_confirmation {
+        let expected_epoch = current_epoch;
+        // A conditional Next may be rejected. Keep the current decoder
+        // attached until the server broadcasts the accepted selection.
+        let wait_for_server = await_confirmation || held;
+        let actions = if wait_for_server {
             self.session.runtime_actions_for_direct_playlist_next()
         } else {
             self.session
@@ -514,7 +529,7 @@ where
                 }
                 None => Ok(false),
             }
-        } else if await_confirmation {
+        } else if wait_for_server {
             self.dispatch_runtime_actions_with_pause_cause_and_playlist_guard(
                 &actions,
                 PlayerCommandCause::PlaylistTransition,
@@ -528,11 +543,13 @@ where
                 PlaylistEditIntent::Replace,
             )
         };
-        if result.is_ok() {
-            // A bounded terminal State is emitted when this client owns an
-            // authorized no-loop boundary and has a finite terminal sample.
-            // `Ok(false)` remains legitimate when authority moved, the room
-            // already paused, or the completion cannot safely publish state.
+        if matches!(result, Ok(true))
+            && scoped
+            && let Some(position) = end
+        {
+            self.session.record_submitted_end(position);
+        }
+        if result.is_ok() && !(held && self.session.submitted_playback_end().is_some()) {
             self.pending_natural_playback_completion = None;
         }
         result
@@ -540,6 +557,7 @@ where
 
     pub fn has_pending_natural_playback_completion(&self) -> bool {
         self.pending_natural_playback_completion.is_some()
+            && self.session.submitted_playback_end().is_none()
     }
 
     /// Contradictory current-owner evidence invalidates an unconsumed EOF.

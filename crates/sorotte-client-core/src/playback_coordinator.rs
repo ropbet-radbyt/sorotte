@@ -1137,6 +1137,20 @@ impl PlaybackCoordinator {
                 DesiredRoomPlaybackUpdateKind::ExplicitSeek
                     | DesiredRoomPlaybackUpdateKind::ExplicitSeekAlreadyDispatched
             );
+        // mpv can retain the last frame and its load attempt. A new,
+        // accepted rewind is allowed to seek that attempt once. Ordinary
+        // clocks, end holds and forward skips never wake an ended decoder.
+        let rewind = self.observed.filter(|observed| {
+            explicit_seek
+                && update_kind == DesiredRoomPlaybackUpdateKind::ExplicitSeek
+                && observed.phase == PlayerTransportPhase::Ended
+                && !observed.seeking
+                && !observed.paused_for_cache
+                && self.observed_seekable(*observed)
+                && observed
+                    .position_seconds
+                    .is_some_and(|end| desired.anchor_position_seconds < end)
+        });
         let replacement_seek = explicit_seek || desired.force_seek;
         let replacement_supersedes_dispatched_seek = replacement_seek
             && (self
@@ -1176,7 +1190,9 @@ impl PlaybackCoordinator {
                 self.last_seek_preparation_terminal = None;
             }
             self.finish_seek_preparation(SeekPreparationTerminalOutcome::Superseded);
-            self.begin_seek_preparation_if_needed(desired);
+            if rewind.is_none() {
+                self.begin_seek_preparation_if_needed(desired);
+            }
             if update_kind == DesiredRoomPlaybackUpdateKind::ExplicitSeekAlreadyDispatched
                 && self.seek_preparation.is_some()
             {
@@ -1262,6 +1278,18 @@ impl PlaybackCoordinator {
         }
         self.desired = Some(desired);
         let mut actions = Vec::new();
+        if let Some(ended) = rewind {
+            // Only fresh transport evidence can leave Ended and release Play.
+            self.issue_seek(
+                desired,
+                ended,
+                ended
+                    .observed_at_seconds
+                    .max(desired.anchor_observed_at_seconds),
+                desired.anchor_position_seconds,
+                &mut actions,
+            );
+        }
         if let Some(observed) = self.observed {
             self.reconcile_rate_override(observed, observed.observed_at_seconds, &mut actions);
         }
@@ -3009,9 +3037,26 @@ impl PlaybackCoordinator {
             }
             return;
         }
+        self.issue_seek(
+            desired,
+            observed,
+            observed.observed_at_seconds,
+            target,
+            actions,
+        );
+    }
+
+    fn issue_seek(
+        &mut self,
+        desired: DesiredRoomPlayback,
+        observed: ObservedState,
+        issued_at: f64,
+        target: f64,
+        actions: &mut Vec<PlaybackCoordinatorAction>,
+    ) {
         self.issue_command(
             desired.state_revision,
-            observed.observed_at_seconds,
+            issued_at,
             PendingCommandKind::Seek {
                 target_position_seconds: target,
                 baseline_restart_sequence: observed.playback_restart_sequence,

@@ -5473,3 +5473,75 @@ fn seek_preparation_config_is_normalized_and_bounded() {
         MAXIMUM_CATCHUP_EPISODE_SECONDS
     );
 }
+
+#[test]
+fn an_ended_attempt_only_seeks_on_a_new_rewind_and_waits_for_the_player() {
+    for kind in [
+        MediaTransportKind::LocalFile,
+        MediaTransportKind::NetworkVod,
+    ] {
+        for paused in [true, false] {
+            let (mut coordinator, generation) = coordinator(kind);
+            let ended = playing(generation, 1., 44.)
+                .with_phase(PlayerTransportPhase::Ended)
+                .with_logical_pause(true);
+            coordinator.observe(ended.clone());
+            let target = |revision, position| DesiredRoomPlayback {
+                force_seek: true,
+                anchor_observed_at_seconds: 30.,
+                ..desired(generation, revision, paused, position)
+            };
+            let seek = DesiredRoomPlaybackUpdateKind::ExplicitSeek;
+            // The short player can spend a long time here while the room continues.
+            assert!(
+                coordinator
+                    .update_desired_room_state(target(1, 0.))
+                    .is_empty()
+            );
+            for (revision, position) in [(2, 50.), (3, 44.)] {
+                assert!(
+                    coordinator
+                        .update_desired_room_state_with_kind(target(revision, position), seek)
+                        .is_empty()
+                );
+            }
+            let rewind = target(4, 13.);
+            let actions = coordinator.update_desired_room_state_with_kind(rewind, seek);
+            let [
+                PlaybackCoordinatorAction::Execute {
+                    command_id,
+                    command: CoordinatorPlayerCommand::SetPosition(13.),
+                    ..
+                },
+            ] = actions.as_slice()
+            else {
+                panic!("expected one seek: {actions:?}")
+            };
+            assert!(coordinator.command_accepted(*command_id));
+            assert!(
+                coordinator
+                    .update_desired_room_state_with_kind(rewind, seek)
+                    .is_empty()
+            );
+            assert!(coordinator.replay_observation(ended).is_empty());
+            assert!(coordinator.tick(30.1).is_empty());
+            let actions = coordinator.observe(
+                playing(generation, 30.2, 13.)
+                    .with_phase(PlayerTransportPhase::ReadyPaused)
+                    .with_logical_pause(true)
+                    .with_restart_sequence(1),
+            );
+            assert_eq!(
+                actions.iter().any(|a| matches!(
+                    a,
+                    PlaybackCoordinatorAction::Execute {
+                        command: CoordinatorPlayerCommand::Play(_),
+                        ..
+                    }
+                )),
+                !paused,
+                "{actions:?}"
+            );
+        }
+    }
+}
