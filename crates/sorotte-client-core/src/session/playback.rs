@@ -98,8 +98,9 @@ impl ClientSession {
             && self.current_room_transport_revision().is_some()
             && let Some(state) = self.current_room_playstate()
             && state.paused == Some(true)
+            && let Some(frozen) = state.position
         {
-            return state.position.unwrap_or(position);
+            return sorotte_protocol::resume_position(frozen, position);
         }
         position
     }

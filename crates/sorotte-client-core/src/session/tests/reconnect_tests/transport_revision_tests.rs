@@ -332,3 +332,36 @@ fn pause_or_play_during_seek_convergence_preserves_the_accepted_trajectory() {
         }
     }
 }
+
+#[test]
+fn play_carries_real_native_progress_while_a_delayed_seek_sample_cannot_move_the_room() {
+    for seek in [true, false] {
+        for (sample, expected) in [(6.95, 7.), (7., 7.), (7.75, 7.75), (8., 8.), (8.01, 7.)] {
+            let mut session = joined_session();
+            let first = reconcile(
+                &mut session,
+                state(Some(12), 7., true, seek),
+                sample,
+                true,
+                10.,
+                None,
+            );
+            assert!(first.playstate.is_none());
+            let reply = reconcile(
+                &mut session,
+                StatePayload::new(),
+                sample,
+                false,
+                11.1,
+                Some(LocalPauseMutationIntent {
+                    paused: false,
+                    base_transport_revision: Some(12),
+                }),
+            );
+            let play = reply.playstate.unwrap();
+            assert_eq!(play.position, Some(expected), "sample={sample} seek={seek}");
+            assert_ne!(play.do_seek, Some(true));
+            assert_eq!(play.paused, Some(false));
+        }
+    }
+}

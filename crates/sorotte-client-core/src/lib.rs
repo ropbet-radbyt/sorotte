@@ -30,7 +30,7 @@ use sorotte_protocol::{
 };
 use sorotte_secret::SecretValue;
 
-const SEEK_THRESHOLD_SECONDS: f64 = 1.0;
+use sorotte_protocol::SEEK_THRESHOLD_SECONDS;
 static CLIENT_TRANSACTION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn next_client_transaction_sequence() -> u64 {

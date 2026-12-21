@@ -1245,7 +1245,14 @@ fn state_packets_refresh_timeout_while_forced_sync_ack_is_pending() {
 
 #[test]
 fn resume_without_seek_holds_the_accepted_position_for_every_viewer() {
-    for (target, old) in [(27.5, 3.), (3., 27.5)] {
+    for (target, old, resumed) in [
+        (27.5, 3., 27.5),
+        (3., 27.5, 3.),
+        (7., 6.9, 7.),
+        (7., 7.75, 7.75),
+        (7., 8., 8.),
+        (7., 8.01, 7.),
+    ] {
         for seek in [false, true] {
             for author in ["controller", "follower"] {
                 let mut runtime = ServerRuntime::default();
@@ -1267,7 +1274,7 @@ fn resume_without_seek_holds_the_accepted_position_for_every_viewer() {
                     let messages = decode_directed_lines(&lines);
                     assert_eq!(messages.len(), 2);
                     acknowledge_directed_state_counters(&mut runtime, &messages);
-                    let expected = if do_seek { position } else { target };
+                    let expected = if do_seek { position } else { resumed };
                     assert_eq!(runtime.room_playback_state("room1").position, expected);
                     for (_, state) in messages {
                         let ProtocolMessage::State(state) = state else {

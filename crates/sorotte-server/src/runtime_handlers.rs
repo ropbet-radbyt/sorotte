@@ -2557,7 +2557,9 @@ impl ServerRuntime {
             && do_seek != Some(true)
             && playstate.transport_revision.is_some();
         let position = if resume {
-            Some(room_state_before.position)
+            let frozen = room_state_before.position;
+            let observed = playstate.position.unwrap_or(frozen);
+            Some(sorotte_protocol::resume_position(frozen, observed))
         } else {
             playstate.position
         };

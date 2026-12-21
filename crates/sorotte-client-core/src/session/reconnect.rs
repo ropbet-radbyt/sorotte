@@ -516,7 +516,9 @@ impl ClientSession {
             let reconciled_local_position = initial_remote_baseline
                 .as_ref()
                 .and_then(|playstate| playstate.position)
-                .or(seek_anchor)
+                // Pause freezes the playing trajectory. On Play, pass
+                // observed progress to the shared resume rule below.
+                .or(seek_anchor.filter(|_| canonical_paused == Some(false)))
                 .unwrap_or(local_position);
             let reconciled_local_paused = initial_remote_baseline
                 .as_ref()

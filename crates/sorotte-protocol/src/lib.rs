@@ -74,7 +74,10 @@ pub use set::{
     playlist_change_with_plex_sidecar, playlist_fits_limits, split_playlist_files_for_syncplay,
     syncplay_playlist_file_name,
 };
-pub use state::{IgnoringOnTheFlyPayload, PingPayload, PlaystatePayload, StatePayload};
+pub use state::{
+    IgnoringOnTheFlyPayload, PingPayload, PlaystatePayload, SEEK_THRESHOLD_SECONDS, StatePayload,
+    resume_position,
+};
 
 /// Leading plus, separator and the twelve-character controller suffix.
 pub const CONTROLLED_ROOM_OVERHEAD: usize = 14;
