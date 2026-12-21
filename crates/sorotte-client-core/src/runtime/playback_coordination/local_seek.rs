@@ -167,7 +167,11 @@ impl RuntimePlaybackCoordination {
                     })
             });
         // A reply to an inbound clock may already have carried this gesture.
-        if explicit_pause && let Some(intent) = &mut self.pending_local_pause_intent {
+        if let Some(intent) = self
+            .pending_local_pause_intent
+            .as_mut()
+            .filter(|_| explicit_pause)
+        {
             intent.native_sync_due = false;
         }
         if !receipt.is_seek && !explicit_pause {
