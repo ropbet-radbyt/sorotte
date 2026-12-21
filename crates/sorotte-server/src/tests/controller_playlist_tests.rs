@@ -2557,3 +2557,160 @@ fn file_switch_authority_follows_continuous_publication_not_join_or_name_order()
         runtime.handle_line_fanout(host, &file("Rejoined")).unwrap();
     }
 }
+
+#[test]
+fn temporary_file_extensions_preserve_only_uninterrupted_paused_finishes() {
+    let send = |runtime: &mut ServerRuntime, id: &str, message: serde_json::Value| {
+        let lines = runtime
+            .handle_line_fanout(id, &message.to_string())
+            .unwrap();
+        acknowledge_directed_state_counters(runtime, &decode_directed_lines(&lines));
+        lines
+    };
+    let file = |name: &str, duration| serde_json::json!({"Set":{"file":{"name":name,"duration":duration}}});
+    let move_to = |name: &str| serde_json::json!({"Set":{"room":{"name":name}}});
+    let revision = |runtime: &ServerRuntime| {
+        runtime
+            .transport_authority_revision_for_room("room1")
+            .unwrap()
+    };
+    let finished =
+        |runtime: &ServerRuntime| runtime.room_participant_status_scopes["room1"].terminal;
+    for case in [
+        "move",
+        "disconnect",
+        "withdraw",
+        "shorten",
+        "two-long",
+        "replace",
+        "lost",
+        "rejoin",
+        "seek-away",
+        "seek-same",
+        "resume",
+        "privacy",
+        "handoff",
+    ] {
+        let mut runtime = completion_room();
+        runtime.room_playlist_state_mut("room1").files.clear();
+        runtime.room_playlist_state_mut("room1").index = None;
+        send(&mut runtime, "alice", file("One", 50));
+        if case == "handoff" {
+            send(&mut runtime, "bob", file("Alt", 50));
+        }
+        let scope = completion_request(&runtime, "alice")["Set"]["playlistIndex"]["sorottePlaylistCompletion"].clone();
+        send(
+            &mut runtime,
+            "alice",
+            serde_json::json!({"State":{"playstate":{"position":50.,"paused":true,
+            "doSeek":false,"sorotteTransportRevision":scope["transportRevision"],"sorotteFileCompletion":scope}}}),
+        );
+        assert!(finished(&runtime));
+        let end = revision(&runtime);
+        let room = if case == "move" { "elsewhere" } else { "room1" };
+        send(
+            &mut runtime,
+            "late",
+            serde_json::json!({"Hello":{"username":"late","room":{"name":room},
+            "version":"1.7.5","features":{"sharedPlaylists":true,"sorotteReadinessV2":case != "resume"}}}),
+        );
+        let mut changed = send(&mut runtime, "late", file("Long", 54));
+        if case == "move" {
+            assert!(finished(&runtime));
+            changed = send(&mut runtime, "late", move_to("room1"));
+        }
+        assert!(!finished(&runtime));
+        assert_eq!(revision(&runtime), end + 1, "{case}");
+        assert!(
+            changed.iter().any(|m| m.client_id == "alice"
+                && m.line.contains("sorotteTransportRevision")
+                && !m.line.contains("sorottePlaylistEnded")),
+            "{case}"
+        );
+        send(&mut runtime, "late", file("Long", 54));
+        assert_eq!(revision(&runtime), end + 1);
+        let stale = send(
+            &mut runtime,
+            "bob",
+            serde_json::json!({"State":{"playstate":{
+            "position":0.,"paused":false,"doSeek":true,"sorotteTransportRevision":end},
+            "ignoringOnTheFly":{"client":1}}}),
+        );
+        let rejected: Vec<_> = stale
+            .iter()
+            .filter(|line| line.line.contains("sorotteTransportRejected"))
+            .collect();
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].client_id, "bob");
+        assert!(rejected[0].line.contains("sorotteAcceptedSeek"));
+        assert_eq!(runtime.room_playback_state("room1").position, 50.);
+        match case {
+            "seek-away" | "seek-same" | "resume" => {
+                let positions: &[f64] = if case == "seek-away" {
+                    &[7., 50.]
+                } else {
+                    &[50.]
+                };
+                for &position in positions {
+                    let base = revision(&runtime);
+                    send(
+                        &mut runtime,
+                        if case == "resume" { "late" } else { "alice" },
+                        serde_json::json!({"State":{"playstate":{
+                        "position":position,"paused":case!="resume","doSeek":true,
+                        "sorotteTransportRevision":base}}}),
+                    );
+                    assert!(revision(&runtime) > base, "{case}");
+                }
+            }
+            "replace" => {
+                send(&mut runtime, "alice", file("Other", 50));
+            }
+            "two-long" => {
+                send(&mut runtime, "bob", file("Longer", 56));
+            }
+            "privacy" => {
+                send(&mut runtime, "alice", file("**Hidden filename**", 50));
+            }
+            "lost" | "rejoin" | "handoff" => {
+                if case == "lost" {
+                    send(&mut runtime, "bob", file("One", 50));
+                }
+                send(
+                    &mut runtime,
+                    "alice",
+                    serde_json::json!({"Set":{"file":{}}}),
+                );
+                if case == "rejoin" {
+                    send(&mut runtime, "alice", file("One", 50));
+                }
+            }
+            _ => {}
+        }
+        match case {
+            "move" => {
+                send(&mut runtime, "late", move_to("elsewhere"));
+            }
+            "shorten" => {
+                send(&mut runtime, "late", file("Short", 47));
+            }
+            "disconnect" => {
+                runtime.handle_transport_disconnect_fanout("late").unwrap();
+            }
+            _ => {
+                send(&mut runtime, "late", serde_json::json!({"Set":{"file":{}}}));
+            }
+        }
+        if case == "two-long" {
+            assert!(!finished(&runtime));
+            assert_eq!(revision(&runtime), end + 1);
+            send(&mut runtime, "bob", move_to("elsewhere"));
+        }
+        let restored = !matches!(case, "replace" | "lost" | "rejoin" | "seek-away" | "resume");
+        assert_eq!(finished(&runtime), restored, "{case}");
+        if restored {
+            assert!(revision(&runtime) >= end + 2);
+            assert_eq!(runtime.room_playback_state("room1").position, 50.);
+        }
+    }
+}

@@ -559,6 +559,7 @@ impl ServerRuntime {
                 capabilities: capabilities.clone(),
                 file: None,
                 file_evidence: None,
+                file_end_revision: None,
             },
         )?;
         let mut replacement_outbound = Vec::new();
@@ -619,6 +620,7 @@ impl ServerRuntime {
                 capabilities: capabilities.clone(),
                 file: None,
                 file_evidence: None,
+                file_end_revision: None,
             },
         );
         // Membership itself is represented in participant snapshots even
@@ -874,32 +876,64 @@ impl ServerRuntime {
                 .is_none_or(|list| list.files.is_empty())
         }) else {
             session.file_evidence = None;
+            session.file_end_revision = None;
             return false;
         };
         if let Some(publication) = session.file_evidence.as_mut() {
-            return publication.evidence.observe(file.evidence())
-                && publication.is_host(self.file_publishers(room));
+            if !publication.evidence.observe(file.evidence()) {
+                return false;
+            }
+            session.file_end_revision = None;
+            return publication.is_host(self.file_publishers(room));
         }
+        session.file_end_revision = None;
         let order = FilePublication::next_order(self.file_publishers(room));
         session.file_evidence = Some(FilePublication::new(file.evidence(), order));
         false
     }
 
-    // A new longer copy invalidates a confirmed end but does not replace
-    // the current video or its subtitles.
-    fn file_extends_confirmed_end(
-        &self,
-        session: &ServerSession,
-        file: Option<&ServerSharedFile>,
-    ) -> bool {
-        session.file_evidence.is_some()
-            && self
+    fn longest_file_duration(&self, room: &str) -> f64 {
+        self.sessions
+            .values()
+            .filter(|peer| peer.room == room)
+            .filter_map(|peer| peer.file.as_ref()?.duration)
+            .fold(0_f64, f64::max)
+    }
+
+    // Re-evaluate the complete roster after any publication or departure.
+    // Never infer a finish from duration alone. A publisher present at the
+    // original finish must still be sharing its uninterrupted copy.
+    pub(crate) fn reconcile_file_end(&mut self, room: &str) -> bool {
+        let scope = self
+            .room_participant_status_scopes
+            .get(room)
+            .copied()
+            .unwrap_or_default();
+        let Some(end) = scope.file_end_revision else {
+            return false;
+        };
+        let clock = self.room_playback_state(room);
+        let witnessed = clock.paused
+            && self.sessions.values().any(|peer| {
+                peer.room == room
+                    && peer.file_end_revision == Some(end)
+                    && peer.file_evidence.is_some()
+            });
+        let terminal = witnessed && self.longest_file_duration(room) <= clock.position + 0.001;
+        let changed = terminal != scope.terminal;
+        if changed {
+            // Fence a Play or Replay issued against the previous boundary.
+            self.advance_transport_authority_revision(room);
+        }
+        if changed || !witnessed {
+            let current = self
                 .room_participant_status_scopes
-                .get(&session.room)
-                .is_some_and(|s| s.terminal)
-            && file
-                .and_then(|f| f.duration)
-                .is_some_and(|d| d > self.room_playback_state(&session.room).position + 0.001)
+                .entry(room.to_owned())
+                .or_default();
+            current.terminal = terminal;
+            current.file_end_revision = witnessed.then_some(end);
+        }
+        changed
     }
 
     // A file-only room has no selected row. Only a player sharing media
@@ -926,12 +960,7 @@ impl ServerRuntime {
         {
             return false;
         }
-        let longest = self
-            .sessions
-            .values()
-            .filter(|peer| &peer.room == room)
-            .filter_map(|peer| peer.file.as_ref()?.duration)
-            .fold(0_f64, f64::max);
+        let longest = self.longest_file_duration(room);
         end.is_some_and(|position| (position - longest).abs() <= 0.001)
     }
 
@@ -1299,6 +1328,7 @@ impl ServerRuntime {
                     let carried = session.file.clone();
                     self.observe_file_publication(&mut session, carried.as_ref());
                     self.sessions.insert(client_id.to_owned(), session.clone());
+                    let end_changed = self.reconcile_file_end(&session.room);
                     emit_server_lifecycle_transition(
                         "PLAYLIST-LOSE-AUTHORITY-001",
                         "playlist-selection",
@@ -1380,6 +1410,9 @@ impl ServerRuntime {
                             room_update_message.clone(),
                         ));
                     }
+                    if end_changed {
+                        self.publish_file_clock(&session.room, &mut outbound_messages);
+                    }
                     if left_file {
                         self.file_departed(&previous_room, &mut outbound_messages);
                     }
@@ -1439,11 +1472,6 @@ impl ServerRuntime {
                     let withdrawn = session.file_evidence.is_some() && file_update.is_none();
                     let switched =
                         self.observe_file_publication(&mut session, file_update.as_ref());
-                    let retired =
-                        switched || self.file_extends_confirmed_end(&session, file_update.as_ref());
-                    if retired {
-                        self.advance_transport_authority_revision(&session.room);
-                    }
                     session.file = file_update.clone();
                     self.sessions.insert(client_id.to_owned(), session.clone());
                     // A file transition retires the prior player sample for
@@ -1461,8 +1489,13 @@ impl ServerRuntime {
                     }
                     if withdrawn {
                         self.file_departed(&session.room, &mut outbound_messages);
-                    } else if retired {
-                        self.publish_file_clock(&session.room, &mut outbound_messages);
+                    } else {
+                        if switched {
+                            self.advance_transport_authority_revision(&session.room);
+                        }
+                        if switched || self.reconcile_file_end(&session.room) {
+                            self.publish_file_clock(&session.room, &mut outbound_messages);
+                        }
                     }
                 }
                 "controllerAuth" => {
@@ -2397,7 +2430,9 @@ impl ServerRuntime {
             if let ProtocolMessage::State(msg) = &mut correction
                 && let Some(sample) = &mut msg.state.playstate
             {
-                if playstate.followup.is_some() {
+                // The correction is private to the sender. Signal a stale
+                // first seek as well as a queued control, never an EOF poll.
+                if revisioned_control && playstate.terminal.is_none() {
                     sample.extra.insert(
                         sorotte_protocol::SOROTTE_TRANSPORT_REJECTED.into(),
                         true.into(),
@@ -2552,18 +2587,31 @@ impl ServerRuntime {
             }
             // A paused seek to the same endpoint still needs a transport
             // receipt. Carry forward only an already confirmed end.
-            let retained_end = room_state_before.paused
-                && sample_paused
-                && watcher_position == room_state_before.position
-                && self
-                    .room_participant_status_scopes
-                    .get(&session.room)
-                    .is_some_and(|s| s.terminal);
+            let retained = self
+                .room_participant_status_scopes
+                .get(&session.room)
+                .copied()
+                .filter(|_| {
+                    room_state_before.paused
+                        && sample_paused
+                        && watcher_position == room_state_before.position
+                });
             self.advance_transport_authority_revision(&session.room);
-            if (playstate.terminal.is_some() || retained_end)
-                && let Some(scope) = self.room_participant_status_scopes.get_mut(&session.room)
-            {
-                scope.terminal = true;
+            if let Some(scope) = self.room_participant_status_scopes.get_mut(&session.room) {
+                scope.terminal =
+                    playstate.terminal.is_some() || retained.is_some_and(|s| s.terminal);
+                if matches!(playstate.terminal, Some(inbound::TerminalPause::File(_))) {
+                    scope.file_end_revision = Some(scope.transport_revision);
+                    for peer in self
+                        .sessions
+                        .values_mut()
+                        .filter(|peer| peer.room == session.room && peer.file_evidence.is_some())
+                    {
+                        peer.file_end_revision = scope.file_end_revision;
+                    }
+                } else {
+                    scope.file_end_revision = retained.and_then(|s| s.file_end_revision);
+                }
             }
             let transport_revision = self
                 .transport_authority_revision_for_room(&session.room)

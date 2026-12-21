@@ -761,6 +761,8 @@ impl ServerRuntime {
             .any(|peer| peer.room == room && peer.file_evidence.is_some())
         {
             self.advance_transport_authority_revision(room);
+        } else {
+            self.reconcile_file_end(room);
         }
         self.publish_file_clock(room, outbound);
     }
@@ -801,6 +803,7 @@ impl ServerRuntime {
         scope.retained_since = None;
         scope.pending_start = None;
         scope.terminal = false;
+        scope.file_end_revision = None;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
     }
@@ -814,6 +817,7 @@ impl ServerRuntime {
         scope.retained_since = None;
         scope.pending_start = None;
         scope.terminal = false;
+        scope.file_end_revision = None;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
     }

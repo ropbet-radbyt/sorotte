@@ -379,6 +379,8 @@ pub struct ServerSession {
     pub capabilities: ServerClientCapabilities,
     pub(crate) file: Option<ServerSharedFile>,
     pub(crate) file_evidence: Option<sorotte_protocol::file_privacy::FilePublication>,
+    // Identifies the finish witnessed by this uninterrupted publication.
+    file_end_revision: Option<u64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -843,6 +845,8 @@ struct RoomParticipantStatusScope {
     retained_since: Option<u64>,
     pending_start: Option<sorotte_protocol::PlaylistStart>,
     terminal: bool,
+    // The original paused file end can outlive a temporary longer copy.
+    file_end_revision: Option<u64>,
     media_generation: u64,
     transport_revision: u64,
 }
@@ -860,6 +864,7 @@ impl Default for RoomParticipantStatusScope {
             retained_since: None,
             pending_start: None,
             terminal: false,
+            file_end_revision: None,
             media_generation: 1,
             transport_revision: 1,
         }
