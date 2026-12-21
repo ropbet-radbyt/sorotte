@@ -895,21 +895,17 @@ where
                 self.player_mut().set_position(position)?;
             } else if let (
                 ClientRuntimeAction::SetPlaylistIndex { index },
-                Some((expected_index, expected_epoch, end_position)),
+                Some((expected, epoch, end_position)),
             ) = (action, expected_playlist_state)
             {
+                let completion = self.session.playback_scope().map(|playback| {
+                    sorotte_protocol::PlaylistCompletion {
+                        playback,
+                        end_position,
+                    }
+                });
                 self.control
-                    .emit_playlist_index_if_current(
-                        *index,
-                        expected_index,
-                        expected_epoch,
-                        self.session.playback_scope().map(|playback| {
-                            sorotte_protocol::PlaylistCompletion {
-                                playback,
-                                end_position,
-                            }
-                        }),
-                    )
+                    .emit_playlist_index_if_current(*index, expected, epoch, completion)
                     .map_err(client_effect_player_error)?;
             } else {
                 ClientSession::dispatch_runtime_actions(
