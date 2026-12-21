@@ -12822,6 +12822,7 @@ fn managed_player_single_native_play_edge_emits_one_ready_before_gate_hold_pause
     runtime
         .drain_player_transport_coordination(0.1)
         .expect("one native Playing edge should be preserved before correction");
+    assert!(!runtime.publish_native_transport_if_needed(false));
 
     let intents = runtime
         .control()
@@ -13173,6 +13174,95 @@ fn native_play_after_seek_position_convergence_beats_stale_pause_correction() {
             .and_then(|extension| extension.intent)
             .is_some_and(|intent| intent.desired == UserReadinessIntent::Ready)
     }));
+    // The last timer tick could have been one millisecond before Play.
+    // No further inbound message or player sample is needed to publish it.
+    assert!(runtime.publish_native_transport_if_needed(false));
+    assert!(!runtime.publish_native_transport_if_needed(false));
+    let mutations: Vec<_> = runtime
+        .control()
+        .outbound_messages()
+        .iter()
+        .filter_map(|message| {
+            let ProtocolMessage::State(state) = message else {
+                return None;
+            };
+            state.state.playstate.as_ref()
+        })
+        .collect();
+    assert_eq!(mutations.len(), 1);
+    assert_eq!(mutations[0].paused, Some(false));
+    assert_eq!(mutations[0].transport_revision().unwrap(), Some(24));
+    assert_ne!(mutations[0].do_seek, Some(true));
+}
+
+#[test]
+fn only_an_unsent_current_native_gesture_gets_prompt_transport() {
+    for mode in [
+        "pause",
+        "already sent",
+        "new revision",
+        "outstanding",
+        "legacy",
+    ] {
+        let mut session = readiness_v2_session_with_intent(1, 41, 0, UserReadinessIntent::Ready);
+        let mut clock = serde_json::json!({"State":{"playstate":{
+            "position":7., "paused":false, "doSeek":false, "setBy":"bob"
+        }}});
+        if mode != "legacy" {
+            clock["State"]["playstate"]["sorotteTransportRevision"] = serde_json::json!(24);
+        }
+        let now = unix_wall_clock_time_seconds();
+        session
+            .apply_message_json_at(&clock.to_string(), now)
+            .unwrap();
+        session.model.playback.local_position = Some(7.);
+        session.model.playback.local_paused = Some(true);
+        let mut runtime = ClientRuntime::new(
+            session,
+            CoordinatedTestPlayer::default(),
+            QueuedRuntimeControl::default(),
+        );
+        runtime.prepare_playback_media(
+            LogicalMediaId::new("native-pause").unwrap(),
+            MediaTransportKind::LocalFile,
+            now,
+        );
+        runtime
+            .dispatch_native_player_readiness_action(
+                NativePlayerAction::Pause,
+                PlayerInteractionSurface::NativePlayerControl,
+            )
+            .unwrap();
+        match mode {
+            "already sent" => {
+                assert!(runtime.run_state_sync_heartbeat_with_ping(false));
+                runtime.session.model.playback.client_ignoring_on_the_fly = 0;
+            }
+            "new revision" => {
+                clock["State"]["playstate"]["sorotteTransportRevision"] = serde_json::json!(25);
+                runtime
+                    .session_mut()
+                    .apply_message_json_at(&clock.to_string(), now)
+                    .unwrap();
+            }
+            "outstanding" => runtime.session.model.playback.client_ignoring_on_the_fly = 1,
+            _ => {}
+        }
+        assert_eq!(
+            runtime.publish_native_transport_if_needed(false),
+            mode == "pause",
+            "{mode}"
+        );
+        assert!(!runtime.publish_native_transport_if_needed(false));
+        let pauses = runtime.control().outbound_messages().iter().filter(|message|
+            matches!(message, ProtocolMessage::State(state) if state.state.playstate.as_ref().and_then(|p| p.paused)==Some(true))
+        ).count();
+        assert_eq!(
+            pauses,
+            usize::from(matches!(mode, "pause" | "already sent")),
+            "{mode}"
+        );
+    }
 }
 
 #[test]

@@ -2321,6 +2321,11 @@ where
         self.runtime.projected_local_position_at(now_seconds)
     }
 
+    pub fn publish_native_transport_if_needed(&mut self, dont_slow_down_with_me: bool) -> bool {
+        self.runtime
+            .publish_native_transport_if_needed(dont_slow_down_with_me)
+    }
+
     pub fn run_state_sync_heartbeat_with_ping(&mut self, dont_slow_down_with_me: bool) -> bool {
         self.runtime
             .run_state_sync_heartbeat_with_ping(dont_slow_down_with_me)

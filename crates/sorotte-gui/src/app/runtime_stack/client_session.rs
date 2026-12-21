@@ -491,6 +491,13 @@ impl GuiClientSession {
         }
 
         let now = Instant::now();
+        if self
+            .runtime
+            .publish_native_transport_if_needed(self.dont_slow_down_with_me)
+        {
+            self.next_state_sync_heartbeat_at = Some(now + Self::STATE_SYNC_HEARTBEAT_INTERVAL);
+            return;
+        }
         let Some(next_heartbeat_at) = self.next_state_sync_heartbeat_at else {
             self.next_state_sync_heartbeat_at = Some(now + Self::STATE_SYNC_HEARTBEAT_INTERVAL);
             return;

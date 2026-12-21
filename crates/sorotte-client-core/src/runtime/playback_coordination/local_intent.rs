@@ -294,6 +294,7 @@ impl RuntimePlaybackCoordination {
             };
         self.pending_local_pause_intent = Some(PendingLocalPauseIntent {
             paused,
+            native_sync_due: false,
             room: room.to_owned(),
             local_media_generation,
             connection_generation: self.connection_generation,
@@ -321,6 +322,25 @@ impl RuntimePlaybackCoordination {
             play_handoff_started_at_seconds: None,
         });
         self.last_local_pause_intent_stage_accepted = Some(true);
+    }
+
+    /// The physical player has already changed. Publish once at the end
+    /// of this turn, after applying any incoming authority, instead of
+    /// letting a full heartbeat of real progress look like another seek.
+    pub(crate) fn take_native_sync_due(&mut self, session: &ClientSession) -> bool {
+        let Some(intent) = &mut self.pending_local_pause_intent else {
+            return false;
+        };
+        std::mem::take(&mut intent.native_sync_due)
+            && session.model.playback.client_ignoring_on_the_fly == 0
+            && !session.has_pending_playlist_index_reset_intent()
+            && self
+                .active_local_pause_state_mutation_intent(session)
+                .is_some_and(|change| {
+                    change.base_transport_revision.is_some()
+                        && session.current_room_playstate().and_then(|p| p.paused)
+                            == Some(!change.paused)
+                })
     }
 
     pub(super) fn has_active_local_pause_intent(
@@ -1010,6 +1030,9 @@ where
             // gesture outside the exact Preparing gate.
             self.playback_coordination
                 .stage_local_pause_intent(paused, &self.session);
+            if let Some(intent) = &mut self.playback_coordination.pending_local_pause_intent {
+                intent.native_sync_due = true;
+            }
         }
         let actions = self
             .session
@@ -1042,6 +1065,7 @@ pub(super) struct ConnectionLocalControlAuthority {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PendingLocalPauseIntent {
     pub(super) paused: bool,
+    pub(super) native_sync_due: bool,
     pub(super) room: String,
     pub(super) local_media_generation: u64,
     pub(super) connection_generation: u64,

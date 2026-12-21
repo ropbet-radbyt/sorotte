@@ -394,6 +394,9 @@ fn run_connected_session_branch_runtime_steps(
                 let _ = runtime.run_participant_status_heartbeat(now_seconds);
             }
         }
+        if outbound_state_sync_enabled {
+            runtime.publish_native_transport_if_needed(dont_slow_down_with_me);
+        }
         if !matches!(event, ConnectedSessionEvent::LocalInput { .. }) {
             publish_pending_local_file_updates(
                 runtime,

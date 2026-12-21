@@ -361,6 +361,12 @@ where
         })
     }
 
+    pub fn publish_native_transport_if_needed(&mut self, dont_slow_down_with_me: bool) -> bool {
+        self.playback_coordination
+            .take_native_sync_due(&self.session)
+            && self.run_state_sync_heartbeat_with_ping(dont_slow_down_with_me)
+    }
+
     pub fn run_state_sync_heartbeat_with_ping(&mut self, dont_slow_down_with_me: bool) -> bool {
         if !self.session.is_active() {
             return false;
