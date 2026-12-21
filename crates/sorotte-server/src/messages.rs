@@ -100,7 +100,7 @@ pub(crate) fn readiness_syncplay_chat_message(
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StateSyncOptions<'a> {
     pub(crate) terminal: bool,
-    pub(crate) awaiting_decision: bool,
+    pub(crate) remote_start_phase: Option<PlaybackBarrierPhase>,
     pub(crate) set_by: Option<&'a str>,
     pub(crate) transport_revision: Option<u64>,
     pub(crate) server_ignoring_counter: Option<u32>,
@@ -125,11 +125,17 @@ pub(crate) fn state_sync_message(
     } else {
         playstate.extra.insert("doSeek".to_owned(), Value::Null);
     }
-    if paused && options.awaiting_decision {
-        playstate.extra.insert(
-            sorotte_protocol::SOROTTE_AWAITING_DECISION.into(),
-            true.into(),
-        );
+    if paused {
+        let marker = match options.remote_start_phase {
+            Some(PlaybackBarrierPhase::Preparing) => Some(sorotte_protocol::SOROTTE_PREPARING),
+            Some(PlaybackBarrierPhase::AwaitingDecision) => {
+                Some(sorotte_protocol::SOROTTE_AWAITING_DECISION)
+            }
+            _ => None,
+        };
+        if let Some(marker) = marker {
+            playstate.extra.insert(marker.into(), true.into());
+        }
     }
     if paused && options.terminal {
         playstate

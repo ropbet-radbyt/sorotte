@@ -10,7 +10,7 @@ pub struct DirectPlayback {
     last_receipt: Option<TransportReceipt>,
     terminal_revision: Option<u64>,
     pending_file_end: Option<PendingFileEnd>,
-    remote_decision: bool,
+    remote_start_phase: Option<sorotte_protocol::PlaybackBarrierPhase>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -145,10 +145,8 @@ impl DirectPlayback {
         &self,
         session: &ClientSession,
     ) -> Option<sorotte_protocol::PlaybackBarrierPhase> {
-        if self.remote_decision {
-            return Some(sorotte_protocol::PlaybackBarrierPhase::AwaitingDecision);
-        }
-        session.playback_barrier_status().map(|s| s.phase)
+        self.remote_start_phase
+            .or_else(|| session.playback_barrier_status().map(|s| s.phase))
     }
 
     pub fn forward_delay_seconds(&self) -> f64 {
@@ -213,10 +211,15 @@ impl DirectPlayback {
                     .and_then(Value::as_bool)
                     == Some(true)
         });
-        let decision = state.playstate.as_ref().is_some_and(|p| {
-            p.paused == Some(true)
-                && p.extra.get(sorotte_protocol::SOROTTE_AWAITING_DECISION)
-                    == Some(&Value::Bool(true))
+        let remote_start_phase = state.playstate.as_ref().and_then(|p| {
+            if p.paused != Some(true) {
+                return None;
+            }
+            if p.extra.get(sorotte_protocol::SOROTTE_PREPARING) == Some(&Value::Bool(true)) {
+                return Some(sorotte_protocol::PlaybackBarrierPhase::Preparing);
+            }
+            (p.extra.get(sorotte_protocol::SOROTTE_AWAITING_DECISION) == Some(&Value::Bool(true)))
+                .then_some(sorotte_protocol::PlaybackBarrierPhase::AwaitingDecision)
         });
         let inbound = normalize_client_state_payload(state);
         let ping_requested = inbound.ping.is_some();
@@ -239,7 +242,7 @@ impl DirectPlayback {
             now,
         );
         if session.current_room_playstate_receipt_sequence() != before {
-            self.remote_decision = decision;
+            self.remote_start_phase = remote_start_phase;
             self.terminal_revision = if terminal {
                 session.current_room_transport_revision()
             } else {

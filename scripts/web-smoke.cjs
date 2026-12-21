@@ -367,7 +367,7 @@ async function playlistFixture(url) {
     const row = (page, index) => page.locator("#items button").nth(index);
     const current = (page, name, preparing = false) => page.waitForFunction(({ name, preparing }) =>
         document.querySelector('#items button[aria-current="true"]')?.textContent.endsWith(name) &&
-        document.querySelector("#title").textContent === name && document.querySelector("#toggle").disabled === preparing,
+        document.querySelector("#title").textContent === name && document.querySelector("#position").disabled === preparing,
     { name, preparing });
     for (const page of [first, second]) {
         page.setDefaultTimeout(6000);
@@ -1915,7 +1915,7 @@ async function roomFixture(url, web, tcp) {
     await alice.locator("#items button").nth(1).click();
     await alice.getByText("Waiting for viewers", {exact:true}).waitFor();
     assert(await alice.isDisabled("#position"));
-    assert(await alice.isDisabled("#toggle"));
+    assert.match(await alice.innerText("#toggle"), /I’m ready|Waiting…/);
     await until("desktop switched file", async () => (await command("get_property", "filename")) === "Next.webm");
     desktop.stdin.write("ready\n");
     if (await alice.getAttribute("#ready", "aria-pressed") !== "true") await alice.click("#ready");

@@ -118,6 +118,8 @@ pub const SOROTTE_FILE_SWITCH: &str = "sorotteFileSwitch";
 pub const SOROTTE_FILE_ORDER: &str = "sorotteFileOrder";
 /// A natural pause in a room without a playlist carries a PlaybackScope.
 pub const SOROTTE_FILE_COMPLETION: &str = "sorotteFileCompletion";
+/// A remote can show a coordinated start without joining the cohort.
+pub const SOROTTE_PREPARING: &str = "sorottePreparing";
 /// A spectator may answer a controller decision without joining the gate.
 pub const SOROTTE_AWAITING_DECISION: &str = "sorotteAwaitingDecision";
 /// The server accepted a natural terminal pause at this clock revision.

@@ -44,6 +44,7 @@ enum Request {
         reconnect: bool,
     },
     Ready,
+    ReadyToPlay,
     InlinePassword {
         room: String,
     },
@@ -750,6 +751,21 @@ impl Browser {
                     privacy(&self.options.name_privacy),
                     privacy(&self.options.size_privacy)
                 ))
+            }
+            Request::ReadyToPlay => {
+                // Use the native player's idempotent Play intent. A late
+                // gesture must never become a transport toggle after commit.
+                if self.runtime.player().barrier_phase(session)
+                    == Some(sorotte_protocol::PlaybackBarrierPhase::Preparing)
+                {
+                    self.runtime
+                        .run_direct_player_readiness_intent(
+                            false,
+                            sorotte_protocol::PlayerInteractionSurface::SorottePlaybackControl,
+                        )
+                        .ok()?;
+                }
+                json!(self.runtime.drain_direct_messages())
             }
             Request::Ready => {
                 self.runtime.run_toggle_ready(true).ok()?;

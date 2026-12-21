@@ -600,7 +600,7 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         await page.setInputFiles("#file", files("One", "Two", "Three"));
         await page.waitForFunction(() => document.querySelector("#position:disabled")?.max > 49
             && document.querySelector("video").readyState >= 2 && document.querySelector("#ready:enabled"));
-        assert(await page.isDisabled("#toggle"));
+        await page.locator("#toggle:enabled").filter({ hasText: "I’m ready" }).waitFor();
     }
     const a = await guest("Policy", "Owner", prefs);
     await openPreparing(a);
@@ -616,7 +616,14 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         assert.equal(requests().filter(r => r?.bufferingPolicy).length, n);
     }
     await policy(1);
-    for (const page of [a, b]) await page.click("#ready");
+    await remote.getByText("Waiting for viewers", { exact: true }).waitFor();
+    assert(await remote.isDisabled("#toggle"));
+    const mark = a.sent.length;
+    await a.click("#toggle");
+    await a.locator("#toggle:disabled").filter({ hasText: "Waiting…" }).waitFor();
+    assert.equal(await a.getAttribute("#ready", "aria-pressed"), "true");
+    assert(!a.sent.slice(mark).some(m => m.State?.playstate?.paused === false));
+    await b.click("#ready");
     await a.waitForFunction(() => !document.querySelector("video").paused);
     await seek(a, 46);
     await b.waitForFunction(() => document.querySelector("video").ended);

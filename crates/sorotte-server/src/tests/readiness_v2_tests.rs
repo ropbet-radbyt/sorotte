@@ -4119,6 +4119,14 @@ fn explicit_non_playing_remote_does_not_veto_an_all_eligible_start() {
         if !late {
             start_barrier(&mut runtime, "player");
         }
+        for id in ["remote", "player"] {
+            let snapshot = runtime.forced_state_sync_message_for_client(id, 0., true, false, None);
+            assert_eq!(
+                serde_json::to_value(snapshot).unwrap()["State"]["playstate"]["sorottePreparing"]
+                    .as_bool(),
+                (id == "remote").then_some(true)
+            );
+        }
         let member = &runtime.room_readiness["room"].participants["remote"].record;
         assert_eq!(member.participation_role, StartParticipationRole::Spectator);
         assert!(!member.start_eligible);

@@ -313,10 +313,16 @@ function setControls() {
     for (const button of el("items").querySelectorAll("button")) button.disabled = !connected() || editing || (!canControl && button.getAttribute("aria-current") !== "true");
     const blocked = Boolean(playbackBlock());
     if (blocked) cancelScrub();
-    for (const id of ["position", "toggle", "back", "ahead", "undoSeek"]) {
+    for (const id of ["position", "back", "ahead", "undoSeek"]) {
         el(id).disabled = blocked;
     }
-    el("toggle").textContent = player.target?.paused === false ? "Pause" : "Play";
+    if (preparing && !remote) {
+        el("toggle").textContent = ready ? "Waiting…" : "I’m ready";
+        el("toggle").disabled = editing || el("ready").disabled || ready;
+    } else {
+        el("toggle").textContent = player.target?.paused === false ? "Pause" : "Play";
+        el("toggle").disabled = blocked;
+    }
     if (!connected() || !canControl || player.target?.paused !== true) el("stayPaused").hidden = true;
     el("message").disabled = !connected() || features.chat === false;
     el("chat").querySelector("button").disabled = el("message").disabled;
@@ -387,6 +393,9 @@ function requestPlayback(options) {
 }
 
 function toggle(paused) {
+    if (preparing && !remote && !paused && !el("toggle").disabled) {
+        return send(call("readyToPlay"));
+    }
     return requestPlayback({ paused });
 }
 
@@ -478,7 +487,7 @@ function mediaEvents() {
             clearMedia(message);
             if (media.folder && library.server) resolveCurrent(true);
         },
-        warn: note, toggle,
+        warn: note, toggle: () => toggle(),
     };
 }
 

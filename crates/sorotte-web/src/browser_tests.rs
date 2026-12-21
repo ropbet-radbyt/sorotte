@@ -906,9 +906,14 @@ fn remote_decisions_and_rejections_follow_the_accepted_room_clock() {
         "technicalState":sorotte_protocol::TechnicalPlayability::Unknown.summary(),
         "participationRole":"spectator", "roomReady":false, "startEligible":false
     }}}}));
-    receive(json!({"State":{"playstate":{"paused":true,"position":0.,
-        "sorotteTransportRevision":7,"sorotteAwaitingDecision":true}}}));
     let gate = || call(json!({"op":"poll","now":1.}))["gate"].clone();
+    let update = receive(json!({"State":{"playstate":{"paused":true,"position":0.,
+        "sorotteTransportRevision":6,"sorottePreparing":true}}}));
+    assert_eq!(update["preparing"], true);
+    assert_eq!(gate(), "preparing");
+    let update = receive(json!({"State":{"playstate":{"paused":true,"position":0.,
+        "sorotteTransportRevision":7,"sorotteAwaitingDecision":true}}}));
+    assert_eq!(update["preparing"], false);
     assert_eq!(gate(), "awaitingDecision");
     let reply = call(json!({"op":"transport","position":0.,"seek":false,"paused":true,"now":1.}));
     assert!(!reply.as_array().unwrap().is_empty());
@@ -925,7 +930,10 @@ fn remote_decisions_and_rejections_follow_the_accepted_room_clock() {
     assert!(gate().is_null());
     receive(json!({"State":{"playstate":{"paused":true,"position":0.,
         "sorotteTransportRevision":7,"sorotteAwaitingDecision":true}}}));
+    receive(json!({"State":{"playstate":{"paused":true,"position":0.,
+        "sorotteTransportRevision":6,"sorottePreparing":true}}}));
     assert!(gate().is_null());
+    assert_eq!(call(json!({"op":"readyToPlay"})), json!([]));
 }
 
 #[test]
