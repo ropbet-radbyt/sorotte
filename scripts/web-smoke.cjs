@@ -1919,5 +1919,7 @@ run().then(() => assert.deepEqual(errors, [])).catch(async error => {
             return closed;
         });
     await Promise.all([...exited, persistent?.close(), browser?.close()]);
-    if (profile) fs.rmSync(profile, { recursive: true, maxRetries: 5 });
+    // On Windows Chromium cache handles can outlive the context close.
+    // Wait for the OS to release them and still fail if cleanup cannot finish.
+    if (profile) await fs.promises.rm(profile, { recursive: true, maxRetries: 10 });
 });
