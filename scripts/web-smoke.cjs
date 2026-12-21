@@ -1842,6 +1842,25 @@ async function roomFixture(url, web, tcp) {
         const sample = await Promise.all([mpvTime(), time(alice), time(bob)]);
         return room?.paused && sample.every(p => Math.abs(p - room.position) < 0.25);
     });
+    // A player-only offset must never reach a peer, even briefly before
+    // a later room sample restores the correct position.
+    const anchor = room.position;
+    // Signed CLI arguments are relative to the previous offset.
+    for (const [argument, offset] of [[6, 6], [-10, -4], [0, 0]]) {
+        const before = room.received;
+        desktop.stdin.write("offset " + argument + "\n");
+        await until("private desktop offset " + offset, async () => {
+            const peers = await Promise.all([time(alice), time(bob)]);
+            assert(room.paused && [room.position, ...peers].every(t => Math.abs(t - anchor) < 0.5),
+                "a personal offset moved the paused room");
+            return room.received > before && Math.abs(await mpvTime() - anchor - offset) < 0.35;
+        });
+    }
+    desktop.stdin.write("play\n");
+    await playingTogether("CLI Play after offset changes", [alice, bob]);
+    desktop.stdin.write("pause\n");
+    await until("CLI pause", async () =>
+        room.paused && await mpvPaused() && await paused(alice) && await paused(bob));
     await command("seek", 7, "absolute+exact");
     // A seek can reach the browser before mpv finishes applying the room's
     // acknowledgement. Start playback only after all three have settled.
@@ -1899,8 +1918,16 @@ async function roomFixture(url, web, tcp) {
     assert(await mpvPaused());
     await alice.click("#toggle");
     await atEnd();
+    desktop.stdin.write("play\n");
+    await playingTogether("CLI replay after a second mpv finish", [alice]);
+    assert(await mpvTime() < 10);
     await alice.click("#toggle");
-    await playingTogether("replay after a second mpv finish", [alice]);
+    await until("pause for another finish", async () => room.paused && await mpvPaused());
+    await seek(47);
+    await alice.click("#toggle");
+    await atEnd();
+    await alice.click("#toggle");
+    await playingTogether("browser replay after CLI replay", [alice]);
     assert(await mpvTime() < 10);
     await alice.click("#toggle");
     await until("replayed room paused", async () => await paused(alice) && await mpvPaused());
@@ -1932,6 +1959,10 @@ async function roomFixture(url, web, tcp) {
         element.dispatchEvent(new Event("change"));
     });
     await until("both players near the end", async () => await time(alice) > 45 && await mpvTime() > 45);
+    desktop.stdin.write("offset 2\n");
+    await until("mpv finishes ahead of the room", async () =>
+        await command("get_property", "eof-reached") && await time(alice) < 49.8);
+    desktop.stdin.write("offset 4\n");
     await until("browser and mpv advance together", async () =>
         await alice.innerText("#title") === "Last.webm" && await command("get_property", "filename") === "Last.webm");
     console.log("Mixed browser and mpv completion passed.");
