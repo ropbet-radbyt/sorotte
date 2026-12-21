@@ -1300,6 +1300,48 @@ mod tests {
     }
 
     #[test]
+    fn inbound_traffic_preserves_a_pause_and_checks_an_actual_unpause() {
+        for (paused, can_control) in [(true, true), (false, false)] {
+            let session = v2_session_with_canonical_intent(
+                UserReadinessIntent::Ready,
+                ReadinessMutationSource::DirectUser {
+                    surface: DirectReadinessSurface::CliCommand,
+                },
+            );
+            let mut app = ClientApplication::new(session, MpvAdapter::simulated());
+            app.player_mut().open_file("control.mkv").unwrap();
+            app.player_mut().set_paused(paused).unwrap();
+            app.session_mut().apply_player_playback_telemetry_update(
+                &sorotte_player_api::PlayerPlaybackTelemetryUpdate::default().with_paused(paused),
+            );
+            let config = ClientLoopConfig {
+                readiness_supported_override: Some(true),
+                local_can_control_override: Some(can_control),
+                ..crate::tests::test_client_loop_config()
+            };
+            assert!(!app.readiness_gate_holds_current_playback());
+            assert!(
+                run_connected_session_branch_runtime_steps(
+                    &mut app,
+                    &config,
+                    &mut CliNetworkOptionsHealthReporter::default(),
+                    1.,
+                    false,
+                    false,
+                    ConnectedSessionEvent::InboundMessage(r#"{"State":{}}"#),
+                )
+                .is_none()
+            );
+            assert_eq!(
+                app.session().local_paused(),
+                Some(true),
+                "initial pause {paused}"
+            );
+            assert!(app.player().paused());
+        }
+    }
+
+    #[test]
     fn v2_ready_at_start_waits_for_fresh_canonical_membership() {
         let mut session = ClientSession::default();
         session
