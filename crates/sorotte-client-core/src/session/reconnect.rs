@@ -403,24 +403,23 @@ impl ClientSession {
                 intent.base_transport_revision == Some(pending.transport_revision)
                     && intent.paused != pending.paused
             });
-        let mut seek_anchor = None;
-        if pending_transport_evidence_superseded_by_local_intent {
-            // A user command based on this exact canonical revision is newer
-            // than the still-pending player proof for that revision. Waiting
-            // for the superseded pause state would deadlock the new command's
-            // State response forever. If the seek itself is still waiting
-            // for player evidence, preserve its room trajectory instead
-            // of inferring a second seek from a pre-seek sample.
-            if let Some(pending) = self.pending_playstate_transport_evidence.take()
-                && pending.seek_position_seconds.is_some()
-                && self.room() == Some(pending.room.as_str())
-                && current_transport_revision == Some(pending.transport_revision)
-            {
-                seek_anchor = self
-                    .current_room_playstate_at(received_at_seconds)
-                    .and_then(|state| state.position);
-            }
-        }
+        // A newer Play/Pause supersedes the pending pause proof. Waiting
+        // for that proof would deadlock the command. Keep an unconfirmed
+        // seek's room trajectory so a late pre-seek timestamp cannot be
+        // inferred as a second seek.
+        let seek_anchor = if pending_transport_evidence_superseded_by_local_intent {
+            self.pending_playstate_transport_evidence
+                .take()
+                .filter(|pending| self.room() == Some(pending.room.as_str()))
+                .filter(|pending| current_transport_revision == Some(pending.transport_revision))
+                .and_then(|pending| pending.seek_position_seconds)
+                .and_then(|_| {
+                    self.current_room_playstate_at(received_at_seconds)?
+                        .position
+                })
+        } else {
+            None
+        };
         let pending_transport_evidence_satisfied = self
             .pending_playstate_transport_evidence
             .as_ref()
