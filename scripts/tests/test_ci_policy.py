@@ -2689,7 +2689,7 @@ class CiPolicyTests(unittest.TestCase):
                             "(ingest_client_ping_metrics|record_ping_challenge|forward_delay_seconds|participant_status|ParticipantStatus|"
                             "collect_due_periodic_updates_at|"
                             "delete field (set_by|"
-                            "transport_revision|terminal|awaiting_decision|"
+                            "transport_revision|terminal|remote_start_phase|"
                             "client_latency_calculation|"
                             "client_ignoring_counter|server_rtt_seconds|"
                             "latency_calculation_seconds) from struct "
