@@ -1242,3 +1242,44 @@ fn state_packets_refresh_timeout_while_forced_sync_ack_is_pending() {
         "bob should not be closed while forced-sync acknowledgement is pending"
     );
 }
+
+#[test]
+fn resume_without_seek_holds_the_accepted_position_for_every_viewer() {
+    for (target, old) in [(27.5, 3.), (3., 27.5)] {
+        for seek in [false, true] {
+            for author in ["controller", "follower"] {
+                let mut runtime = ServerRuntime::default();
+                runtime.set_time_now_override_seconds(Some(0.));
+                for client in ["controller", "follower"] {
+                    runtime.handle_line(client, &format!(
+                        r#"{{"Hello":{{"username":"{client}","room":{{"name":"room1"}},"version":"1.2.255"}}}}"#
+                    )).unwrap();
+                    acknowledge_server_state_counter(&mut runtime, client, 1);
+                }
+                for (rev, position, paused, do_seek) in [
+                    (1, old, true, true),
+                    (2, target, true, true),
+                    (3, old, false, seek),
+                ] {
+                    let lines = runtime.handle_line_fanout(if paused { "controller" } else { author },
+                        &serde_json::json!({"State":{"playstate":{"position":position,"paused":paused,
+                           "doSeek":do_seek,"sorotteTransportRevision":rev}}}).to_string()).unwrap();
+                    let messages = decode_directed_lines(&lines);
+                    assert_eq!(messages.len(), 2);
+                    acknowledge_directed_state_counters(&mut runtime, &messages);
+                    let expected = if do_seek { position } else { target };
+                    assert_eq!(runtime.room_playback_state("room1").position, expected);
+                    for (_, state) in messages {
+                        let ProtocolMessage::State(state) = state else {
+                            panic!("expected State")
+                        };
+                        let play = state.state.playstate.unwrap();
+                        assert_eq!(play.position, Some(expected));
+                        assert_eq!(play.paused, Some(paused));
+                        assert_eq!(play.do_seek, Some(do_seek));
+                    }
+                }
+            }
+        }
+    }
+}

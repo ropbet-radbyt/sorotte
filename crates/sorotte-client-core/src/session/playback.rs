@@ -84,12 +84,33 @@ impl ClientSession {
         Some(self.local_transport_state(*target_position, paused, true))
     }
 
+    /// Play resumes a revisioned pause at the accepted room position. A
+    /// delayed decoder can still be reporting either side of the last seek.
+    /// Explicit seeks (including replay) carry their own positions.
+    pub(super) fn transport_command_position(
+        &self,
+        position: f64,
+        pause: Option<bool>,
+        seek: bool,
+    ) -> f64 {
+        if !seek
+            && pause == Some(false)
+            && self.current_room_transport_revision().is_some()
+            && let Some(state) = self.current_room_playstate()
+            && state.paused == Some(true)
+        {
+            return state.position.unwrap_or(position);
+        }
+        position
+    }
+
     pub(super) fn local_transport_state(
         &mut self,
         position: f64,
         paused: bool,
         seek: bool,
     ) -> StatePayload {
+        let position = self.transport_command_position(position, Some(paused), seek);
         let playstate = self.with_current_transport_revision(
             PlaystatePayload::new()
                 .with_position(position)

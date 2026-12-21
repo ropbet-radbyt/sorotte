@@ -403,12 +403,23 @@ impl ClientSession {
                 intent.base_transport_revision == Some(pending.transport_revision)
                     && intent.paused != pending.paused
             });
+        let mut seek_anchor = None;
         if pending_transport_evidence_superseded_by_local_intent {
             // A user command based on this exact canonical revision is newer
             // than the still-pending player proof for that revision. Waiting
             // for the superseded pause state would deadlock the new command's
-            // State response forever.
-            self.pending_playstate_transport_evidence = None;
+            // State response forever. If the seek itself is still waiting
+            // for player evidence, preserve its room trajectory instead
+            // of inferring a second seek from a pre-seek sample.
+            if let Some(pending) = self.pending_playstate_transport_evidence.take()
+                && pending.seek_position_seconds.is_some()
+                && self.room() == Some(pending.room.as_str())
+                && current_transport_revision == Some(pending.transport_revision)
+            {
+                seek_anchor = self
+                    .current_room_playstate_at(received_at_seconds)
+                    .and_then(|state| state.position);
+            }
         }
         let pending_transport_evidence_satisfied = self
             .pending_playstate_transport_evidence
@@ -506,6 +517,7 @@ impl ClientSession {
             let reconciled_local_position = initial_remote_baseline
                 .as_ref()
                 .and_then(|playstate| playstate.position)
+                .or(seek_anchor)
                 .unwrap_or(local_position);
             let reconciled_local_paused = initial_remote_baseline
                 .as_ref()
@@ -528,8 +540,14 @@ impl ClientSession {
                 received_at_seconds,
             );
 
+            let seeked = seeked && seek_anchor.is_none();
+            let position = self.transport_command_position(
+                reconciled_local_position,
+                local_pause_mutation_intent.map(|intent| intent.paused),
+                seeked,
+            );
             let mut playstate = PlaystatePayload::new()
-                .with_position(reconciled_local_position)
+                .with_position(position)
                 .with_paused(reconciled_local_paused);
             if seeked {
                 playstate = playstate.with_do_seek(true);

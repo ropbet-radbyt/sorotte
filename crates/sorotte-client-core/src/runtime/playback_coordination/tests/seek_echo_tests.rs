@@ -1867,3 +1867,32 @@ fn malformed_or_unversioned_emitted_states_cannot_arm_seek_correlation() {
         );
     }
 }
+
+#[test]
+fn resume_without_seek_uses_the_accepted_position_before_player_convergence() {
+    for play_first in [true, false] {
+        for stale in [0., 3., 27.5] {
+            let mut f = SeekFixture::new();
+            f.seek();
+            if play_first {
+                assert!(f.runtime.run_set_paused(false).unwrap());
+            }
+            assert!(f.reconcile(f.echo()).playstate.is_none());
+            if !play_first {
+                assert!(f.runtime.run_set_paused(false).unwrap());
+            }
+            // A pause transition can arrive with the pre-seek timestamp.
+            f.queue_observation(false, stale);
+            assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+            let play = f.take_response().playstate.expect("Play after Seek");
+            assert_eq!(play.paused, Some(false));
+            assert_eq!(play.transport_revision().unwrap(), Some(35));
+            assert_eq!(
+                play.position,
+                Some(11.),
+                "play_first={play_first}, stale={stale}"
+            );
+            assert_ne!(play.do_seek, Some(true));
+        }
+    }
+}

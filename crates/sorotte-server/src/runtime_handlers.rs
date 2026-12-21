@@ -2549,7 +2549,19 @@ impl ServerRuntime {
             && !readiness_v2_transport
             && !pause_is_already_automatic;
         let sample_paused = playstate.paused.unwrap_or(room_state_before.paused);
-        let playback_sample_position = playstate.position.map(|mut position| {
+        // A revisioned Play without a seek resumes the paused clock. A
+        // pre-seek sample can arrive with the new pause flag, including
+        // from another controller. Never seed the room with that sample.
+        let resume = room_state_before.paused
+            && !sample_paused
+            && do_seek != Some(true)
+            && playstate.transport_revision.is_some();
+        let position = if resume {
+            Some(room_state_before.position)
+        } else {
+            playstate.position
+        };
+        let playback_sample_position = position.map(|mut position| {
             if !sample_paused {
                 position += forward_delay_seconds;
             }
