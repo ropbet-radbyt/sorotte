@@ -145,6 +145,8 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
             await until("explicit rejection", () => second.received.slice(before).some(m =>
                 m.State?.playstate?.sorotteAcceptedSeek === null));
             await release(second);
+            await second.locator("#notice").filter({ hasText: /room changed.*try again/i }).waitFor();
+            assert.doesNotMatch(await first.innerText("#notice"), /room changed/i);
             await both(previous ? 22 : 35);
             const start = second.sent.length;
             await second.click("#undoSeek");

@@ -43,10 +43,7 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
         let Some(scope) = self.session.playback_scope() else {
             return Vec::new();
         };
-        if !self
-            .player
-            .begin_file_completion(&self.session, end, scope.transport_revision)
-        {
+        if !self.player.begin_file_completion(&self.session, &scope) {
             return Vec::new();
         }
         let mut state = self.session.terminal_playstate(end);

@@ -47,7 +47,6 @@ impl Browser {
                     | Action::ShuffleRemainingPlaylist
                     | Action::ShuffleEntirePlaylist
                     | Action::QueuePlaylistItem { .. }
-                    | Action::UndoSeek
             )
         {
             return Some(json!({"waiting":true}));
@@ -71,7 +70,7 @@ impl Browser {
             Action::UndoPlaylistChange => Request::Undo,
             Action::ShuffleRemainingPlaylist => Request::Shuffle { all: false },
             Action::ShuffleEntirePlaylist => Request::Shuffle { all: true },
-            Action::UndoSeek => Request::UndoSeek { now: Some(now) },
+            Action::UndoSeek => return Some(json!({"undoSeek":true})),
             Action::KeepWaitingForSeekPreparation => return Some(json!({"decision":"wait"})),
             Action::JoinNearestBufferedSeekPreparation => return Some(json!({"decision":"join"})),
             Action::CancelSeekPreparation => return Some(json!({"decision":"cancel"})),
@@ -118,7 +117,7 @@ impl Browser {
             }
         };
         let reply = self.run(task)?;
-        if reply.get("error").is_some() || reply.get("queued").is_some() {
+        if reply.get("error").is_some() {
             return Some(reply);
         }
         Some(json!({"reply":reply.get("message").unwrap_or(&reply)}))

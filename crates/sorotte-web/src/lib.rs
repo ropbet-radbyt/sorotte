@@ -40,6 +40,7 @@ struct Viewer {
     initiated: bool,
     completed_at: Option<f64>,
     completion_revision: Option<u64>,
+    completion_epoch: Option<u64>,
     retry_revision: Option<u64>,
     ended_at: Option<f64>,
     now: f64,
@@ -181,9 +182,14 @@ impl browser::Browser {
             eof_reached: Some(flags & 16 != 0),
             ..Default::default()
         };
-        self.viewer
-            .outbox
-            .extend(self.runtime.observe_direct_player(observation, now));
+        let actions = self.runtime.observe_direct_player(observation, now);
+        if phase == PlayerTransportPhase::Ended {
+            // An ended element would restart at zero on play(). Wait for
+            // reconciliation against the next playable target.
+            self.viewer.outbox.clear();
+        } else {
+            self.viewer.outbox.extend(actions);
+        }
     }
 }
 
@@ -402,6 +408,18 @@ mod tests {
         sample(0.1, 20., 1, 1., 0, 1.);
         drain();
         assert!(can_correct());
+    }
+
+    #[test]
+    fn parked_decoder_samples_retire_play_commands_without_restarting() {
+        reset(false, false);
+        room(0., 50., false, false);
+        sample(0.01, 50., 1, 1., 0, 1.);
+        assert_eq!(action(), 2);
+        for i in 1..=80 {
+            sample(f64::from(i) / 10., 50., 17, 1., 0, 0.);
+            assert_eq!(action(), 0);
+        }
     }
 
     #[test]

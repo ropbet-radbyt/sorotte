@@ -625,6 +625,10 @@ impl Browser {
                 self.viewer.completed_at = Some(terminal);
                 // Advances and terminal pauses share one conditional receipt.
                 self.viewer.completion_revision = revision.filter(|_| receipts);
+                self.viewer.completion_epoch = self
+                    .runtime
+                    .session()
+                    .current_room_playlist_canonical_epoch();
                 json!(messages)
             }
             Request::Shuffle { all } => json!(self.runtime.direct_shuffle(all)),
@@ -958,10 +962,7 @@ impl Browser {
                     .filter(|state| state.paused == Some(false))
                     .and_then(|state| state.position);
             }
-            if msg.state.playstate.as_ref().is_some_and(|p| {
-                p.extra.get(sorotte_protocol::SOROTTE_TRANSPORT_REJECTED)
-                    == Some(&Value::Bool(true))
-            }) {
+            if self.runtime.player().transport_rejected(&msg.state) {
                 event["transportRejected"] = json!(true);
             }
             let reply = self.runtime.receive_direct_state(msg.state.clone(), now);
@@ -1168,16 +1169,21 @@ impl Browser {
                         .retry_revision
                         .take()
                         .is_some_and(|r| Some(r) == revision && !paused);
-                    // A positive offset can leave the decoder parked at EOF
-                    // throughout a rewind. A new room boundary crossing must
-                    // still be observed before the next end can be sent.
-                    let rewound = self.viewer.completed_at.is_some_and(|end| position < end)
-                        && revision
-                            .zip(self.viewer.completion_revision)
-                            .is_some_and(|(new, old)| new > old);
-                    if retry || rewound {
+                    // A held decoder may never emit another ended event,
+                    // even after a seek. Reopen the decision on a newer
+                    // clock, never resend the old command. An edited list
+                    // still needs its specific retry receipt.
+                    let newer = revision
+                        .zip(self.viewer.completion_revision)
+                        .is_some_and(|(new, old)| new > old);
+                    let rewound = self.viewer.completed_at.is_some_and(|end| position < end);
+                    let playing = !paused
+                        && self.viewer.completion_epoch
+                            == session.current_room_playlist_canonical_epoch();
+                    if retry || (newer && (rewound || playing)) {
                         self.viewer.completed_at = None;
                         self.viewer.completion_revision = None;
+                        self.viewer.completion_epoch = None;
                         if rewound {
                             self.viewer.ended_at = None;
                         }

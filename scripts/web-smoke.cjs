@@ -262,15 +262,22 @@ async function installEditDelay(page) {
         const frames = [];
         let hold = false;
         let holdAfterPlaylist = false;
+        let holdBeforeList = false;
+        window.holdRoster = () => { holdBeforeList = true; };
         window.holdEdit = () => { hold = true; };
         window.holdAfterPlaylist = () => { holdAfterPlaylist = true; };
         window.releaseEdit = () => {
+            holdBeforeList = false;
             hold = false;
             for (const deliver of frames.splice(0)) deliver();
         };
         window.WebSocket = class extends WebSocket {
             set onmessage(handler) {
                 super.onmessage = event => {
+                    if (holdBeforeList && JSON.parse(event.data).List) {
+                        holdBeforeList = false;
+                        hold = true;
+                    }
                     if (hold) frames.push(() => handler(event));
                     else {
                         if (holdAfterPlaylist && JSON.parse(event.data).Set?.playlistChange) {
@@ -767,6 +774,7 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
                 await local.locator("#toggle").filter({ hasText: "Play" }).waitFor();
             }
             const phone = await newPage();
+            await installEditDelay(phone);
             const controls = [];
             phone.on("websocket", ws => ws.on("framesent", f => {
                 const state = JSON.parse(f.payload).State?.playstate;
@@ -777,11 +785,14 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await phone.check("#remoteOnly");
             await phone.click("#connect");
             const replayStart = frames.length;
+            const phase = phone.locator("#people li").filter({ hasText: "Local" }).locator(".phase");
+            await phase.filter({ hasText: "Ended" }).waitFor({ state: "attached" });
             await phone.click("#toggle:enabled");
             await local.waitForFunction(() => {
                 const video = document.querySelector("video");
                 return !video.paused && video.currentTime > 11 && video.currentTime < 16;
             });
+            await phase.filter({ hasText: "Playing" }).waitFor({ state: "attached" });
             assert(!frames.slice(replayStart).some(m => m.Set?.file && !m.Set.file.name));
             await phone.click("#toggle");
             await local.locator("#toggle").filter({ hasText: "Play" }).waitFor();
@@ -800,12 +811,69 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             // A paused, file-only switch invalidates both the accepted
             // Undo origin and a gesture that has yet to send its first seek.
             const slider = phone.locator("#position");
-            await command(phone, "seek 7");
+            await phone.locator("#people").filter({ hasText: "Changed.webm" }).waitFor({ state: "attached" });
+            await phone.waitForSelector("#toggle:enabled");
+            controls.length = 0;
+            // Deliver the replacement clock first. A typed command must
+            // survive the refresh without running against either video.
+            await phone.evaluate(() => window.holdRoster());
+            announce("Updated.webm");
+            await phone.waitForSelector("#toggle:disabled");
+            for (const text of ["play", "undo", "seek +10", "seek 7"]) {
+                await command(phone, text);
+                assert.equal(await phone.inputValue("#message"), "/" + text);
+                assert.match(await phone.innerText("#notice"), /updating.*try again/i);
+            }
+            await phone.evaluate(() => window.releaseEdit());
+            await phone.locator("#people").filter({ hasText: "Updated.webm" }).waitFor({ state: "attached" });
+            await phone.waitForSelector("#toggle:enabled");
+            assert.deepEqual(controls, []);
+            assert.equal(await phone.innerText("#toggle"), "Play");
+            await phone.press("#message", "Enter");
+            assert.equal(await phone.inputValue("#message"), "");
             await until("paused remote seek", async () => Number(await slider.inputValue()) === 7);
             controls.length = 0;
             await slider.scrollIntoViewIfNeeded();
             const box = await slider.boundingBox();
             const move = fraction => phone.mouse.move(box.x + box.width * fraction, box.y + box.height / 2);
+            // A temporary duration disagreement can hide and restore the
+            // same range before mouseup, without replacing the host file.
+            const longer = new net.Socket();
+            try {
+                await move(0.14);
+                await phone.mouse.down();
+                await move(0.66);
+                assert(Number(await slider.inputValue()) > 25);
+                await once(longer.connect(tcp, "127.0.0.1"), "connect");
+                longer.write(JSON.stringify({ Hello: { username: "Longer", room: { name: roomName }, version: "1.7.5" } }) + "\n");
+                longer.write(JSON.stringify({ Set: { file: { name: "Extra.webm", duration: 60 } } }) + "\n");
+                await slider.waitFor({ state: "hidden" });
+                assert.deepEqual(controls, []);
+                longer.write(JSON.stringify({ Set: { file: {} } }) + "\n");
+                await slider.waitFor({ state: "visible" });
+                await phone.mouse.up();
+                assert.equal(Number(await slider.inputValue()), 7);
+                assert.deepEqual(controls, []);
+
+                // Range keys emit change on each step. The still-held key
+                // must be cancelled even between two completed steps.
+                await slider.focus();
+                await phone.keyboard.down("ArrowRight");
+                await until("first step", () => controls.length === 1);
+                longer.write(JSON.stringify({ Set: { file: { name: "Extra.webm", duration: 60 } } }) + "\n");
+                await slider.waitFor({ state: "hidden" });
+                longer.write(JSON.stringify({ Set: { file: {} } }) + "\n");
+                await slider.waitFor({ state: "visible" });
+                await slider.focus();
+                await phone.keyboard.down("ArrowRight");
+                await phone.keyboard.up("ArrowRight");
+                await command(phone, "seek 7");
+                await until("fresh seek after cancellation", () => controls.at(-1) === 7);
+                assert.equal(controls.length, 2);
+                controls.length = 0;
+            } finally {
+                longer.destroy();
+            }
             await move(0.14);
             await phone.mouse.down();
             await move(0.66);

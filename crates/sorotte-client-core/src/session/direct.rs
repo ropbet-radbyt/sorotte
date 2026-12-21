@@ -13,10 +13,10 @@ pub struct DirectPlayback {
     remote_decision: bool,
 }
 
+#[derive(PartialEq, Eq)]
 struct PendingFileEnd {
-    revision: u64,
+    scope: sorotte_protocol::PlaybackScope,
     generation: u64,
-    position: f64,
     endpoint_revision: u64,
 }
 
@@ -134,35 +134,48 @@ impl DirectPlayback {
         self.ping.forward_delay_seconds().clamp(0.0, 1.0)
     }
 
-    /// A report is not a receipt. Each distinct longest endpoint observed
-    /// on this playing revision can supersede an in-flight report. Repeated
-    /// polls, decoder jitter and duplicate rosters cannot generate retries.
+    /// One report per playing clock and observed endpoint. A competing
+    /// seek can reach EOF without ever moving the decoder off its last
+    /// frame. The old report cannot settle that new clock.
     pub(crate) fn begin_file_completion(
         &mut self,
         session: &ClientSession,
-        position: f64,
-        revision: u64,
+        scope: &sorotte_protocol::PlaybackScope,
     ) -> bool {
+        let boundary = PendingFileEnd {
+            scope: scope.clone(),
+            generation: session.playlist_playback_reset_generation(),
+            endpoint_revision: session.model.room.file_endpoint_revision,
+        };
         if self.current_intent(session).is_some()
             || session.current_room_playstate().and_then(|p| p.paused) != Some(false)
+            || self.pending_file_end.as_ref() == Some(&boundary)
         {
             return false;
         }
-        let generation = session.playlist_playback_reset_generation();
-        let endpoint_revision = session.model.room.file_endpoint_revision;
-        if let Some(prior) = &self.pending_file_end
-            && prior.generation == generation
-            && (prior.revision != revision || prior.endpoint_revision == endpoint_revision)
-        {
-            return false;
-        }
-        self.pending_file_end = Some(PendingFileEnd {
-            revision,
-            generation,
-            position,
-            endpoint_revision,
-        });
+        self.pending_file_end = Some(boundary);
         true
+    }
+
+    /// A forced correction goes only to the sender. Earlier servers
+    /// acknowledge rejected seeks with a null target and no rejection flag.
+    pub fn transport_rejected(&self, state: &StatePayload) -> bool {
+        let Some(sample) = &state.playstate else {
+            return false;
+        };
+        if sample
+            .extra
+            .get(sorotte_protocol::SOROTTE_TRANSPORT_REJECTED)
+            == Some(&Value::Bool(true))
+        {
+            return true;
+        }
+        let counter = state.ignoring_on_the_fly.as_ref().and_then(|i| i.client);
+        self.pending.as_ref().is_some_and(|pending| {
+            pending.receipt.is_seek
+                && counter == Some(pending.receipt.client_counter)
+                && sample.extra.get(sorotte_protocol::SOROTTE_ACCEPTED_SEEK) == Some(&Value::Null)
+        })
     }
 
     pub fn receive(
@@ -206,19 +219,6 @@ impl DirectPlayback {
         );
         if session.current_room_playstate_receipt_sequence() != before {
             self.remote_decision = decision;
-            if terminal
-                || self.pending_file_end.as_ref().is_some_and(|pending| {
-                    session
-                        .current_room_transport_revision()
-                        .is_some_and(|r| r > pending.revision)
-                        && session
-                            .current_room_playstate()
-                            .and_then(|state| state.position)
-                            .is_some_and(|p| p < pending.position)
-                })
-            {
-                self.pending_file_end = None;
-            }
             self.terminal_revision = if terminal {
                 session.current_room_transport_revision()
             } else {

@@ -216,8 +216,7 @@ let remoteDuration = 0;
 const currentTime = () => remote ? player.position() : player.video.currentTime;
 function remoteClock() {
     const duration = remoteDuration;
-    el("position").hidden = !duration;
-    el("position").max = duration || 1;
+    setScrubRange(duration);
     if (!dragging) el("position").value = currentTime();
     el("clock").textContent = formatTime(dragging ? Number(el("position").value) : currentTime()) +
         (duration ? " / " + formatTime(duration) : "");
@@ -279,8 +278,23 @@ el("controllerForm").onsubmit = event => {
     send(messages);
 };
 
+function hasPlaybackSource() {
+    return remote ? haveRoster && sharedFiles().length > 0 : Boolean(player.media) && !resumeCopy;
+}
+
+// The same availability check applies to buttons, keyboard and chat.
+// Never defer an old command until a different video becomes available.
+function playbackBlock() {
+    if (!connected()) return "Wait for the room to connect and try again.";
+    if (pendingEdit) return waitingForEdit;
+    if (!canControl) return "Only a controller can change playback in this room.";
+    if (!player.target || (remote && !haveRoster) || resumeCopy) return "The room is updating. Check the video and try again.";
+    if (!hasPlaybackSource()) return "Wait for a player to share a video and try again.";
+    return "";
+}
+
 function setControls() {
-    const active = connected() && (remote ? haveRoster && sharedFiles().length > 0 : Boolean(player.media) && !resumeCopy);
+    const active = connected() && hasPlaybackSource();
     const ready = Boolean(members.get(identity.name)?.isReady);
     el("ready").textContent = ready ? "Ready ✓" : "Ready";
     el("ready").setAttribute("aria-pressed", String(ready));
@@ -300,8 +314,10 @@ function setControls() {
     for (const id of ["choose", "replace"]) el(id).disabled = editing || !connected();
     for (const id of ["addFiles", "addPlex", "manageList"]) el(id).disabled = editing || !connected() || !canControl;
     for (const button of el("items").querySelectorAll("button")) button.disabled = !connected() || editing || (!canControl && button.getAttribute("aria-current") !== "true");
+    const blocked = Boolean(playbackBlock());
+    if (blocked) cancelScrub();
     for (const id of ["position", "toggle", "back", "ahead", "undoSeek"]) {
-        el(id).disabled = editing || !active || !player.target || !canControl;
+        el(id).disabled = blocked;
     }
     el("toggle").textContent = player.target?.paused === false ? "Pause" : "Play";
     if (!connected() || !canControl || player.target?.paused !== true) el("stayPaused").hidden = true;
@@ -320,7 +336,7 @@ function openMedia(media, { replay = false } = {}) {
     resumeCopy = null;
     if (!media.automatic) cancelLookup();
     note("");
-    dragging = false;
+    cancelScrub();
     el("empty").hidden = true;
     el("transport").hidden = false;
     el("sourceBar").hidden = false;
@@ -346,6 +362,7 @@ function retireMedia(message) {
 }
 
 function clearMedia(warning) {
+    cancelScrub();
     resumeCopy = null;
     el("video").hidden = true;
     el("empty").hidden = false;
@@ -357,21 +374,27 @@ function clearMedia(warning) {
     note(warning);
 }
 
-function requestPlayback({ paused, position = 0, seek = false, relative = false, roomTime = false }) {
-    if (pendingEdit) return note(waitingForEdit);
-    if (!canControl || !connected() || !player.target || (remote ? el("toggle").disabled : !player.media)) return;
-    const ended = !seek && !remote && player.video.ended ? player.video.duration : undefined;
-    const result = call("transport", { paused, position, seek, relative, roomTime, ended, now: performance.now() / 1000 });
+function requestPlayback(options) {
+    const reason = playbackBlock();
+    if (reason) {
+        note(reason);
+        return false;
+    }
+    const now = performance.now() / 1000;
+    const ended = !options.seek && !remote && player.video.ended ? player.video.duration : undefined;
+    const result = options.undo ? call("undoSeek", { now }) :
+        call("transport", { position: 0, seek: false, relative: false, roomTime: false, ...options, ended, now });
     if (result.error) return note(result.error);
-    send(result);
+    note("");
+    if (!result.queued) send(result);
 }
 
 function toggle(paused) {
-    requestPlayback({ paused });
+    return requestPlayback({ paused });
 }
 
 function skip(position) {
-    requestPlayback({ position, seek: true, relative: true });
+    return requestPlayback({ position, seek: true, relative: true });
 }
 
 function endProgress() {
@@ -421,7 +444,7 @@ function mediaEvents() {
         },
         loaded(media, video) {
             startProgress(media);
-            el("position").max = video.duration;
+            setScrubRange(video.duration);
             shareMedia();
             setControls();
             el("status").textContent = "Waiting for room state";
@@ -1061,6 +1084,7 @@ function handle(message) {
             if (JSON.stringify(members.get(name)?.file) !== file) clearedFiles.delete(name);
         }
         remoteDuration = message.duration || 0;
+        if (remote) setScrubRange(remoteDuration);
         const binding = player.selection?.fileOnly;
         if (binding && !resumeCopy && !sameFileHost(binding) && sharedFiles().length) retireMedia("");
         if (awaitingRoster) {
@@ -1107,7 +1131,7 @@ function handle(message) {
         player.receive(message.playback);
         setControls();
     }
-    if (message.transportRejected) note("The room changed before your queued control could apply.");
+    if (message.transportRejected) note("The room changed before your control could apply. Check the video and try again.");
     if (message.Chat) chat(message.Chat);
 }
 
@@ -1261,7 +1285,7 @@ for (const choice of ["wait", "join", "cancel"]) el("seek" + choice).onclick = (
 function command(text) {
     const action = call("command", {text, editing: Boolean(pendingEdit), now: performance.now() / 1000});
     if (action.waiting) return note(waitingForEdit);
-    if (action.queued) return note("");
+    if (action.undoSeek) return requestPlayback({ undo: true });
     if (action.error) return note(action.error);
     if (action.help) {
         chat({ username: "Commands · only you", message: "/play, /pause, /seek 1:30, /seek +10, /undo, /offset 2, /toggle, /list, /room NAME, /playlist, /select 2, /next, /delete 2, /undoplaylist, /shuffleremainingplaylist, /shuffleentireplaylist, /queue YOUTUBE_LINK. Start with // to send a slash." });
@@ -1271,9 +1295,9 @@ function command(text) {
     if (action.rooms) el("roomsButton").click();
     if (action.room) switchRoom(action.room);
     if (action.decision) decideSeek(action.decision);
-    if (action.toggle || action.pause != null) toggle(action.pause);
-    if (action.seek != null) requestPlayback({ position: action.seek, seek: true, roomTime: true });
-    if (action.relative != null) skip(action.relative);
+    if (action.toggle || action.pause != null) return toggle(action.pause);
+    if (action.seek != null) return requestPlayback({ position: action.seek, seek: true, roomTime: true });
+    if (action.relative != null) return skip(action.relative);
     if (action.offset != null) {
         if (remote || Math.abs(action.offset) > 600) return note("Use an offset between −600 and 600 seconds on a player.");
         const previous = { ...preferences };
@@ -1290,9 +1314,10 @@ el("chat").onsubmit = event => {
     event.preventDefault();
     const text = el("message").value.trim();
     if (connected() && text) {
+        if (text.startsWith("/") && !text.startsWith("//")) {
+            if (command(text.slice(1)) === false) return;
+        } else send(call("chat", { text: text.startsWith("//") ? text.slice(1) : text }));
         el("message").value = "";
-        if (text.startsWith("/") && !text.startsWith("//")) command(text.slice(1));
-        else send(call("chat", { text: text.startsWith("//") ? text.slice(1) : text }));
     }
 };
 el("ready").onclick = () => send(call("ready"));
@@ -1352,39 +1377,56 @@ el("enableSound").onclick = () => player.sound.enable();
 el("resume").onclick = () => { player.sound.enable(); player.enable(); };
 el("toggle").onclick = () => toggle();
 el("stayPaused").onclick = () => toggle(true);
-el("undoSeek").onclick = () => {
-    const messages = call("undoSeek", { now: performance.now() / 1000 });
-    if (messages.error) return note(messages.error);
-    note("");
-    if (!messages.queued) send(messages);
-};
+el("undoSeek").onclick = () => requestPlayback({ undo: true });
 el("back").onclick = () => skip(-seekStep());
 el("ahead").onclick = () => skip(seekStep());
 const scrubber = el("position");
-let scrubGeneration;
+// A focused range can emit change synchronously on hide or disable.
+// Invalidate its preview first, and ignore the whole remaining gesture
+// (even if the old bounds return before the pointer is released).
+const heldControls = new Map();
+let scrubState = "idle";
+function cancelScrub() {
+    // Keyboard ranges commit each step, going idle between repeats.
+    for (const [key, held] of heldControls) {
+        if (held.slider) heldControls.delete(key);
+    }
+    if (scrubState !== "active") return;
+    scrubState = "cancelled";
+    dragging = false;
+    scrubber.value = currentTime();
+}
+function setScrubRange(duration) {
+    const max = duration || 1;
+    if (scrubber.hidden === !duration && Number(scrubber.max) === max) return;
+    cancelScrub();
+    scrubber.hidden = !duration;
+    scrubber.max = max;
+}
 function invalidateSelection({ keepListUndo = false } = {}) {
     if (!keepListUndo) el("undoList").disabled = true;
     awaitingRoster = null;
     ++selectionGeneration;
-    if (scrubGeneration != null) scrubber.value = currentTime();
-    dragging = false;
+    cancelScrub();
     remoteDuration = 0;
 }
-scrubber.onpointerdown = () => { scrubGeneration = selectionGeneration; };
-scrubber.onpointercancel = () => { dragging = false; scrubGeneration = undefined; };
+scrubber.onpointerdown = () => { scrubState = "active"; };
+scrubber.onpointercancel = cancelScrub;
 scrubber.oninput = () => {
-    scrubGeneration ??= selectionGeneration;
-    dragging = scrubGeneration === selectionGeneration;
-    if (!dragging) scrubber.value = currentTime();
-};
-scrubber.onchange = () => {
-    const stale = scrubGeneration != null && scrubGeneration !== selectionGeneration;
-    scrubGeneration = undefined;
-    dragging = false;
-    if (stale) {
+    if (scrubState === "cancelled") {
         scrubber.value = currentTime();
         return;
     }
+    scrubState = "active";
+    dragging = true;
+};
+scrubber.onchange = () => {
+    if (scrubState === "cancelled" || scrubber.hidden || scrubber.disabled) {
+        scrubber.value = currentTime();
+        return;
+    }
+    scrubState = "idle";
+    dragging = false;
     requestPlayback({ position: Number(scrubber.value), seek: true, roomTime: remote });
 };
 el("mute").onclick = () => {
@@ -1408,7 +1450,6 @@ el("full").onclick = async () => {
 };
 // A held key can emit many changes. When the slider disappears during
 // a roster refresh, the same key can even become a page-level shortcut.
-const heldControls = new Map();
 document.addEventListener("keyup", event => heldControls.delete(event.key));
 document.addEventListener("keydown", event => {
     const slider = event.target === scrubber;
@@ -1416,10 +1457,11 @@ document.addEventListener("keydown", event => {
         event.altKey || event.ctrlKey || event.metaKey || (!slider && event.target.closest("input,button,select,a"))) return;
     if (![" ", "ArrowLeft", "ArrowRight"].includes(event.key) &&
         !(slider && ["ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key))) return;
-    if (!event.repeat) heldControls.set(event.key, selectionGeneration);
-    if (heldControls.get(event.key) !== selectionGeneration) return event.preventDefault();
+    if (!event.repeat) heldControls.set(event.key, { generation: selectionGeneration, slider });
+    const held = heldControls.get(event.key);
+    if (held?.generation !== selectionGeneration || held.slider !== slider) return event.preventDefault();
     if (slider) {
-        scrubGeneration = selectionGeneration;
+        scrubState = "active";
         return;
     }
     if (event.key === " ") toggle();
