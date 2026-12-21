@@ -51,6 +51,7 @@ async fn room_and_embed_assets_are_served_only_by_their_own_host() {
         "/desktop-server",
         "/app.css",
         "/still.svg",
+        "/bootstrap.js",
         "/app.js",
         "/core.js",
         "/folders.js",

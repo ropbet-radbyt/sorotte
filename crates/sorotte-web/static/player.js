@@ -45,7 +45,7 @@ export async function createPlayer(video, events) {
         sound.stop();
         // Report a held decoder to People even when this shorter copy
         // cannot end the room. Only finishPlayback can request completion.
-        if (!holdingStart && !video.seeking) sample(false, 0);
+        if (!video.seeking) sample(false, 0);
         events.update(video, holdingStart ? "Waiting for offset" : "Ended");
         return true;
     }
@@ -116,7 +116,8 @@ export async function createPlayer(video, events) {
 
     function sample(buffering, ahead) {
         const flags = Number(video.paused) | (video.seeking ? 2 : 0) | (buffering ? 4 : 0) |
-            (video.ended ? 16 : 0) | (!media.youtube && !video.seekable.length ? 32 : 0);
+            (video.ended ? 16 : 0) | (!media.youtube && !video.seekable.length ? 32 : 0) |
+            (holdingStart ? 64 : 0);
         core.sample(now(), video.currentTime, flags, video.playbackRate, restarts, ahead);
     }
 

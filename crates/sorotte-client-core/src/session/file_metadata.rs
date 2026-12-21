@@ -83,19 +83,6 @@ impl ClientSession {
         sorotte_protocol::file_privacy::strip_filename_for_compare(filename, strip_url)
     }
 
-    pub(super) fn privacy_hashes_match(
-        left_raw: &str,
-        left_hash: &str,
-        right_raw: &str,
-        right_hash: &str,
-    ) -> bool {
-        left_raw.to_lowercase() == right_raw.to_lowercase()
-            || left_raw == right_raw
-            || left_raw == right_hash
-            || left_hash == right_raw
-            || left_hash == right_hash
-    }
-
     pub(super) fn is_plex_uri(filename: &str) -> bool {
         is_plex_playlist_uri(filename)
     }
@@ -189,7 +176,12 @@ impl ClientSession {
 
         let left_hash = Self::hash_filesize_for_compare(&left_raw);
         let right_hash = Self::hash_filesize_for_compare(&right_raw);
-        Self::privacy_hashes_match(&left_raw, &left_hash, &right_raw, &right_hash)
+        sorotte_protocol::file_privacy::privacy_hashes_match(
+            &left_raw,
+            &left_hash,
+            &right_raw,
+            &right_hash,
+        )
     }
 
     pub(super) fn file_sizes_match(left: &FileSize, right: &FileSize) -> bool {
@@ -267,15 +259,6 @@ impl ClientSession {
         candidates
     }
 
-    fn same_filename_without_plex_uri_hints(left: &str, right: &str) -> bool {
-        let strip_url = Self::is_url(left) ^ Self::is_url(right);
-        let left_stripped = Self::strip_filename_for_compare(left, strip_url);
-        let right_stripped = Self::strip_filename_for_compare(right, strip_url);
-        let left_hash = Self::hash_filename_for_compare(&left_stripped);
-        let right_hash = Self::hash_filename_for_compare(&right_stripped);
-        Self::privacy_hashes_match(&left_stripped, &left_hash, &right_stripped, &right_hash)
-    }
-
     pub(super) fn filenames_match(left: &str, right: &str) -> bool {
         if left == PRIVACY_HIDDEN_FILENAME || right == PRIVACY_HIDDEN_FILENAME {
             return true;
@@ -285,11 +268,11 @@ impl ClientSession {
             let right_candidates = Self::filename_compare_candidates(right);
             return left_candidates.iter().any(|left_candidate| {
                 right_candidates.iter().any(|right_candidate| {
-                    Self::same_filename_without_plex_uri_hints(left_candidate, right_candidate)
+                    sorotte_protocol::file_privacy::same_filename(left_candidate, right_candidate)
                 })
             });
         }
-        Self::same_filename_without_plex_uri_hints(left, right)
+        sorotte_protocol::file_privacy::same_filename(left, right)
     }
 
     pub(super) fn file_payload_from_shared_file(file: &SharedFile) -> FilePayload {

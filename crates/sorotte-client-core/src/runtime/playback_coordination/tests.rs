@@ -4319,6 +4319,126 @@ fn rejected_local_offset_seek_retains_pending_natural_completion() {
 }
 
 #[test]
+fn legacy_players_discard_unrelated_or_premature_ends_without_a_clock_guard() {
+    for (name, duration) in [("different.mkv", 240.), ("episode1.mkv", 233.)] {
+        let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
+        runtime
+            .observe_external_player_end_of_file(
+                LocalFileUpdate::new(name).with_duration_seconds(duration),
+                Some(duration),
+                unix_wall_clock_time_seconds(),
+            )
+            .unwrap();
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        assert!(!runtime.has_pending_natural_playback_completion());
+        assert!(runtime.control().outbound_messages().is_empty());
+        assert_eq!(
+            runtime.session().current_room_playlist().unwrap().index,
+            Some(0)
+        );
+    }
+}
+
+#[test]
+fn scoped_native_eof_waits_for_room_time_and_rechecks_a_late_copy_or_seek() {
+    for (index, name) in [(0, "episode1.mkv"), (2, "episode3.mkv")] {
+        for mode in ["offset", "longer", "seek", "pause"] {
+            let mut runtime = natural_completion_playlist_runtime(index, name);
+            let crate::ConnectionPhase::Active(caps) = &mut runtime.session.model.connection.phase
+            else {
+                unreachable!()
+            };
+            caps.playlist_completion = true;
+            runtime.local_playback_offset_seconds = 10.;
+            let clock = |position, revision| {
+                serde_json::json!({"State":{"playstate":{
+                "position":position,"paused":false,"doSeek":revision!=7,"sorotteTransportRevision":revision}}}).to_string()
+            };
+            runtime
+                .session_mut()
+                .apply_message_json(&clock(230., 7))
+                .unwrap();
+            runtime
+                .observe_external_player_end_of_file(
+                    LocalFileUpdate::new(name).with_duration_seconds(240.),
+                    Some(230.),
+                    unix_wall_clock_time_seconds(),
+                )
+                .unwrap();
+            assert!(
+                !runtime
+                    .run_advance_playlist_after_natural_completion()
+                    .unwrap()
+            );
+            assert!(runtime.has_pending_natural_playback_completion());
+            let mut boundary = 240.;
+            if mode == "longer" {
+                boundary = 246.;
+                let frame = serde_json::json!({"Set":{"user":{"bob":{"room":{"name":"room1"},"file":{"name":name,"duration":boundary}}}}});
+                runtime
+                    .session_mut()
+                    .apply_message_json(&frame.to_string())
+                    .unwrap();
+                runtime
+                    .session_mut()
+                    .apply_message_json(&clock(240., 7))
+                    .unwrap();
+                assert!(
+                    !runtime
+                        .run_advance_playlist_after_natural_completion()
+                        .unwrap()
+                );
+                assert!(runtime.has_pending_natural_playback_completion());
+            }
+            assert!(runtime.control().outbound_messages().is_empty());
+            if mode == "pause" {
+                let pause = serde_json::json!({"State":{"playstate":{"position":230.,"paused":true,"sorotteTransportRevision":7}}});
+                runtime
+                    .session_mut()
+                    .apply_message_json(&pause.to_string())
+                    .unwrap();
+                assert!(
+                    !runtime
+                        .run_advance_playlist_after_natural_completion()
+                        .unwrap()
+                );
+                assert!(!runtime.has_pending_natural_playback_completion());
+                assert!(runtime.control().outbound_messages().is_empty());
+                continue;
+            }
+            let revision = if mode == "seek" { 8 } else { 7 };
+            runtime
+                .session_mut()
+                .apply_message_json(&clock(boundary, revision))
+                .unwrap();
+            assert_eq!(
+                runtime
+                    .run_advance_playlist_after_natural_completion()
+                    .unwrap(),
+                mode != "seek"
+            );
+            assert!(!runtime.has_pending_natural_playback_completion());
+            let messages = runtime.control().outbound_messages();
+            if mode == "seek" {
+                assert!(messages.is_empty());
+            } else {
+                let frame = serde_json::to_value(&messages[0]).unwrap();
+                let position = if index == 0 {
+                    &frame["Set"]["playlistIndex"]["sorottePlaylistCompletion"]["endPosition"]
+                } else {
+                    &frame["State"]["playstate"]["position"]
+                };
+                assert_eq!(*position, boundary, "{frame}");
+            }
+        }
+    }
+}
+
+#[test]
 fn natural_completion_advances_once_only_while_completed_file_is_canonical() {
     let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
     let (playlist_revision, playlist_index) = runtime

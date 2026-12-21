@@ -2560,13 +2560,7 @@ fn file_switch_authority_follows_continuous_publication_not_join_or_name_order()
 
 #[test]
 fn temporary_file_extensions_preserve_only_uninterrupted_paused_finishes() {
-    let send = |runtime: &mut ServerRuntime, id: &str, message: serde_json::Value| {
-        let lines = runtime
-            .handle_line_fanout(id, &message.to_string())
-            .unwrap();
-        acknowledge_directed_state_counters(runtime, &decode_directed_lines(&lines));
-        lines
-    };
+    let send = send_and_acknowledge;
     let file = |name: &str, duration| serde_json::json!({"Set":{"file":{"name":name,"duration":duration}}});
     let move_to = |name: &str| serde_json::json!({"Set":{"room":{"name":name}}});
     let revision = |runtime: &ServerRuntime| {
@@ -2712,5 +2706,226 @@ fn temporary_file_extensions_preserve_only_uninterrupted_paused_finishes() {
             assert!(revision(&runtime) >= end + 2);
             assert_eq!(runtime.room_playback_state("room1").position, 50.);
         }
+    }
+}
+
+fn send_and_acknowledge(
+    runtime: &mut ServerRuntime,
+    id: &str,
+    message: serde_json::Value,
+) -> Vec<DirectedOutboundLine> {
+    let lines = runtime
+        .handle_line_fanout(id, &message.to_string())
+        .unwrap();
+    acknowledge_directed_state_counters(runtime, &decode_directed_lines(&lines));
+    lines
+}
+
+fn playlist_boundary(runtime: &ServerRuntime, last: bool, position: f64) -> serde_json::Value {
+    let mut request = completion_request(runtime, "alice");
+    let scope = &mut request["Set"]["playlistIndex"]["sorottePlaylistCompletion"];
+    if last {
+        let playlist = runtime.room_playlist_state("room1");
+        scope["index"] = playlist.index.into();
+        scope["playlistEpoch"] = playlist.epoch.into();
+        serde_json::json!({"State":{"playstate":{"position":position, "paused":true, "doSeek":false,
+            "sorotteTransportRevision":scope["transportRevision"], "sorottePlaylistCompletion":scope}}})
+    } else {
+        scope["endPosition"] = position.into();
+        request
+    }
+}
+
+#[test]
+fn automatic_next_and_final_pause_recheck_the_selected_duration_and_refresh_the_sender() {
+    use sorotte_protocol::file_privacy::{PRIVACY_HIDDEN_FILENAME as hidden, privacy_hash};
+    let hash = privacy_hash("one");
+    for last in [false, true] {
+        for (short, late, extends) in [
+            ("one", "one", true),
+            ("one", &hash, true),
+            ("one", hidden, false),
+            (hidden, hidden, true),
+            ("one", "other", false),
+            ("other", "one", true),
+        ] {
+            let mut runtime = completion_room();
+            if last {
+                runtime.room_playlist_state_mut("room1").files.truncate(1);
+            }
+            let send = send_and_acknowledge;
+            let file = |name: &str, duration| serde_json::json!({"Set":{"file":{"name":name,"duration":duration}}});
+            send(&mut runtime, "alice", file(short, 44));
+            let stale = playlist_boundary(&runtime, last, 44.);
+            let old = completion_request(&runtime, "alice");
+            let before = runtime.transport_authority_revision_for_room("room1");
+            send(&mut runtime, "bob", file(late, 50));
+            if extends {
+                for request in [stale.clone(), if last { stale.clone() } else { old }] {
+                    let correction = send(&mut runtime, "alice", request);
+                    assert!(correction.iter().all(|m| m.client_id == "alice"));
+                    for tag in [
+                        "\"List\"",
+                        "sorotteCompletionRetry",
+                        "sorotteTransportRevision",
+                    ] {
+                        assert!(
+                            correction.iter().any(|m| m.line.contains(tag)),
+                            "{short} {late} {last} {tag}"
+                        );
+                    }
+                    assert_eq!(
+                        runtime.transport_authority_revision_for_room("room1"),
+                        before
+                    );
+                    assert_eq!(runtime.room_playlist_state("room1").index, Some(0));
+                    assert!(!runtime.room_playback_state("room1").paused);
+                }
+            }
+            let request = if extends {
+                playlist_boundary(&runtime, last, 50.)
+            } else {
+                stale
+            };
+            send(&mut runtime, "alice", request);
+            assert_eq!(
+                runtime.room_participant_status_scopes["room1"].terminal, last,
+                "{short} {late}"
+            );
+            assert_eq!(
+                runtime.room_playlist_state("room1").index,
+                Some(i64::from(!last))
+            );
+        }
+    }
+    let mut runtime = completion_room();
+    send_and_acknowledge(
+        &mut runtime,
+        "bob",
+        serde_json::json!({"Set":{"file":{"name":"one","duration":99}}}),
+    );
+    send_and_acknowledge(
+        &mut runtime,
+        "alice",
+        serde_json::json!({"Set":{"playlistIndex":{"index":1}}}),
+    );
+    assert_eq!(runtime.room_playlist_state("room1").index, Some(1));
+}
+
+#[test]
+fn temporary_playlist_extensions_restore_replay_only_for_the_same_paused_occurrence() {
+    let file = |name: &str, duration| serde_json::json!({"Set":{"file":{"name":name,"duration":duration}}});
+    let move_to = |name: &str| serde_json::json!({"Set":{"room":{"name":name}}});
+    let send = send_and_acknowledge;
+    let scope = |runtime: &ServerRuntime| runtime.room_participant_status_scopes["room1"];
+    for case in [
+        "withdraw",
+        "disconnect",
+        "move",
+        "replace",
+        "shorten",
+        "append",
+        "resume",
+        "seek",
+        "reselect",
+        "same",
+        "publisher-left",
+    ] {
+        let mut runtime = completion_room();
+        runtime.room_playlist_state_mut("room1").files.truncate(1);
+        send(&mut runtime, "alice", file("one", 44));
+        let end = playlist_boundary(&runtime, true, 44.);
+        send(&mut runtime, "alice", end);
+        let confirmed = scope(&runtime);
+        assert!(confirmed.terminal);
+        send(&mut runtime, "bob", file("alternate", 55));
+        assert_eq!(scope(&runtime), confirmed);
+        if case == "move" {
+            send(&mut runtime, "bob", move_to("other"));
+        }
+        let mut changed = send(&mut runtime, "bob", file("one", 50));
+        if case == "move" {
+            assert!(scope(&runtime).terminal);
+            changed = send(&mut runtime, "bob", move_to("room1"));
+        }
+        assert!(
+            changed.iter().any(|m| m.client_id == "alice"
+                && m.line.contains("sorotteTransportRevision")
+                && !m.line.contains("sorottePlaylistEnded")),
+            "{case}"
+        );
+        let suspended = scope(&runtime);
+        assert!(!suspended.terminal);
+        assert_eq!(
+            suspended.transport_revision,
+            confirmed.transport_revision + 1
+        );
+        assert_eq!(runtime.room_playback_state("room1").position, 44.);
+        send(&mut runtime, "bob", file("one", 51));
+        assert_eq!(scope(&runtime), suspended);
+        match case {
+            "resume" | "seek" | "same" => {
+                // A Syncplay peer can resume directly, without first
+                // submitting a separate readiness intent.
+                if case == "resume" {
+                    send(
+                        &mut runtime,
+                        "legacy",
+                        serde_json::json!({"Hello":{"username":"legacy","room":{"name":"room1"},"version":"1.7.5"}}),
+                    );
+                }
+                send(
+                    &mut runtime,
+                    if case == "resume" { "legacy" } else { "alice" },
+                    serde_json::json!({"State":{"playstate":{
+                    "position":if case=="seek" {13.} else {44.},"paused":case!="resume","doSeek":true,
+                    "sorotteTransportRevision":suspended.transport_revision}}}),
+                );
+                assert!(
+                    scope(&runtime).transport_revision > suspended.transport_revision,
+                    "{case}"
+                );
+            }
+            "append" => {
+                send(
+                    &mut runtime,
+                    "alice",
+                    serde_json::json!({"Set":{"playlistChange":{"files":["one","next"]}}}),
+                );
+            }
+            "reselect" => {
+                send(
+                    &mut runtime,
+                    "alice",
+                    serde_json::json!({"Set":{"playlistIndex":{"index":0}}}),
+                );
+            }
+            "publisher-left" => {
+                runtime.handle_transport_disconnect_fanout("alice").unwrap();
+            }
+            _ => {}
+        }
+        match case {
+            "disconnect" => {
+                runtime.handle_transport_disconnect_fanout("bob").unwrap();
+            }
+            "move" => {
+                send(&mut runtime, "bob", move_to("other"));
+            }
+            "replace" => {
+                send(&mut runtime, "bob", file("other", 51));
+            }
+            "shorten" => {
+                send(&mut runtime, "bob", file("one", 44));
+            }
+            _ => {
+                send(&mut runtime, "bob", serde_json::json!({"Set":{"file":{}}}));
+            }
+        }
+        assert_eq!(
+            scope(&runtime).terminal,
+            !matches!(case, "resume" | "seek" | "reselect"),
+            "{case}"
+        );
     }
 }

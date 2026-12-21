@@ -167,7 +167,7 @@ pub(crate) enum ServerPlaylistIndexPrecondition {
     Invalid,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct ServerPlaylistIndexCommand {
     pub(crate) completion: Option<sorotte_protocol::PlaylistCompletion>,
     pub(crate) index: Option<i64>,

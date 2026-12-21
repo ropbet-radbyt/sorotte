@@ -66,6 +66,27 @@ impl DirectPlayback {
         }
     }
 
+    /// Compare the intent in room time before a newly shorter copy can
+    /// clamp a forward skip into a rewind. Preserve the normal pending-seek
+    /// anchor for successive relative commands.
+    pub fn room_seek_target(
+        &self,
+        session: &ClientSession,
+        clock: f64,
+        position: f64,
+        relative: bool,
+    ) -> f64 {
+        let target = if relative {
+            self.seek_anchor(session, clock) + position
+        } else {
+            position
+        };
+        if self.confirmed_end(session) && target >= clock {
+            return clock;
+        }
+        session.room_seek_target(target)
+    }
+
     fn desired_pause(&self, session: &ClientSession) -> Option<bool> {
         self.current_intent(session)
             .map(|pending| pending.followup_pause.unwrap_or(pending.receipt.paused))

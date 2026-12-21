@@ -76,6 +76,73 @@ pub fn privacy_hash(value: &str) -> String {
     hash
 }
 
+pub fn privacy_hashes_match(
+    left_raw: &str,
+    left_hash: &str,
+    right_raw: &str,
+    right_hash: &str,
+) -> bool {
+    left_raw.to_lowercase() == right_raw.to_lowercase()
+        || left_raw == right_raw
+        || left_raw == right_hash
+        || left_hash == right_raw
+        || left_hash == right_hash
+}
+
+/// Compare disclosed Syncplay names, including URL basenames and privacy hashes.
+pub fn same_filename(left: &str, right: &str) -> bool {
+    let strip_url = is_web_url(left) ^ is_web_url(right);
+    let left = strip_filename_for_compare(left, strip_url);
+    let right = strip_filename_for_compare(right, strip_url);
+    privacy_hashes_match(&left, &privacy_hash(&left), &right, &privacy_hash(&right))
+}
+
+/// All peers, including the room authority, use the same end guard.
+/// An identified row takes priority over alternates. Without a match,
+/// protect the longest copy but let clients decide whether to show a clamp.
+pub struct PlaybackDurations {
+    pub selected: Option<f64>,
+    pub shortest: f64,
+    pub longest: f64,
+}
+
+impl PlaybackDurations {
+    pub fn from_files<'a>(
+        target: Option<&str>,
+        copies: impl Iterator<Item = (Option<&'a str>, Option<f64>)>,
+    ) -> Option<Self> {
+        let disclosed = |name: &&str| !name.trim().is_empty() && *name != PRIVACY_HIDDEN_FILENAME;
+        let key = target.map(crate::syncplay_playlist_file_name);
+        let target = key.as_deref().filter(disclosed);
+        let mut result = Self {
+            selected: None,
+            shortest: f64::INFINITY,
+            longest: 0.,
+        };
+        for (name, duration) in copies {
+            let Some(length) = duration.filter(|s| s.is_finite() && *s > 0.) else {
+                continue;
+            };
+            result.shortest = result.shortest.min(length);
+            result.longest = result.longest.max(length);
+            if let Some((key, name)) = target.zip(name.filter(disclosed))
+                && same_filename(key, &crate::syncplay_playlist_file_name(name))
+            {
+                result.selected = Some(result.selected.unwrap_or_default().max(length));
+            }
+        }
+        (result.longest > 0.).then_some(result)
+    }
+
+    pub fn endpoint(&self) -> f64 {
+        self.selected.unwrap_or(self.longest)
+    }
+
+    pub fn reached(&self, position: f64) -> bool {
+        position + 0.001 >= self.endpoint()
+    }
+}
+
 // The wire has no flag distinguishing a privacy hash from a literal string.
 // Preserve exact names (including punctuation) when both sides disclosed one.
 #[derive(Clone, PartialEq)]
@@ -215,6 +282,47 @@ impl FilePublication {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_boundaries_use_disclosed_names_and_fall_back_to_private_durations() {
+        let hash = privacy_hash(&strip_filename_for_compare("One.mkv", false));
+        let hidden = PRIVACY_HIDDEN_FILENAME;
+        let plex = "plex://server/42?file=%2Fmedia%2FOne.mkv";
+        for (target, name, expected) in [
+            ("One.mkv", hash.as_str(), 44.),
+            ("One.mkv", "https://media.test/One.mkv", 44.),
+            (plex, "One.mkv", 44.),
+            ("One.mkv", plex, 44.),
+            ("One.mkv", hidden, 50.),
+            ("", "One.mkv", 50.),
+            (hidden, "One.mkv", 50.),
+        ] {
+            let copies = [
+                (Some(name), Some(44.)),
+                (Some("other.mkv"), Some(50.)),
+                (None, Some(f64::INFINITY)),
+                (Some(name), None),
+            ];
+            for reverse in [false, true] {
+                let mut files = copies;
+                if reverse {
+                    files.reverse();
+                }
+                let durations =
+                    PlaybackDurations::from_files(Some(target), files.into_iter()).unwrap();
+                assert_eq!(durations.endpoint(), expected);
+                assert!(durations.reached(expected - 0.001));
+                assert!(!durations.reached(expected - 0.002));
+            }
+        }
+        assert!(
+            PlaybackDurations::from_files(
+                None,
+                [(None, Some(0.)), (None, Some(f64::NAN))].into_iter()
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn changing_disclosure_keeps_the_last_known_fields_until_a_real_conflict() {

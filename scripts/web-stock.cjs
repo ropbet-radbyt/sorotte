@@ -97,7 +97,7 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
         if (req.method !== "GET" || !req.url.startsWith("/")) return res.writeHead(404).end();
         if (host === main && req.url === "/observe.js") {
             res.setHeader("Content-Type", "text/javascript");
-            return res.end('import "/app.js"; (' + observe.toString() + ')();');
+            return res.end('import "/bootstrap.js"; (' + observe.toString() + ')();');
         }
         // Keep both original host names, CSP and WebSocket origin checks.
         // The test module imports the original app before touching its controls.
@@ -112,7 +112,7 @@ async function check({ port, start, bin, tcp, attachDesktop, until, output, prof
                 const headers = { ...response.headers };
                 delete headers["content-length"];
                 res.writeHead(response.statusCode, headers);
-                res.end(html.replace('src="/app.js"', 'src="/observe.js"'));
+                res.end(html.replace('src="/bootstrap.js"', 'src="/observe.js"'));
             });
         });
         dest.on("error", () => res.writeHead(502).end());

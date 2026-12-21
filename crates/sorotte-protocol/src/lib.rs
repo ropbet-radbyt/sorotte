@@ -144,8 +144,16 @@ pub struct PlaybackScope {
     pub transport_revision: u64,
 }
 
-/// A natural advance passes its playback scope alongside the expected index.
-pub type PlaylistCompletion = PlaybackScope;
+/// Natural Next carries the observed boundary alongside the expected row.
+/// Older clients sent the flattened scope alone.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistCompletion {
+    #[serde(flatten)]
+    pub playback: PlaybackScope,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_position: Option<f64>,
+}
 
 /// A terminal State has no playlist index envelope, so it carries the
 /// same expected occurrence alongside the automatic completion guard.
@@ -153,7 +161,7 @@ pub type PlaylistCompletion = PlaybackScope;
 #[serde(rename_all = "camelCase")]
 pub struct TerminalCompletion {
     #[serde(flatten)]
-    pub playback: PlaylistCompletion,
+    pub playback: PlaybackScope,
     pub index: i64,
     pub playlist_epoch: u64,
 }

@@ -511,26 +511,11 @@ impl Browser {
                 json!(self.bound_hosts.len())
             }
             Request::SameFileHost { reconnect } => {
-                let local = session.file_host(session.username()?);
-                if reconnect {
-                    return Some(json!(session.file_binding_continues(&self.bound_hosts)));
-                }
-                // Direct host switches already retired this binding on receipt.
-                // A continuously published local copy may bridge a handoff.
-                let mut hosts = Vec::new();
-                for name in session.usernames_in_room(session.room()?) {
-                    if Some(name.as_str()) != session.username()
-                        && let Some(current) = session.file_host(&name)
-                        && (local.is_some_and(|ours| ours.confirms(current))
-                            || self.bound_hosts.iter().any(|(peer, old)| {
-                                old.confirms(current) || (*peer == name && !old.conflicts(current))
-                            }))
-                    {
-                        hosts.push((name, current.clone()));
-                    }
-                }
-                let same = local.is_some() || !hosts.is_empty();
-                self.bound_hosts = hosts;
+                let same = if reconnect {
+                    session.file_binding_continues(&self.bound_hosts)
+                } else {
+                    session.refresh_file_binding(&mut self.bound_hosts)
+                };
                 json!(same)
             }
             Request::InlinePassword { room } => {
@@ -572,10 +557,13 @@ impl Browser {
                 let Some((generation, file)) = self.viewer.binding.as_ref() else {
                     return Some(json!([]));
                 };
-                let terminal = session.selection_end_position(position);
+                let Some(terminal) =
+                    session.reached_selection_end(position, self.canonical_position(now))
+                else {
+                    return Some(json!([]));
+                };
                 if self.viewer.completed_at.is_some()
                     || *generation != session.playlist_playback_reset_generation()
-                    || self.canonical_position(now) < terminal
                     || session.local_can_control() != Some(true)
                     || session.current_room_playstate().and_then(|s| s.paused) != Some(false)
                 {
@@ -813,12 +801,9 @@ impl Browser {
                     );
                 }
                 let position = if relative || room_time {
-                    let target = if relative {
-                        self.runtime.player().seek_anchor(session, clock) + position
-                    } else {
-                        position
-                    };
-                    session.room_seek_target(target)
+                    self.runtime
+                        .player()
+                        .room_seek_target(session, clock, position, relative)
                 } else {
                     // Only the physical scrubber is expressed in player time.
                     self.runtime.room_position_for_player(position)

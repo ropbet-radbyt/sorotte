@@ -579,7 +579,7 @@ impl ServerRuntime {
                 )?,
             );
             self.remove_session_tracking(client_id);
-            if previous_session.file_evidence.is_some() {
+            if self.has_active_publication(&previous_session) {
                 self.publish_file_update(
                     client_id,
                     &previous_session,
@@ -815,6 +815,17 @@ impl ServerRuntime {
             && playback.transport_revision != 0
     }
 
+    // A player may still have metadata after its playlist was cleared.
+    // Withdrawing that retired copy must not reset the new file-only room.
+    pub(crate) fn has_active_publication(&self, session: &ServerSession) -> bool {
+        session.file.is_some()
+            && (session.file_evidence.is_some()
+                || self
+                    .room_playlists
+                    .get(&session.room)
+                    .is_some_and(|list| !list.files.is_empty()))
+    }
+
     fn publish_file_update(
         &self,
         client_id: &str,
@@ -892,34 +903,51 @@ impl ServerRuntime {
         false
     }
 
-    fn longest_file_duration(&self, room: &str) -> f64 {
-        self.sessions
+    fn playback_durations(
+        &self,
+        room: &str,
+    ) -> Option<sorotte_protocol::file_privacy::PlaybackDurations> {
+        let target = self.room_playlists.get(room).and_then(|list| {
+            let index = usize::try_from(list.index?).ok()?;
+            list.files.get(index).map(String::as_str)
+        });
+        let copies = self
+            .sessions
             .values()
             .filter(|peer| peer.room == room)
-            .filter_map(|peer| peer.file.as_ref()?.duration)
-            .fold(0_f64, f64::max)
+            .filter_map(|peer| peer.file.as_ref())
+            .map(|file| (file.name.as_deref(), file.duration));
+        sorotte_protocol::file_privacy::PlaybackDurations::from_files(target, copies)
     }
 
-    // Re-evaluate the complete roster after any publication or departure.
-    // Never infer a finish from duration alone. A publisher present at the
-    // original finish must still be sharing its uninterrupted copy.
-    pub(crate) fn reconcile_file_end(&mut self, room: &str) -> bool {
+    // Duration changes can suspend replay, never invent a finish. A retained
+    // row witnesses continuity even if the original player disconnects. In a
+    // file-only room at least one original publisher must still be present.
+    pub(crate) fn reconcile_playback_end(&mut self, room: &str) -> bool {
         let scope = self
             .room_participant_status_scopes
             .get(room)
             .copied()
             .unwrap_or_default();
-        let Some(end) = scope.file_end_revision else {
+        let Some(end) = scope.end_revision else {
             return false;
         };
         let clock = self.room_playback_state(room);
+        let selected = self
+            .room_playlists
+            .get(room)
+            .is_some_and(|list| list.index.is_some());
         let witnessed = clock.paused
-            && self.sessions.values().any(|peer| {
-                peer.room == room
-                    && peer.file_end_revision == Some(end)
-                    && peer.file_evidence.is_some()
-            });
-        let terminal = witnessed && self.longest_file_duration(room) <= clock.position + 0.001;
+            && (selected
+                || self.sessions.values().any(|peer| {
+                    peer.room == room
+                        && peer.file_end_revision == Some(end)
+                        && peer.file_evidence.is_some()
+                }));
+        let terminal = witnessed
+            && self
+                .playback_durations(room)
+                .is_none_or(|d| d.reached(clock.position));
         let changed = terminal != scope.terminal;
         if changed {
             // Fence a Play or Replay issued against the previous boundary.
@@ -931,7 +959,7 @@ impl ServerRuntime {
                 .entry(room.to_owned())
                 .or_default();
             current.terminal = terminal;
-            current.file_end_revision = witnessed.then_some(end);
+            current.end_revision = witnessed.then_some(end);
         }
         changed
     }
@@ -960,8 +988,9 @@ impl ServerRuntime {
         {
             return false;
         }
-        let longest = self.longest_file_duration(room);
-        end.is_some_and(|position| (position - longest).abs() <= 0.001)
+        self.playback_durations(room)
+            .zip(end)
+            .is_some_and(|(d, position)| (position - d.endpoint()).abs() <= 0.001)
     }
 
     // A spectator cannot prepare media. Prefer an active, authorized player
@@ -1037,19 +1066,38 @@ impl ServerRuntime {
     ) -> bool {
         let room = &session.room;
         let clock = self.room_playback_state_at(room, self.current_time_seconds());
+        let reported = completion.end_position.unwrap_or_else(|| {
+            // Older automatic Next messages carried no end position.
+            let published = session.file.as_ref().and_then(|f| f.duration);
+            clock.position.max(published.unwrap_or_default())
+        });
+        let completion = &completion.playback;
         let current = !clock.paused && self.current_playback_membership(session, completion);
         let scope = self.room_participant_status_scopes.get(room);
         let expected = match precondition {
             ServerPlaylistIndexPrecondition::Expected { index, epoch } => Some((index, epoch)),
             _ => None,
         };
-        if current
+        let same_occurrence = current
             && expected.is_some_and(|(index, epoch)| {
                 playlist.index == Some(index) && playlist.epoch == epoch
             })
-            && scope.is_some_and(|s| s.transport_revision == completion.transport_revision)
-        {
-            return true;
+            && scope.is_some_and(|s| s.transport_revision == completion.transport_revision);
+        if same_occurrence {
+            if self
+                .playback_durations(room)
+                .is_none_or(|d| d.reached(reported))
+            {
+                return true;
+            }
+            // The sender's roster lagged the room. Refresh the same
+            // privacy-filtered evidence used on join before permitting a
+            // fresh decision against the corrected selection and clock.
+            let rooms = self.list_rooms_snapshot_for_client(client_id);
+            outbound.push(DirectedProtocolMessage::new(
+                client_id,
+                ProtocolMessage::list(ListPayload::rooms(rooms)),
+            ));
         }
 
         let change = self.playlist_change_message_for_client(
@@ -1060,9 +1108,10 @@ impl ServerRuntime {
         );
         let mut index = playlist_snapshot_index_message(playlist.index, Some(room), playlist.epoch);
         // A fresh snapshot is not itself permission to replay an old end.
-        // Only a continuous chain of list-only changes permits a new attempt.
+        // Retry only a corrected boundary or a continuous chain of
+        // list-only changes. Never cross a pause, replay or selection.
         if current
-            && expected.is_some_and(|(_, epoch)| epoch < playlist.epoch)
+            && (same_occurrence || expected.is_some_and(|(_, epoch)| epoch < playlist.epoch))
             && let Some(scope) = scope
             && (completion.transport_revision == scope.transport_revision
                 || scope.retains(completion.transport_revision))
@@ -1322,13 +1371,13 @@ impl ServerRuntime {
                         new_room_should_seed_position.then_some(room_playback.position),
                         now_seconds,
                     );
-                    let left_file = session.file_evidence.is_some();
+                    let left_file = self.has_active_publication(&session);
                     session.room = new_room_name;
                     session.file_evidence = None;
                     let carried = session.file.clone();
                     self.observe_file_publication(&mut session, carried.as_ref());
                     self.sessions.insert(client_id.to_owned(), session.clone());
-                    let end_changed = self.reconcile_file_end(&session.room);
+                    let end_changed = self.reconcile_playback_end(&session.room);
                     emit_server_lifecycle_transition(
                         "PLAYLIST-LOSE-AUTHORITY-001",
                         "playlist-selection",
@@ -1469,7 +1518,7 @@ impl ServerRuntime {
                     let Some(file_update) = file.take() else {
                         continue;
                     };
-                    let withdrawn = session.file_evidence.is_some() && file_update.is_none();
+                    let withdrawn = self.has_active_publication(&session) && file_update.is_none();
                     let switched =
                         self.observe_file_publication(&mut session, file_update.as_ref());
                     session.file = file_update.clone();
@@ -1493,7 +1542,7 @@ impl ServerRuntime {
                         if switched {
                             self.advance_transport_authority_revision(&session.room);
                         }
-                        if switched || self.reconcile_file_end(&session.room) {
+                        if switched || self.reconcile_playback_end(&session.room) {
                             self.publish_file_clock(&session.room, &mut outbound_messages);
                         }
                     }
@@ -1776,7 +1825,10 @@ impl ServerRuntime {
                                 scope.retained_since = previous
                                     .retained_since
                                     .or(Some(previous.transport_revision));
-                                scope.terminal = previous.terminal && canonical_index.is_some();
+                                if canonical_index.is_some() {
+                                    scope.terminal = previous.terminal;
+                                    scope.end_revision = previous.end_revision;
+                                }
                                 scope.pending_start = previous.pending_start;
                             }
                             self.clear_participant_status_for_room(&session.room);
@@ -2376,7 +2428,10 @@ impl ServerRuntime {
             if !self.accept_completion(
                 client_id,
                 &session,
-                &end.playback,
+                &sorotte_protocol::PlaylistCompletion {
+                    playback: end.playback.clone(),
+                    end_position: playstate.position,
+                },
                 expected,
                 &playlist,
                 &mut barrier_outbound,
@@ -2600,17 +2655,19 @@ impl ServerRuntime {
             if let Some(scope) = self.room_participant_status_scopes.get_mut(&session.room) {
                 scope.terminal =
                     playstate.terminal.is_some() || retained.is_some_and(|s| s.terminal);
+                scope.end_revision = if playstate.terminal.is_some() {
+                    Some(scope.transport_revision)
+                } else {
+                    retained.and_then(|s| s.end_revision)
+                };
                 if matches!(playstate.terminal, Some(inbound::TerminalPause::File(_))) {
-                    scope.file_end_revision = Some(scope.transport_revision);
                     for peer in self
                         .sessions
                         .values_mut()
                         .filter(|peer| peer.room == session.room && peer.file_evidence.is_some())
                     {
-                        peer.file_end_revision = scope.file_end_revision;
+                        peer.file_end_revision = scope.end_revision;
                     }
-                } else {
-                    scope.file_end_revision = retained.and_then(|s| s.file_end_revision);
                 }
             }
             let transport_revision = self

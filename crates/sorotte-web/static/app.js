@@ -7,9 +7,6 @@ import { createFolders } from "./folders.js";
 
 const el = id => document.getElementById(id);
 const note = text => { el("notice").textContent = text; };
-const localName = () => {
-    try { return localStorage.getItem("sorotte.name"); } catch { return null; }
-};
 function read(storage, key) {
     try { return JSON.parse(window[storage].getItem(key)); } catch { return null; }
 }
@@ -90,8 +87,6 @@ const clearedFiles = new Map();
 let pendingEdit = null;
 const waitingForEdit = "Waiting for the room to confirm your playlist edit.";
 const params = new URLSearchParams(location.hash.slice(1));
-el("room").value = params.get("room") || "";
-el("name").value = localName() || "Guest" + Math.floor(Math.random() * 9000 + 1000);
 let socket, player, identity, roomServer, joined, retry, refresh, joining, features = {};
 let members = new Map(), playlist = [], selected = null, dragging = false;
 // Files and authorized media URLs are local to this tab. A room entry is
@@ -1239,6 +1234,7 @@ function leave(error = "") {
 el("remoteOnly").onchange = () => { el("remoteHint").hidden = !el("remoteOnly").checked; };
 el("join").onsubmit = event => {
     event.preventDefault();
+    if (el("connect").disabled) return;
     const name = el("name").value.trim();
     const room = el("room").value.trim();
     if (call("inlinePassword", { room })) {
@@ -1496,28 +1492,29 @@ async function loadServerChoice() {
     }
 }
 
-try {
-    player = await createPlayer(el("video"), mediaEvents());
-    defaults = call("defaults");
-} catch {
-    el("joinError").textContent = "The browser playback module could not load. Check WebAssembly support and reload.";
-}
-if (player) {
+export async function startLobby(wasEdited) {
+    try {
+        player = await createPlayer(el("video"), mediaEvents());
+        defaults = call("defaults");
+    } catch {
+        return "The browser playback module could not load. Check WebAssembly support and reload.";
+    }
     try {
         await loadServerChoice();
-        el("connect").disabled = false;
-        if (Number.isFinite(preferences.volume)) player.sound.volume = Math.max(0, Math.min(1, preferences.volume));
-        player.sound.muted = preferences.muted === true;
-        el("volume").value = player.sound.volume;
-        const saved = read("sessionStorage", "sorotte.session");
-        if (preferences.restore !== false && saved?.room === el("room").value &&
-            saved.server === el("roomServer").value && performance.getEntriesByType("navigation")[0]?.type === "reload") {
-            el("name").value = saved.name;
-            el("remoteOnly").checked = saved.remote === true;
-            el("remoteHint").hidden = !el("remoteOnly").checked;
-            el("join").requestSubmit();
-        }
     } catch {
-        el("joinError").textContent = "Could not load the Sorotte server. Reload the page and try again.";
+        return "Could not load the Sorotte server. Reload the page and try again.";
+    }
+    if (Number.isFinite(preferences.volume)) player.sound.volume = Math.max(0, Math.min(1, preferences.volume));
+    player.sound.muted = preferences.muted === true;
+    el("volume").value = player.sound.volume;
+    el("remoteHint").hidden = !el("remoteOnly").checked;
+    el("settingsButton").disabled = el("manageSources").disabled = el("connect").disabled = false;
+    const saved = read("sessionStorage", "sorotte.session");
+    if (!wasEdited() && preferences.restore !== false && saved?.room === el("room").value &&
+        saved.server === el("roomServer").value && performance.getEntriesByType("navigation")[0]?.type === "reload") {
+        el("name").value = saved.name;
+        el("remoteOnly").checked = saved.remote === true;
+        el("remoteHint").hidden = !el("remoteOnly").checked;
+        el("join").requestSubmit();
     }
 }

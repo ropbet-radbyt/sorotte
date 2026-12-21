@@ -183,9 +183,9 @@ impl browser::Browser {
             ..Default::default()
         };
         let actions = self.runtime.observe_direct_player(observation, now);
-        if phase == PlayerTransportPhase::Ended {
-            // An ended element would restart at zero on play(). Wait for
-            // reconciliation against the next playable target.
+        if phase == PlayerTransportPhase::Ended || flags & 64 != 0 {
+            // Keep People fresh at either boundary without executing play
+            // or seek while the decoder is held outside its local timeline.
             self.viewer.outbox.clear();
         } else {
             self.viewer.outbox.extend(actions);
@@ -412,13 +412,15 @@ mod tests {
 
     #[test]
     fn parked_decoder_samples_retire_play_commands_without_restarting() {
-        reset(false, false);
-        room(0., 50., false, false);
-        sample(0.01, 50., 1, 1., 0, 1.);
-        assert_eq!(action(), 2);
-        for i in 1..=80 {
-            sample(f64::from(i) / 10., 50., 17, 1., 0, 0.);
-            assert_eq!(action(), 0);
+        for (position, flags) in [(0., 1 | 64), (50., 1 | 16)] {
+            reset(false, false);
+            room(0., position, false, false);
+            sample(0.01, position, 1, 1., 0, 1.);
+            assert_eq!(action(), 2);
+            for i in 1..=80 {
+                sample(f64::from(i) / 10., position, flags, 1., 0, 0.);
+                assert_eq!(action(), 0);
+            }
         }
     }
 

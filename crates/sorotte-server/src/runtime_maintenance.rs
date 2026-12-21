@@ -618,7 +618,7 @@ impl ServerRuntime {
                 .into_iter()
                 .map(|peer_client| DirectedProtocolMessage::new(peer_client, left_message.clone())),
         );
-        if session.file_evidence.is_some() {
+        if self.has_active_publication(&session) {
             self.file_departed(&session.room, &mut outbound_messages);
         }
         if self.persistent_rooms_enabled {
@@ -753,6 +753,9 @@ impl ServerRuntime {
             .get(room)
             .is_some_and(|list| !list.files.is_empty())
         {
+            if self.reconcile_playback_end(room) {
+                self.publish_file_clock(room, outbound);
+            }
             return;
         }
         if !self
@@ -762,7 +765,7 @@ impl ServerRuntime {
         {
             self.advance_transport_authority_revision(room);
         } else {
-            self.reconcile_file_end(room);
+            self.reconcile_playback_end(room);
         }
         self.publish_file_clock(room, outbound);
     }
@@ -803,7 +806,7 @@ impl ServerRuntime {
         scope.retained_since = None;
         scope.pending_start = None;
         scope.terminal = false;
-        scope.file_end_revision = None;
+        scope.end_revision = None;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
     }
@@ -817,7 +820,7 @@ impl ServerRuntime {
         scope.retained_since = None;
         scope.pending_start = None;
         scope.terminal = false;
-        scope.file_end_revision = None;
+        scope.end_revision = None;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
     }

@@ -1731,3 +1731,147 @@ fn only_the_outstanding_seek_owns_a_legacy_null_receipt() {
         assert!(receive(correction)["transportRejected"].is_null());
     }
 }
+
+#[test]
+fn a_parked_short_player_rechecks_the_room_before_retrying_a_rejected_playlist_end() {
+    for last in [false, true] {
+        join_with_features(json!({"sharedPlaylists":true,"sorottePlaylistCompletion":true}));
+        let files = if last {
+            vec!["a.mkv"]
+        } else {
+            vec!["a.mkv", "b.mkv"]
+        };
+        let playlist = json!({"Set":{"playlistChange":{"files":files,"sorottePlaylistEpoch":4}}});
+        receive(playlist.clone());
+        receive(json!({"Set":{"playlistIndex":{"index":0,"sorottePlaylistEpoch":4}}}));
+        attach();
+        let clock = json!({"State":{"playstate":{"position":44.,"paused":false,"sorotteTransportRevision":7}}});
+        receive(clock.clone());
+        let end = |now| call(json!({"op":"ended","position":44.,"now":now}));
+        let boundary = |v: Value| {
+            if last {
+                v[0]["State"]["playstate"]["position"].clone()
+            } else {
+                v[0]["Set"]["playlistIndex"]["sorottePlaylistCompletion"]["endPosition"].clone()
+            }
+        };
+        assert_eq!(boundary(end(1.)), 44.);
+        for duration in 45..=60 {
+            receive(
+                json!({"List":{"Movies":{"Long":{"file":{"name":"a.mkv","duration":duration}}}}}),
+            );
+            receive(playlist.clone());
+            receive(
+                json!({"Set":{"playlistIndex":{"index":0,"user":"Movies","sorottePlaylistEpoch":4,
+                  "sorotteCompletionRetry":{"previousRevision":7,"transportRevision":7}}}}),
+            );
+            assert_eq!(end(99.), json!([]));
+            receive(
+                json!({"State":{"playstate":{"position":duration-1,"paused":false,"sorotteTransportRevision":7}}}),
+            );
+            let crossing = 2.;
+            assert_eq!(end(crossing - 0.02), json!([]));
+            assert_eq!(boundary(end(crossing)), f64::from(duration));
+            assert_eq!(end(crossing + 1.), json!([]));
+        }
+    }
+}
+
+#[test]
+fn forward_commands_cannot_turn_into_rewinds_after_a_duration_shrinks() {
+    for playlist_room in [false, true] {
+        for action in ["back", "play", "undo"] {
+            join_with_features(
+                json!({"sharedPlaylists":true,"sorottePlaylistCompletion":true,"sorotteFileCompletion":true}),
+            );
+            if playlist_room {
+                playlist();
+            }
+            receive(
+                json!({"State":{"playstate":{"position":11.,"paused":false,"sorotteTransportRevision":4}}}),
+            );
+            let seek =
+                call(json!({"op":"transport","position":48.,"seek":true,"roomTime":true,"now":1.}));
+            assert_eq!(seek[0]["State"]["playstate"]["position"], 48.);
+            receive(
+                json!({"State":{"playstate":{"position":48.,"paused":false,"setBy":"Viewer","doSeek":true,"sorotteTransportRevision":5,"sorotteAcceptedTransportBase":4,"sorotteAcceptedSeek":48.},"ignoringOnTheFly":{"client":1,"server":3}}}),
+            );
+            receive(
+                json!({"State":{"playstate":{"position":50.,"paused":true,"sorotteTransportRevision":6,"sorottePlaylistEnded":true}}}),
+            );
+            let mut copies = json!({});
+            for duration in [50, 49, 44, 30] {
+                copies[format!("Viewer{duration}")] =
+                    json!({"file":{"name":"a.mkv","duration":duration}});
+            }
+            receive(json!({"List":{"Movies":copies}}));
+            for withdrawn in [50, 49, 44] {
+                copies
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(&format!("Viewer{withdrawn}"));
+                receive(json!({"List":{"Movies":copies}}));
+                for (relative, position) in [(true, 10.), (true, 0.), (false, 50.), (false, 60.)] {
+                    let skip = call(
+                        json!({"op":"transport","position":position,"relative":relative,
+                        "roomTime":true,"seek":true,"now":1.}),
+                    );
+                    assert_eq!(skip, json!([]));
+                }
+            }
+            let (command, target) = match action {
+                "back" => (
+                    json!({"op":"transport","seek":true,"position":-28.,"relative":true,"now":1.}),
+                    22.,
+                ),
+                "undo" => (json!({"op":"undoSeek","now":1.}), 11.),
+                _ => (
+                    json!({"op":"transport","position":0.,"seek":false,"now":1.}),
+                    0.,
+                ),
+            };
+            let response = call(command);
+            let state = &response
+                .as_array()
+                .and_then(|v| v.last())
+                .unwrap_or_else(|| panic!("{action} {response}"))["State"]["playstate"];
+            assert_eq!(state["position"], target, "{action} {response}");
+            assert_eq!(state["doSeek"], true);
+        }
+    }
+}
+
+#[test]
+fn a_live_player_can_bridge_host_succession_but_never_an_offline_replacement() {
+    for offline_change in [false, true] {
+        for live in [false, true] {
+            join();
+            let row = |name: &str, order| json!({"file":{"name":name,"duration":44},"sorotteFileOrder":order});
+            let mut users = json!({"First":row("One",1),"Other":row("One",2)});
+            if live {
+                users["Viewer"] = row("One", 3);
+            }
+            receive(json!({"List":{"Movies":users}}));
+            call(json!({"op":"bindFile","hosts":["First","Other"]}));
+            for name in ["Alt", "Different", "Alternate"] {
+                users["Other"] = row(name, 2);
+                receive(json!({"List":{"Movies":users}}));
+                assert_eq!(call(json!({"op":"sameFileHost","reconnect":false})), true);
+            }
+            users.as_object_mut().unwrap().remove("First");
+            receive(json!({"List":{"Movies":users}}));
+            assert_eq!(call(json!({"op":"sameFileHost","reconnect":false})), live);
+            call(json!({"op":"retry","attempt":1}));
+            call(json!({"op":"join","name":"Viewer","room":"Movies","reconnect":true}));
+            receive(
+                json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5"}}),
+            );
+            let final_name = if offline_change { "Two" } else { "Alternate" };
+            receive(json!({"List":{"Movies":{"Other":row(final_name,2)}}}));
+            assert_eq!(
+                call(json!({"op":"sameFileHost","reconnect":true})),
+                live && !offline_change
+            );
+        }
+    }
+}

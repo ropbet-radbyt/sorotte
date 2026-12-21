@@ -106,6 +106,35 @@ impl ClientSession {
             .map(|p| &p.evidence)
     }
 
+    /// A live, uninterrupted player bridges changes among other publishers.
+    /// Remember their latest evidence, including alternate copies, so the
+    /// successor can prove continuity later. A host switch already retired
+    /// the old binding when the publication was applied.
+    pub fn refresh_file_binding(
+        &self,
+        bound: &mut Vec<(String, sorotte_protocol::file_privacy::FileEvidence)>,
+    ) -> bool {
+        let local = self
+            .username()
+            .is_some_and(|name| self.file_host(name).is_some());
+        let mut current = Vec::new();
+        for (name, peer) in &self.model.room.file_hosts {
+            if Some(name.as_str()) == self.username() {
+                continue;
+            }
+            if local
+                || bound.iter().any(|(before, old)| {
+                    old.confirms(&peer.evidence)
+                        || (before == name && !old.conflicts(&peer.evidence))
+                })
+            {
+                current.push((name.clone(), peer.evidence.clone()));
+            }
+        }
+        *bound = current;
+        local || !bound.is_empty()
+    }
+
     /// A disconnected player cannot vouch for continuity. Require the
     /// surviving host to confirm the binding. Other people's private copy
     /// changes neither disprove nor rescue a host that changed videos.
@@ -375,52 +404,26 @@ impl ClientSession {
             .and_then(|room_name| self.model.playlist.rooms.get(room_name))
     }
 
-    /// Return the best duration for the selected file and a conservative
-    /// end guard. If only alternate names disagree, avoid clamping remote
-    /// controls but still protect the longest player from a premature end.
-    fn room_media_durations(&self) -> Option<(Option<f64>, f64)> {
+    fn room_media_durations(&self) -> Option<sorotte_protocol::file_privacy::PlaybackDurations> {
         let room = self.room()?;
         let target = self
             .current_room_playlist()
             .and_then(|list| list.index)
-            .and_then(|index| self.playlist_target_for_room_index(room, index))
-            .map(sorotte_protocol::syncplay_playlist_file_name);
-        let mut selected: Option<f64> = None;
-        let mut shortest = f64::INFINITY;
-        let mut longest = 0_f64;
-        for user in self
+            .and_then(|index| self.playlist_target_for_room_index(room, index));
+        let copies = self
             .model
             .room
             .users
             .values()
-            .filter(|u| u.room.as_deref() == Some(room))
-        {
-            let Some(file) = &user.file else { continue };
-            let Some(length) = file
-                .duration
-                .map(FileDuration::as_seconds)
-                .filter(|s| s.is_finite() && *s > 0.)
-            else {
-                continue;
-            };
-            shortest = shortest.min(length);
-            longest = longest.max(length);
-            // A hidden name suppresses difference warnings but cannot
-            // identify the selection. Its duration still counts above.
-            if let Some((key, name)) = target.as_deref().zip(file.name.as_deref())
-                && [key, name]
-                    .iter()
-                    .all(|s| !s.trim().is_empty() && *s != PRIVACY_HIDDEN_FILENAME)
-                && Self::same_filename(key, name)
-            {
-                selected = Some(selected.unwrap_or_default().max(length));
-            }
-        }
-        if longest == 0. {
-            return None;
-        }
-        let agreed = Self::same_fileduration(shortest, longest).then_some(longest);
-        Some((selected.or(agreed), selected.unwrap_or(longest)))
+            .filter(|user| user.room.as_deref() == Some(room))
+            .filter_map(|user| user.file.as_ref())
+            .map(|file| {
+                (
+                    file.name.as_deref(),
+                    file.duration.map(FileDuration::as_seconds),
+                )
+            });
+        sorotte_protocol::file_privacy::PlaybackDurations::from_files(target, copies)
     }
 
     pub(super) fn file_endpoint(&self) -> f64 {
@@ -443,16 +446,26 @@ impl ClientSession {
     }
 
     pub fn current_room_media_duration(&self) -> Option<f64> {
-        self.room_media_durations()?.0
+        let lengths = self.room_media_durations()?;
+        lengths.selected.or_else(|| {
+            Self::same_fileduration(lengths.shortest, lengths.longest).then_some(lengths.longest)
+        })
     }
 
     /// A local EOF can precede the selected video's end. Allow a millisecond
     /// for timestamp precision, regardless of file difference warning settings.
     pub fn selection_end_position(&self, local_end: f64) -> f64 {
         match self.room_media_durations() {
-            Some((_, room)) if room > local_end + 0.001 => room,
+            Some(lengths) if !lengths.reached(local_end) => lengths.endpoint(),
             _ => local_end,
         }
+    }
+
+    /// A local decoder can finish ahead of the room because of its personal
+    /// offset or a shorter copy. Only the room clock can release that hold.
+    pub fn reached_selection_end(&self, local_end: f64, room_clock: f64) -> Option<f64> {
+        let end = self.selection_end_position(local_end);
+        (room_clock >= end).then_some(end)
     }
 
     pub fn duration_can_complete_selection(&self, seconds: f64) -> bool {

@@ -26,24 +26,99 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         const page = await newPage({ viewport: { width: 1450, height: 850 } });
         await installEditDelay(page);
         await page.addInitScript(prefs => localStorage.setItem("sorotte.playback", JSON.stringify(prefs)), prefs);
-        page.on("pageerror", error => errors.push(error.message));
+        const failures = [];
+        page.on("pageerror", error => {
+            failures.push(error.name);
+            errors.push(error.message);
+        });
+        // Only report local asset names. Invites, query strings and remote
+        // playback URLs can contain private data.
+        const failed = (request, reason) => {
+            const asset = new URL(request.url());
+            if (asset.origin === new URL(url).origin && /^\/[a-z.-]*$/.test(asset.pathname)) {
+                failures.push(asset.pathname + " " + reason);
+            }
+        };
+        page.on("requestfailed", request => failed(request, request.failure()?.errorText));
+        page.on("response", response => {
+            if (response.status() >= 400) failed(response.request(), response.status());
+        });
         page.sent = [];
         page.received = [];
         page.on("websocket", ws => {
             ws.on("framesent", f => page.sent.push(JSON.parse(f.payload)));
             ws.on("framereceived", f => page.received.push(JSON.parse(f.payload)));
         });
-        await page.goto(url + "/#room=" + encodeURIComponent(room));
-        await page.fill("#name", name);
-        if (remote) await page.check("#remoteOnly");
-        await page.click("#connect");
-        await page.waitForSelector("#session");
-        return page;
+        try {
+            await page.goto(url + "/#room=" + encodeURIComponent(room));
+            await page.fill("#name", name);
+            if (remote) await page.check("#remoteOnly");
+            await page.click("#connect");
+            await page.waitForSelector("#session");
+            return page;
+        } catch (error) {
+            const status = await page.evaluate(() => document.querySelector("#joinError")?.textContent ||
+                document.querySelector("#startup:not([hidden])")?.textContent).catch(() => null);
+            throw Error("Join failed. " + [status, ...failures].filter(Boolean).join(" · "), { cause: error });
+        }
     }
     async function open(page, ...names) {
         await page.setInputFiles("#file", files(...names));
         await page.waitForFunction(() => document.querySelector("#position:enabled")?.max > 49
             && document.querySelector("video").readyState >= 2);
+    }
+
+    console.log("Preserve lobby edits during a slow start or reload, and recover missing assets");
+    for (const delay of ["folders.js", "player.wasm", "desktop-server"]) {
+        const page = await newPage();
+        page.on("pageerror", error => errors.push(error.message));
+        const invite = url + "/#room=Invited";
+        await page.addInitScript(() => localStorage.setItem("sorotte.name", "Previous"));
+        const reload = delay !== "folders.js";
+        if (reload) {
+            await page.goto(invite);
+            await page.waitForSelector("#connect:enabled");
+            await page.evaluate(() => sessionStorage.setItem("sorotte.session", JSON.stringify({
+                room: "Invited", server: document.querySelector("#roomServer").value, name: "Saved", remote: false,
+            })));
+        }
+        let resume;
+        const gate = new Promise(resolve => { resume = resolve; });
+        await page.route("**/" + delay, async route => { await gate; await route.continue(); }, { times: 1 });
+        const blocked = page.waitForRequest("**/" + delay);
+        if (reload) await page.reload({ waitUntil: "commit" });
+        else await page.goto(invite, { waitUntil: "commit" });
+        try {
+            await blocked;
+            assert(await page.isDisabled("#connect"));
+            if (delay === "desktop-server") await page.check("#remoteOnly");
+            else await page.fill("#name", "NewName");
+            if (!reload) await page.fill("#room", "Chosen");
+        } finally { resume(); }
+        await page.waitForSelector("#connect:enabled");
+        assert(await page.isHidden("#session"));
+        assert.equal(await page.inputValue("#name"), delay === "desktop-server" ? "Previous" : "NewName");
+        assert.equal(await page.inputValue("#room"), reload ? "Invited" : "Chosen");
+        assert.equal(await page.isChecked("#remoteOnly"), delay === "desktop-server");
+        await page.click("#connect");
+        await page.waitForSelector("#session");
+        assert.equal(await page.innerText("#roomTitle"), reload ? "Invited" : "Chosen");
+        await page.close();
+    }
+    for (const asset of ["app.js", "folders.js", "player.wasm", "desktop-server"]) {
+        const page = await newPage();
+        page.on("pageerror", error => errors.push(error.message));
+        await page.route("**/" + asset, route => route.abort(), { times: 1 });
+        await page.goto(url + "/#room=Retry");
+        await page.waitForSelector("#retryStartup");
+        assert.match(await page.innerText("#joinError"), /reload/i);
+        assert(await page.isDisabled("#connect"));
+        await page.click("#retryStartup");
+        await page.waitForSelector("#connect:enabled");
+        assert.equal(await page.inputValue("#room"), "Retry");
+        assert(await page.isHidden("#retryStartup"));
+        assert(await page.isHidden("#joinError"));
+        await page.close();
     }
 
     console.log("An older editor cannot switch the active row or overwrite another addition");
@@ -451,6 +526,38 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         assert(phone.sent.some(m => m.State?.playstate?.doSeek && m.State.playstate.position === 0 &&
             !m.State.playstate.paused), "skipping again at the end preserves replay");
         await Promise.all([owner.close(), phone.close()]);
+    }
+
+    console.log("A held first frame reports a connected pause while room time advances");
+    {
+        const viewer = await guest("Hold", "Viewer", { offset: -12 });
+        await open(viewer, "One");
+        const phone = await guest("Hold", "Phone", {}, true);
+        const phase = phone.locator("#people li").filter({ hasText: "Viewer" }).locator(".phase");
+        await row(phone, "One");
+        await phone.waitForSelector("#toggle:enabled");
+        await command(phone, "seek 24");
+        await until("room seek accepted", () => phone.received.some(m => m.State?.playstate?.position === 24));
+        await at(viewer, 12, true);
+        await phone.click("#toggle");
+        await until("viewer playing", async () => await phase.innerText() === "Playing");
+        const mark = viewer.sent.length;
+        await command(phone, "seek 0");
+        await at(viewer, 0, true);
+        await until("connected offset hold", async () => {
+            const report = viewer.sent.slice(mark).map(m => m.State?.sorotteParticipantStatusV1?.report).filter(Boolean).at(-1);
+            return report?.playerConnection === "connected" && report.phase === "readyPaused" &&
+                await phase.innerText() === "Paused";
+        });
+        assert.equal(await viewer.innerText("#status"), "Waiting for offset");
+        await until("room keeps advancing", () => phone.received.some(m => {
+            const clock = m.State?.playstate;
+            return clock?.paused === false && clock.position > 1 && clock.position < 10;
+        }));
+        await command(phone, "seek 38");
+        await at(viewer, 26, false);
+        await until("viewer resumed", async () => await phase.innerText() === "Playing");
+        await Promise.all([viewer.close(), phone.close()]);
     }
 
     console.log("Personal boundaries and coordinated selection");

@@ -881,7 +881,7 @@ where
         &mut self,
         actions: &[ClientRuntimeAction],
         pause_cause: PlayerCommandCause,
-        expected_playlist_state: Option<(i64, u64)>,
+        expected_playlist_state: Option<(i64, u64, Option<f64>)>,
     ) -> Result<(), PlayerError> {
         for action in actions {
             if let ClientRuntimeAction::SetPaused(paused) = action {
@@ -895,7 +895,7 @@ where
                 self.player_mut().set_position(position)?;
             } else if let (
                 ClientRuntimeAction::SetPlaylistIndex { index },
-                Some((expected_index, expected_epoch)),
+                Some((expected_index, expected_epoch, end_position)),
             ) = (action, expected_playlist_state)
             {
                 self.control
@@ -903,7 +903,12 @@ where
                         *index,
                         expected_index,
                         expected_epoch,
-                        self.session.playback_scope(),
+                        self.session.playback_scope().map(|playback| {
+                            sorotte_protocol::PlaylistCompletion {
+                                playback,
+                                end_position,
+                            }
+                        }),
                     )
                     .map_err(client_effect_player_error)?;
             } else {

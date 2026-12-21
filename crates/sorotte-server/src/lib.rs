@@ -845,8 +845,9 @@ struct RoomParticipantStatusScope {
     retained_since: Option<u64>,
     pending_start: Option<sorotte_protocol::PlaylistStart>,
     terminal: bool,
-    // The original paused file end can outlive a temporary longer copy.
-    file_end_revision: Option<u64>,
+    // Original confirmed pause, even while replay is suspended. The
+    // playlist row or an uninterrupted file publisher must still exist.
+    end_revision: Option<u64>,
     media_generation: u64,
     transport_revision: u64,
 }
@@ -864,7 +865,7 @@ impl Default for RoomParticipantStatusScope {
             retained_since: None,
             pending_start: None,
             terminal: false,
-            file_end_revision: None,
+            end_revision: None,
             media_generation: 1,
             transport_revision: 1,
         }

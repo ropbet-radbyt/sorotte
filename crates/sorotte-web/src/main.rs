@@ -308,6 +308,7 @@ fn router(site: Site) -> Router {
     for (path, content) in [
         ("/app.css", include_str!("../static/app.css")),
         ("/still.svg", include_str!("../static/still.svg")),
+        ("/bootstrap.js", include_str!("../static/bootstrap.js")),
         ("/app.js", include_str!("../static/app.js")),
         ("/core.js", include_str!("../static/core.js")),
         ("/folders.js", include_str!("../static/folders.js")),

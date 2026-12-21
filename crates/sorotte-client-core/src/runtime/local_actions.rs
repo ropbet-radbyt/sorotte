@@ -407,39 +407,62 @@ where
             .completed_file
             .as_ref()
             .is_some_and(|file| local_file_matches_playlist_target(file, target));
-        // A direct player can stay parked at EOF until the room clock
-        // reaches the selection end. Native EOF positions include personal
-        // offsets, so use the actual file duration for those observations.
-        let local_end = completion
-            .completed_file
-            .as_ref()
-            .and_then(|file| file.duration_seconds);
-        let end = if await_confirmation {
-            completion.terminal_position_seconds.or(local_end)
-        } else {
-            local_end
-        };
-        if !completion_matches_selection
-            || end.is_some_and(|duration| !self.session.duration_can_complete_selection(duration))
-        {
-            // The canonical room has moved on (or the terminal could not be
-            // tied to a publishable file). Either way, fail closed rather than
-            // advancing an unrelated selection.
+        if !completion_matches_selection {
             self.pending_natural_playback_completion = None;
             return Ok(false);
         }
 
+        let local_end = completion
+            .completed_file
+            .as_ref()
+            .and_then(|file| file.duration_seconds);
+        let mut terminal = completion.terminal_position_seconds;
+        let scoped = completion.scope.is_some()
+            && self
+                .session
+                .server_capabilities()
+                .is_some_and(|caps| caps.playlist_completion);
+        // Direct players already waited against their monotonic clock.
+        // A native decoder can report offset-adjusted EOF while the room
+        // is still playing. Retain only the exact occurrence checked above.
+        let end = if !await_confirmation
+            && scoped
+            && let Some(duration) = local_end
+        {
+            let clock = self.current_room_playstate_with_ping_at(unix_wall_clock_time_seconds());
+            let Some(position) = clock
+                .filter(|p| {
+                    p.paused == Some(false) && self.session.local_can_control() == Some(true)
+                })
+                .and_then(|p| p.position)
+            else {
+                self.pending_natural_playback_completion = None;
+                return Ok(false);
+            };
+            let Some(boundary) = self.session.reached_selection_end(duration, position) else {
+                return Ok(false);
+            };
+            terminal = Some(boundary);
+            terminal
+        } else {
+            let observed = if await_confirmation {
+                terminal.or(local_end)
+            } else {
+                local_end
+            };
+            if observed.is_some_and(|end| !self.session.duration_can_complete_selection(end)) {
+                self.pending_natural_playback_completion = None;
+                return Ok(false);
+            }
+            observed
+        };
+
         let expected_index = playlist
             .index
             .expect("validated playlist selection must have an index");
-        let terminal_position_seconds = completion
-            .terminal_position_seconds
+        let terminal_position_seconds = terminal
             .or_else(|| {
-                completion
-                    .completed_file
-                    .as_ref()
-                    .and_then(|file| file.duration_seconds)
-                    .map(|duration| (duration - self.local_playback_offset_seconds).max(0.0))
+                local_end.map(|duration| (duration - self.local_playback_offset_seconds).max(0.0))
             })
             .filter(|position| position.is_finite() && *position >= 0.0)
             .or_else(|| {
@@ -495,13 +518,13 @@ where
             self.dispatch_runtime_actions_with_pause_cause_and_playlist_guard(
                 &actions,
                 PlayerCommandCause::PlaylistTransition,
-                expected_epoch.map(|epoch| (expected_index, epoch)),
+                expected_epoch.map(|epoch| (expected_index, epoch, end)),
             )?;
             Ok(true)
         } else {
             self.run_local_playlist_action_batch_with_guard(
                 actions,
-                expected_epoch.map(|epoch| (expected_index, epoch)),
+                expected_epoch.map(|epoch| (expected_index, epoch, end)),
                 PlaylistEditIntent::Replace,
             )
         };
@@ -542,7 +565,7 @@ where
     fn run_local_playlist_action_batch_with_guard(
         &mut self,
         mut actions: Vec<ClientRuntimeAction>,
-        expected_playlist_state: Option<(i64, u64)>,
+        expected_playlist_state: Option<(i64, u64, Option<f64>)>,
         intent: PlaylistEditIntent,
     ) -> Result<bool, PlayerError> {
         let force_selection_reset = intent == PlaylistEditIntent::Replay;

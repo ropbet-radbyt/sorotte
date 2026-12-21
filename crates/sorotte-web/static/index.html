@@ -7,13 +7,13 @@
   <meta name="sorotte-player" content="PLAYER_ORIGIN">
   <title>Sorotte</title>
   <link rel="stylesheet" href="/app.css">
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/bootstrap.js"></script>
 </head>
 <body>
   <header>
     <div class="brand"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M3 4Q3 1 6 3L26 14Q30 16 26 18L6 29Q3 31 3 28Z"/><path d="M13 4Q13 1 16 3L33 14Q37 16 33 18L16 29Q13 31 13 28Z"/></svg>Sorotte</div>
-    <button id="manageSources"><span class="wide">Media&nbsp;</span>Sources</button>
-    <button id="settingsButton" class="quiet">Settings</button>
+    <button disabled id="manageSources"><span class="wide">Media&nbsp;</span>Sources</button>
+    <button disabled id="settingsButton" class="quiet">Settings</button>
     <div id="roomBar" hidden>
       <button class="quiet" id="roomsButton">Rooms</button>
       <span id="connection" role="status"></span>
@@ -34,7 +34,9 @@
         <label class="remember remoteOption"><input id="remoteOnly" type="checkbox">Join as remote control only</label>
         <small id="remoteHint" hidden>On older servers a remote may prevent automatic starts. Use Play to start manually.</small>
         <button class="primary" id="connect" disabled><b id="joinLabel">Join room</b><span aria-hidden="true">→</span></button>
+        <p id="startup" role="status">Loading Sorotte… If this takes too long, reload the page.</p>
         <p id="joinError" role="alert"></p>
+        <button id="retryStartup" type="button" hidden>Reload and retry</button>
       </form>
     </section>
     <section id="session" hidden>
