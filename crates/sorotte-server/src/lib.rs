@@ -1186,6 +1186,9 @@ struct PendingUserTransportTransition {
     actor: String,
     desired_paused: bool,
     evidence: PendingUserTransportEvidence,
+    // A revisioned Seek is not interchangeable with a player sample.
+    control: Option<inbound::ServerPlaystateCommand>,
+    client_counter: Option<u32>,
     transport_authority_revision: u64,
     expires_at_seconds: f64,
 }

@@ -1019,21 +1019,46 @@ impl ServerRuntime {
         owner: RoomPauseOwner,
         publish: bool,
     ) -> Vec<DirectedProtocolMessage> {
-        {
-            let Some(room) = self.room_readiness.get_mut(room_name) else {
-                return Vec::new();
-            };
-            if room.pause_owner == owner {
-                return Vec::new();
-            }
-            room.revision = room.revision.saturating_add(1);
-            room.pause_owner = owner;
+        let Some(room) = self.room_readiness.get_mut(room_name) else {
+            return Vec::new();
+        };
+        if room.pause_owner == owner {
+            return Vec::new();
         }
-        self.advance_transport_authority_revision(room_name);
+        let attribution_only = matches!(owner, RoomPauseOwner::User { .. })
+            && matches!(
+                room.pause_owner,
+                RoomPauseOwner::None | RoomPauseOwner::EndOfPlaylist | RoomPauseOwner::User { .. }
+            );
+        room.revision = room.revision.saturating_add(1);
+        room.pause_owner = owner;
+        // A user claiming an already frozen clock must still retire staged
+        // player observations. The claim itself has no State receipt, so it
+        // must not invalidate the very next Play or Seek in the same stream.
+        // Keep the existing boundary for gates and automatic recovery.
+        if attribution_only && self.room_playback_state(room_name).paused {
+            self.retire_staged_transport(room_name);
+        } else {
+            self.advance_pause_owner_revision(room_name);
+        }
         if publish {
             self.readiness_snapshot_fanout(room_name)
         } else {
             Vec::new()
+        }
+    }
+
+    fn advance_pause_owner_revision(&mut self, room_name: &str) {
+        // An ownership change alone cannot replace the completion witness
+        // (including a suspended one). Revalidate it on the new revision.
+        let end = self.room_participant_status_scopes.get(room_name).copied();
+        self.advance_transport_authority_revision(room_name);
+        if let Some(previous) = end.filter(|scope| scope.end_revision.is_some())
+            && let Some(current) = self.room_participant_status_scopes.get_mut(room_name)
+        {
+            current.end_revision = previous.end_revision;
+            current.terminal = previous.terminal;
+            self.reconcile_playback_end(room_name);
         }
     }
 
@@ -1043,6 +1068,10 @@ impl ServerRuntime {
     /// as a transport conflict.
     pub(crate) fn advance_transport_authority_revision(&mut self, room_name: &str) {
         self.advance_participant_status_transport_revision(room_name);
+        self.retire_staged_transport(room_name);
+    }
+
+    fn retire_staged_transport(&mut self, room_name: &str) {
         if let Some(room) = self.room_readiness.get_mut(room_name) {
             room.transport_authority_revision = room.transport_authority_revision.saturating_add(1);
         }
@@ -1115,6 +1144,8 @@ impl ServerRuntime {
                 actor: actor.to_owned(),
                 desired_paused,
                 evidence,
+                control: None,
+                client_counter: None,
                 transport_authority_revision,
                 expires_at_seconds,
             },
@@ -1129,6 +1160,18 @@ impl ServerRuntime {
         desired_paused: bool,
         evidence: PendingUserTransportEvidence,
     ) -> bool {
+        self.take_pending_user_transport(client_id, room_name, actor, desired_paused, evidence)
+            .is_some()
+    }
+
+    fn take_pending_user_transport(
+        &mut self,
+        client_id: &str,
+        room_name: &str,
+        actor: &str,
+        desired_paused: bool,
+        evidence: PendingUserTransportEvidence,
+    ) -> Option<PendingUserTransportTransition> {
         let now_seconds = self.local_time_seconds();
         let current_transport_authority_revision = self
             .room_readiness
@@ -1136,7 +1179,7 @@ impl ServerRuntime {
             .map(|room| room.transport_authority_revision);
         self.pending_user_transport_by_client
             .remove(client_id)
-            .is_some_and(|pending| {
+            .filter(|pending| {
                 pending.room_name == room_name
                     && pending.actor == actor
                     && pending.desired_paused == desired_paused
@@ -1477,17 +1520,18 @@ impl ServerRuntime {
             UserReadinessMutationSource::Initialization
             | UserReadinessMutationSource::DirectUser { .. } => None,
         };
-        let staged_observation_matches = indirect_player_desired_paused.is_some_and(|paused| {
-            may_control_room_transport
-                && self.consume_pending_user_transport(
+        let staged = indirect_player_desired_paused
+            .filter(|_| may_control_room_transport)
+            .and_then(|paused| {
+                self.take_pending_user_transport(
                     client_id,
                     &session.room,
                     &session.username,
                     paused,
                     PendingUserTransportEvidence::UnclassifiedObservation,
                 )
-        });
-        if !staged_observation_matches {
+            });
+        if staged.is_none() {
             self.clear_pending_user_transport(client_id);
         }
         let canonical_source = if target_is_self {
@@ -1547,13 +1591,41 @@ impl ServerRuntime {
             && may_control_room_transport
         {
             let gate_holds_play = !desired_paused && gate_is_preparing;
-            if staged_observation_matches && !gate_holds_play {
-                transport_outbound.extend(self.apply_staged_user_transport_transition(
-                    client_id,
-                    &session.room,
-                    &session.username,
-                    desired_paused,
-                )?);
+            if let Some(staged) = staged
+                && !gate_holds_play
+            {
+                // The interim clock can acknowledge delivery, but only this
+                // transition can acknowledge admission of the command.
+                if let Some(counter) = staged.client_counter {
+                    self.queue_client_ignoring_counter(client_id, counter);
+                }
+                if let Some(control) = staged.control {
+                    // An intentional command may arrive before its readiness
+                    // retry. Recheck the original command on the ordinary path
+                    // so every viewer sees the seek and only its author gets
+                    // the receipt. Never infer a seek from player telemetry.
+                    self.store_pending_user_transport(
+                        client_id,
+                        &session.room,
+                        &session.username,
+                        desired_paused,
+                        PendingUserTransportEvidence::AcceptedIndirectAction,
+                    );
+                    transport_outbound.extend(self.handle_playstate(
+                        client_id,
+                        &session,
+                        control,
+                        staged.client_counter,
+                        Vec::new(),
+                    )?);
+                } else {
+                    transport_outbound.extend(self.apply_staged_user_transport_transition(
+                        client_id,
+                        &session.room,
+                        &session.username,
+                        desired_paused,
+                    )?);
+                }
             } else if self.room_playback_state(&session.room).paused == desired_paused {
                 transport_outbound.extend(
                     self.retire_awaiting_playback_barrier_decision(client_id, &session.room),

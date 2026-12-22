@@ -1460,6 +1460,85 @@ fn v2_pause_ownership_requires_an_accepted_indirect_pause_in_either_message_orde
 }
 
 #[test]
+fn an_early_revisioned_seek_waits_for_its_matching_intent_and_keeps_its_receipt() {
+    for intervening_pause in [false, true] {
+        let mut runtime = ServerRuntime::default();
+        runtime.set_time_now_override_seconds(Some(100.));
+        for peer in ["alice", "bob"] {
+            runtime
+                .handle_line(peer, &readiness_hello(peer, "room"))
+                .unwrap();
+            acknowledge_forced_state(&mut runtime, peer);
+        }
+        let epoch = runtime.room_readiness["room"].participants["alice"]
+            .record
+            .membership_epoch;
+        runtime.room_playback_state_mut("room").position = 50.;
+        let revision = runtime
+            .transport_authority_revision_for_room("room")
+            .unwrap();
+        runtime.claim_user_pause_ownership("room", "alice");
+        assert_eq!(
+            runtime.transport_authority_revision_for_room("room"),
+            Some(revision)
+        );
+        runtime.seed_client_playback_state("alice", Some(50.), 100.);
+        let seek = serde_json::json!({"State":{
+            "playstate":{"position":0., "doSeek":true, "paused":false, "sorotteTransportRevision":revision},
+            "ignoringOnTheFly":{"client":7}
+        }});
+        runtime
+            .handle_line_fanout("alice", &seek.to_string())
+            .unwrap();
+        assert!(runtime.room_playback_state("room").paused);
+        assert_eq!(runtime.client_playback_states["alice"].position, Some(50.));
+        if intervening_pause {
+            runtime.claim_user_pause_ownership("room", "bob");
+        }
+        let reply = send_intent_with_source(
+            &mut runtime,
+            "alice",
+            "replay",
+            1,
+            epoch,
+            UserReadinessIntent::Ready,
+            UserReadinessMutationSource::IndirectPlayer {
+                action: PlayerReadinessAction::Play,
+                surface: PlayerInteractionSurface::SorottePlaybackControl,
+            },
+        );
+        let clock = runtime.room_playback_state("room");
+        assert_eq!(clock.paused, intervening_pause);
+        if intervening_pause {
+            assert_eq!(clock.position, 50.);
+            continue;
+        }
+        assert_eq!(clock.position, 0.);
+        for peer in ["alice", "bob"] {
+            let states = reply
+                .iter()
+                .filter(|line| line.client_id == peer)
+                .map(|line| serde_json::from_str::<serde_json::Value>(&line.line).unwrap())
+                .filter(|msg| msg["State"]["playstate"]["doSeek"] == true)
+                .collect::<Vec<_>>();
+            assert_eq!(states.len(), 1);
+            let state = &states[0]["State"];
+            let sample = &state["playstate"];
+            assert_eq!(sample["position"], 0.);
+            assert_eq!(sample["paused"], false);
+            if peer == "alice" {
+                assert_eq!(state["ignoringOnTheFly"]["client"], 7);
+                assert_eq!(sample["sorotteAcceptedTransportBase"], revision);
+                assert_eq!(sample["sorotteAcceptedSeek"], 0.);
+            } else {
+                assert!(sample["sorotteAcceptedTransportBase"].is_null());
+                assert!(sample["sorotteAcceptedSeek"].is_null());
+            }
+        }
+    }
+}
+
+#[test]
 fn v2_play_transport_requires_matching_indirect_play_in_either_message_order() {
     let play_source = UserReadinessMutationSource::IndirectPlayer {
         action: PlayerReadinessAction::Play,

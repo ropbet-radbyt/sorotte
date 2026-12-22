@@ -2394,40 +2394,51 @@ impl ServerRuntime {
                 ProtocolMessage::State(message) if message.state.playstate.is_some()
             )
         });
+        // Acknowledgements can contain stale optimistic player samples.
+        if had_barrier_ack || had_readiness_report || buffering_changed_room_playback {
+            return Ok(barrier_outbound);
+        }
+        let Some(playstate) = state.playstate else {
+            return Ok(barrier_outbound);
+        };
+        self.handle_playstate(
+            client_id,
+            &session,
+            playstate,
+            state.client_ignoring,
+            barrier_outbound,
+        )
+    }
+
+    pub(crate) fn handle_playstate(
+        &mut self,
+        client_id: &str,
+        session: &ServerSession,
+        playstate: inbound::ServerPlaystateCommand,
+        client_counter: Option<u32>,
+        mut barrier_outbound: Vec<DirectedProtocolMessage>,
+    ) -> Result<Vec<DirectedProtocolMessage>, ServerRuntimeError> {
         // A deliberate seek or queued control can overtake a queued acknowledgement. Its exact
         // transport revision must reach validation below, which either admits
         // the current revision or sends a correlated rejection of a stale one.
         // Dropping it here would leave only the optimistic local player moved.
         // Legacy/unscoped commands and periodic observations retain the fence.
-        let revisioned_control = state.playstate.as_ref().is_some_and(|playstate| {
-            (playstate.do_seek == Some(true) || playstate.followup.is_some())
-                && playstate
-                    .transport_revision
-                    .is_some_and(|revision| revision != 0)
-        });
-        let terminal = state.playstate.as_ref().and_then(|p| p.terminal.as_ref());
+        let revisioned_control = (playstate.do_seek == Some(true) || playstate.followup.is_some())
+            && playstate
+                .transport_revision
+                .is_some_and(|revision| revision != 0);
+        let terminal = playstate.terminal.as_ref();
         if self.server_ignoring_counter(client_id) > 0 && !revisioned_control && terminal.is_none()
         {
             return Ok(barrier_outbound);
         }
-        // Barrier observations are acknowledgements, not playback-control
-        // commands. Ignore any stale optimistic playstate bundled alongside
-        // them, especially the paused sample sent with the final MediaReady.
         let preparing = self
             .room_playback_barriers
             .get(&session.room)
             .is_some_and(|barrier| barrier.phase == PlaybackBarrierPhase::Preparing);
-        if had_barrier_ack
-            || had_readiness_report
-            || buffering_changed_room_playback
-            || (preparing && (!revisioned_control || terminal.is_some()))
-        {
+        if preparing && (!revisioned_control || terminal.is_some()) {
             return Ok(barrier_outbound);
         }
-
-        let Some(playstate) = state.playstate else {
-            return Ok(barrier_outbound);
-        };
 
         self.ensure_room_state(&session.room);
         if let Some(inbound::TerminalPause::Playlist(end)) = &playstate.terminal {
@@ -2438,7 +2449,7 @@ impl ServerRuntime {
             };
             if !self.accept_completion(
                 client_id,
-                &session,
+                session,
                 &sorotte_protocol::PlaylistCompletion {
                     playback: end.playback.clone(),
                     end_position: playstate.position,
@@ -2465,7 +2476,7 @@ impl ServerRuntime {
                 current
                     && match &playstate.terminal {
                         Some(inbound::TerminalPause::File(scope)) => {
-                            self.valid_file_completion(&session, scope, playstate.position)
+                            self.valid_file_completion(session, scope, playstate.position)
                         }
                         _ => true,
                     }
@@ -2473,7 +2484,7 @@ impl ServerRuntime {
             Some(scope) => {
                 playstate.terminal.is_none()
                     && playstate.transport_revision == Some(scope.transport_revision)
-                    && self.current_playback_membership(&session, scope)
+                    && self.current_playback_membership(session, scope)
                     && (current
                         || self
                             .room_participant_status_scopes
@@ -2579,23 +2590,31 @@ impl ServerRuntime {
             }
             position
         });
-        self.record_client_playback_state_sample(
-            client_id,
-            playback_sample_position,
-            now_seconds,
-            playstate.transport_revision,
-        );
-
-        if v2_transport_change
+        let awaiting_intent = v2_transport_change
             && !accepted_v2_user_transport
-            && automatic_v2_transport_owner.is_none()
-        {
+            && automatic_v2_transport_owner.is_none();
+        // A proposed seek is not a clock sample. Publishing it here lets
+        // slowest-player reconciliation move the frozen room before the
+        // matching readiness intent has even been accepted.
+        if !awaiting_intent || !revisioned_control {
+            self.record_client_playback_state_sample(
+                client_id,
+                playback_sample_position,
+                now_seconds,
+                playstate.transport_revision,
+            );
+        }
+        if awaiting_intent {
             self.stage_unclassified_user_transport_observation(
                 client_id,
                 &session.room,
                 &session.username,
                 observed_paused,
             );
+            if let Some(pending) = self.pending_user_transport_by_client.get_mut(client_id) {
+                pending.client_counter = client_counter;
+                pending.control = revisioned_control.then_some(playstate);
+            }
             barrier_outbound.push(DirectedProtocolMessage::new(
                 client_id,
                 self.forced_state_sync_message_for_client(

@@ -1726,6 +1726,30 @@ fn only_verified_terminal_pauses_are_replayed_to_a_late_remote() {
         RoomPauseOwner::EndOfPlaylist
     );
     acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&committed));
+    // Claiming Pause at the same endpoint changes authority, not the
+    // occurrence. A different viewer can do this again before replay.
+    let end = runtime.room_participant_status_scopes["room1"].end_revision;
+    for actor in ["bob", "alice"] {
+        let before = runtime.room_participant_status_scopes["room1"];
+        runtime.claim_user_pause_ownership("room1", actor);
+        let after = runtime.room_participant_status_scopes["room1"];
+        assert_eq!(after.transport_revision, before.transport_revision);
+        assert_eq!(after.end_revision, end);
+        assert!(after.terminal);
+        assert_eq!(
+            runtime.room_readiness["room1"].pause_owner,
+            RoomPauseOwner::User {
+                actor: actor.into()
+            }
+        );
+    }
+    let frozen = runtime.room_participant_status_scopes["room1"];
+    runtime.set_readiness_pause_owner("room1", RoomPauseOwner::Recovery, false);
+    let recovered = runtime.room_participant_status_scopes["room1"];
+    assert!(recovered.transport_revision > frozen.transport_revision);
+    assert_eq!(recovered.end_revision, end);
+    assert!(recovered.terminal);
+    runtime.claim_user_pause_ownership("room1", "alice");
     // Even a client that sends the redundant seek gets a receipt. Other
     // viewers, including a later join, retain the same replay opportunity.
     let revision = runtime
@@ -1967,6 +1991,8 @@ fn file_end_requires_a_playing_member_at_the_longest_boundary_and_expires_with_t
                 .iter()
                 .any(|r| r.client_id == "alice" && r.line.contains("sorottePlaylistEnded"))
         );
+        runtime.claim_user_pause_ownership("room1", "alice");
+        assert!(runtime.room_participant_status_scopes["room1"].terminal);
         let revision = runtime
             .transport_authority_revision_for_room("room1")
             .unwrap();
