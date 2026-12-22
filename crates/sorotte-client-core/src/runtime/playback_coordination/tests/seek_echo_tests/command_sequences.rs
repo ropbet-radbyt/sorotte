@@ -290,6 +290,11 @@ fn toggle_after_admission_uses_play_while_the_player_still_reports_its_last_fram
     assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
     let replay = f.take_response();
     replies(&mut f, accept(&replay));
+    assert!(
+        f.runtime
+            .playback_coordination
+            .local_seek_correction_is_current(&f.runtime.session)
+    );
     f.queue_observation(true, 19.95);
     assert!(f.runtime.run_toggle_pause().unwrap());
     assert_eq!(
@@ -297,6 +302,18 @@ fn toggle_after_admission_uses_play_while_the_player_still_reports_its_last_fram
             .playback_coordination
             .active_local_pause_intent(&f.runtime.session),
         Some(true)
+    );
+}
+
+#[test]
+fn a_pause_already_applied_at_the_player_needs_no_seek_on_admission() {
+    let mut f = SeekFixture::with_paused(false);
+    let pause = emit_pause_mutation(&mut f, true);
+    replies(&mut f, accept(&pause));
+    assert!(
+        !f.runtime
+            .playback_coordination
+            .local_seek_correction_is_current(&f.runtime.session)
     );
 }
 
