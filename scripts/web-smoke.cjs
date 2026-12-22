@@ -2020,6 +2020,22 @@ async function roomFixture(url, web, tcp) {
     desktop.stdin.write("offset 11\n");
     await until("sole player confirmed the finish", () =>
         clock.paused && clock.sorottePlaylistEnded && Math.abs(clock.position - 50) < 0.1);
+    // With no offset, seeking while paused can also leave mpv parked
+    // without a playing sample. Only the subsequent Play may finish.
+    desktop.stdin.write("offset 0\nseek 40\n");
+    await until("rewound from confirmed end", async () => clock.paused && clock.position === 40 &&
+        Math.abs(await mpvTime() - 40) < 0.3);
+    await controller.fill("#message", "/seek 50");
+    await controller.press("#message", "Enter");
+    // mpv can display the final frame before it sets eof-reached on Play.
+    await until("paused on the unconfirmed last frame", async () =>
+        clock.paused && clock.position === 50 && !clock.sorottePlaylistEnded &&
+        await mpvPaused() && Math.abs(await mpvTime() - 50) < 0.1);
+    const pausedRevision = clock.sorotteTransportRevision;
+    await controller.click("#toggle");
+    await until("Play confirmed the final pause at zero offset", async () => clock.paused &&
+        clock.sorottePlaylistEnded && clock.position === 50 && clock.sorotteTransportRevision > pausedRevision &&
+        await mpvPaused() && await command("get_property", "eof-reached"));
     await controller.close();
     console.log("Sole mpv player held at its last frame passed Undo, toggle and completion.");
     desktop.kill();

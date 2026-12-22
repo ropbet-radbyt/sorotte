@@ -716,17 +716,29 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     await final.waitForFunction(() => document.querySelector("#toggle").textContent === "Play");
     await release(phone);
     await waitForRemoteEnd(phone, replay);
-    // Hold only the sender's replies so Undo races the real accepted rewind.
-    await hold(phone);
-    const beforeUndo = phone.sent.length;
-    const seeks = () => phone.sent.slice(beforeUndo).map(m => m.State?.playstate).filter(p => p?.doSeek);
-    await phone.click("#back");
-    await phone.click("#undoSeek");
-    await at(final, 40, true);
-    assert.deepEqual(seeks().map(p => p.position), [40]);
-    await release(phone);
-    await at(final, 50, true);
-    assert.deepEqual(seeks().map(p => p.position), [40, 50]);
+    // Hold only the sender's replies. Both Undo and a forward gesture
+    // can restore the endpoint, but only after the rewind is admitted.
+    for (const button of ["#undoSeek", "#ahead"]) {
+        if (button === "#ahead") {
+            await command(phone, "seek 48");
+            await at(final, 48, true);
+            const since = phone.received.length;
+            await final.click("#toggle");
+            await waitForRemoteEnd(phone, since);
+        }
+        await hold(phone);
+        const start = phone.sent.length;
+        const seeks = () => phone.sent.slice(start).map(m => m.State?.playstate).filter(p => p?.doSeek);
+        await phone.click("#back");
+        await phone.click(button);
+        await at(final, 40, true);
+        assert.deepEqual(seeks().map(p => p.position), [40]);
+        await release(phone);
+        await at(final, 50, true);
+        const [rewind, restore] = seeks();
+        assert.deepEqual(seeks().map(p => p.position), [40, 50]);
+        assert.equal(restore.sorotteTransportRevision, rewind.sorotteTransportRevision + 1);
+    }
     await command(phone, "seek 12");
     await at(final, 12, true);
     assert.equal(await final.inputValue("#subtitleTrack"), "");
