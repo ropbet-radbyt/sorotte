@@ -271,12 +271,13 @@ where
         let original_last_paused_on_leave_at_seconds =
             self.session.model.playback.last_paused_on_leave_at_seconds;
         let current_gate_holds_play = self.readiness_gate_holds_current_playback();
-        let actions = self
-            .session
-            .runtime_actions_for_local_pause_set_with_gate_hold(
-                paused,
-                Some(current_gate_holds_play),
-            );
+        let pending_pause = self.pending_command_pause();
+        let actions = self.session.runtime_actions_for_local_pause_change(
+            paused,
+            unix_wall_clock_time_seconds(),
+            Some(current_gate_holds_play),
+            pending_pause,
+        );
         let planned_paused = self.session.model.playback.local_paused;
         let planned_ready = self
             .session

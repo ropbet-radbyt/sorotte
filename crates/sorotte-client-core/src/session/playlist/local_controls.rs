@@ -241,6 +241,7 @@ impl ClientSession {
             target_paused,
             now_seconds,
             current_gate_holds_play,
+            None,
         )
     }
 
@@ -248,18 +249,11 @@ impl ClientSession {
         &mut self,
         paused: bool,
     ) -> Vec<ClientRuntimeAction> {
-        self.runtime_actions_for_local_pause_set_with_gate_hold(paused, None)
-    }
-
-    pub(crate) fn runtime_actions_for_local_pause_set_with_gate_hold(
-        &mut self,
-        paused: bool,
-        current_gate_holds_play: Option<bool>,
-    ) -> Vec<ClientRuntimeAction> {
         self.runtime_actions_for_local_pause_change(
             paused,
             unix_wall_clock_time_seconds(),
-            current_gate_holds_play,
+            None,
+            None,
         )
     }
 

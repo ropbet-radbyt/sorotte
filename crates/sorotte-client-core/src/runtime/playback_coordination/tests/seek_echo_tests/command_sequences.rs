@@ -256,6 +256,46 @@ fn replay_followup_changes_position_and_pause_independently_and_waits_for_the_ri
 }
 
 #[test]
+fn reversing_an_ordinary_command_before_either_ack_is_not_a_noop() {
+    for paused in [true, false] {
+        for toggle in [true, false] {
+            let mut f = SeekFixture::with_paused(paused);
+            let crate::ConnectionPhase::Active(caps) =
+                &mut f.runtime.session.model.connection.phase
+            else {
+                panic!("expected active session")
+            };
+            caps.readiness = false;
+            assert!(!f.runtime.session.server_readiness_supported());
+            assert!(f.runtime.run_set_paused(!paused).unwrap());
+            assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+            let first = f.take_response();
+            assert_eq!(first.playstate.as_ref().unwrap().paused, Some(!paused));
+
+            // mpv and the room still agree on the original state. Only the
+            // outstanding command says that the user's reversal is a change.
+            f.queue_observation(paused, 0.);
+            let sent = if toggle {
+                f.runtime.run_toggle_pause()
+            } else {
+                f.runtime.run_set_paused(paused)
+            };
+            assert!(sent.unwrap(), "initial pause={paused}, toggle={toggle}");
+            assert!(f.runtime.deliver_queued_protocol_messages().is_empty());
+            assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+            assert!(f.take_response().playstate.is_none());
+            assert!(f.reconcile(accept(&first)).playstate.is_none());
+            f.queue_observation(paused, 0.1);
+            assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+            let p = f.take_response().playstate.unwrap();
+            assert_eq!(p.transport_revision().unwrap(), Some(35));
+            assert_eq!(p.paused, Some(paused));
+            assert_ne!(p.do_seek, Some(true));
+        }
+    }
+}
+
+#[test]
 fn an_interim_clock_cannot_repeat_replay_or_erase_a_queued_pause() {
     let mut f = at_end();
     assert!(f.runtime.run_set_paused(false).unwrap());

@@ -150,19 +150,21 @@ impl ClientSession {
         self.set_user_ready_state(&username, Some(ready));
     }
 
-    pub(super) fn runtime_actions_for_local_pause_change(
+    pub(crate) fn runtime_actions_for_local_pause_change(
         &mut self,
         paused: bool,
         now_seconds: f64,
         current_gate_holds_play: Option<bool>,
+        pending_pause: Option<bool>,
     ) -> Vec<ClientRuntimeAction> {
         let effective_paused = self.effective_local_paused_state(now_seconds);
-        // A revisioned room command still needs a causal effect when
-        // the player already reports the requested state. The gate and
-        // cache checks below decide whether Play can take effect.
+        // Before either acknowledgement, both the room and the decoder can
+        // still show the state the user is returning to. Reversing a pending
+        // command needs a causal effect even in that case.
         let room_change = self.current_room_transport_revision().is_some()
-            && self.current_room_playstate().and_then(|state| state.paused) == Some(!paused)
-            && self.local_can_control() == Some(true);
+            && self.local_can_control() == Some(true)
+            && (pending_pause == Some(!paused)
+                || self.current_room_playstate().and_then(|state| state.paused) == Some(!paused));
         let player_requires_play_command = effective_paused || (room_change && !paused);
 
         // Cache starvation can stop playback while mpv's durable `pause`
