@@ -464,10 +464,8 @@ impl ClientSession {
             self.reset_playlist_index_transition_tracking();
             // Sorotte sends the playlist and an index (also for an empty
             // room) after confirming membership. Legacy peers may send neither.
-            self.model.playlist.expect_switch_playlist = requested
-                && self
-                    .server_capabilities()
-                    .is_some_and(|caps| caps.shared_playlists && caps.playlist_completion);
+            self.model.playlist.expect_switch_playlist =
+                requested && self.server_sends_switch_playlist();
             self.model.playlist.pending_local_change_echoes.clear();
             self.model.playlist.pending_local_index_echoes.clear();
         }
@@ -476,7 +474,9 @@ impl ClientSession {
         // that intent; an intermediate membership must not replace it on the
         // next connection if the final acknowledgement is lost.
         if requested {
-            self.model.controller.set_room_switch_target(None);
+            // The forced State can still be waiting for the new playlist.
+            self.model.controller.pending_local_room_switch_target = None;
+            self.model.controller.superseded_room_switches.clear();
         }
         self.model.room.name = Some(room_name);
     }

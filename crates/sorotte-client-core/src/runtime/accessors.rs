@@ -227,7 +227,7 @@ impl<'a> ClientSessionUpdate<'a> {
     }
 
     /// Sorotte can send the destination State immediately before the room
-    /// echo. State has no room name. Deliver the local membership first so
+    /// echo. State has no room name. Deliver membership and selection first so
     /// its clock, acknowledgement and player evidence all use the new scope.
     pub fn order_room_messages(
         &mut self,
@@ -235,10 +235,23 @@ impl<'a> ClientSessionUpdate<'a> {
         received_at_seconds: f64,
     ) -> impl Iterator<Item = ProtocolMessage> + use<> {
         let mut clock = None;
+        let awaiting = self.session.awaiting_room_playback();
+        let membership_pending = self.session.room_switch_pending();
+        // No flags from a previous membership can complete a new snapshot.
+        let have_list = !membership_pending && self.session.model.playlist.received_first_list;
+        let have_index = !membership_pending && self.session.model.playlist.received_first_index;
+        // Sorotte suppresses periodic samples until the forced State is
+        // acknowledged. Keep that protection until the player can load the
+        // destination. Otherwise an older queued heartbeat can replace the
+        // projected clock during a slow playlist transfer.
+        let completes_snapshot = !self.session.server_sends_switch_playlist()
+            || matches!(&message, ProtocolMessage::Set(msg)
+                if (have_list || msg.set.playlist_change.is_some())
+                    && (have_index || msg.set.playlist_index.is_some()));
         let user = self.session.model.connection.username.as_deref();
         let switch = &mut self.session.model.controller;
         let first = match message {
-            frame if switch.pending_local_room_switch_target.is_none() => Some(frame),
+            frame if !awaiting => Some(frame),
             ProtocolMessage::State(state) => {
                 if state.state.playstate.is_some() {
                     switch.pending_room_clock = Some((state, received_at_seconds));
@@ -247,7 +260,14 @@ impl<'a> ClientSessionUpdate<'a> {
             }
             ProtocolMessage::Error(_) | ProtocolMessage::Hello(_) => {
                 switch.set_room_switch_target(None);
+                self.session.model.playlist.expect_switch_playlist = false;
                 Some(message)
+            }
+            frame if !membership_pending => {
+                if completes_snapshot {
+                    clock = switch.pending_room_clock.take();
+                }
+                Some(frame)
             }
             frame => {
                 let membership = match &frame {
@@ -268,14 +288,16 @@ impl<'a> ClientSessionUpdate<'a> {
                     _ => None,
                 };
                 if let Some(room) = membership {
-                    let pending = switch.pending_room_clock.take();
                     if let Some(previous) = switch.superseded_room_switches.front() {
+                        switch.pending_room_clock = None;
                         if previous == room {
                             switch.superseded_room_switches.pop_front();
                         }
                         None
                     } else if Some(room) == switch.pending_local_room_switch_target.as_ref() {
-                        clock = pending;
+                        if completes_snapshot {
+                            clock = switch.pending_room_clock.take();
+                        }
                         Some(frame)
                     } else if matches!(&frame, ProtocolMessage::Set(msg) if msg.set.room.is_some())
                     {
@@ -284,6 +306,7 @@ impl<'a> ClientSessionUpdate<'a> {
                         switch.set_room_switch_target(None);
                         Some(frame)
                     } else {
+                        switch.pending_room_clock = None;
                         None
                     }
                 } else {

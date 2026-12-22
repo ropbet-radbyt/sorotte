@@ -3317,6 +3317,53 @@ mod tests {
     }
 
     #[test]
+    fn sorotte_switch_acknowledges_the_running_clock_only_after_the_selection() {
+        use serde_json::json;
+        for clock_first in [true, false] {
+            let mut app = ClientApplication::new(ClientSession::default(), TestPlayer::default());
+            room_message(
+                &mut app,
+                json!({"Hello":{"username":"alice","room":{"name":"old"},"version":"1.7.5",
+                 "features":{"sharedPlaylists":true,"sorottePlaylistCompletion":true}}}),
+            );
+            assert!(app.run_set_room("next").unwrap());
+            let mut clock = switch_clock(32., 7);
+            clock["State"]["playstate"]["paused"] = json!(false);
+            let membership = json!({"Set":{"room":{"name":"next"}}});
+            let (first, second) = if clock_first {
+                (clock, membership)
+            } else {
+                (membership, clock)
+            };
+            assert!(!room_message(&mut app, first));
+            assert!(!room_message(&mut app, second));
+            assert_eq!(app.session().room(), Some("next"));
+            assert!(app.session().current_room_playstate().is_none());
+            let list = json!({"Set":{"playlistChange":{"files":["One","Two"]}}});
+            let index = json!({"Set":{"playlistIndex":{"index":1}}});
+            let (first, second) = if clock_first {
+                (list, index)
+            } else {
+                (index, list)
+            };
+            assert!(!room_message(&mut app, first));
+            assert!(app.session().current_room_playstate().is_none());
+            assert!(
+                app.apply_protocol_line(&second.to_string(), 12.25, false, false, true)
+                    .unwrap()
+            );
+            assert_eq!(app.session().current_room_transport_revision(), Some(7));
+            assert_eq!(
+                app.session()
+                    .current_room_playstate_at(12.5)
+                    .unwrap()
+                    .position,
+                Some(34.5)
+            );
+        }
+    }
+
+    #[test]
     fn room_switch_reconciles_the_clock_only_after_the_local_membership() {
         use serde_json::json;
         for membership in [

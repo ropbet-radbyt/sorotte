@@ -26,6 +26,11 @@ impl ClientSession {
             .is_some()
     }
 
+    pub(crate) fn server_sends_switch_playlist(&self) -> bool {
+        self.server_capabilities()
+            .is_some_and(|caps| caps.shared_playlists && caps.playlist_completion)
+    }
+
     pub(crate) fn awaiting_room_playback(&self) -> bool {
         let playlist = &self.model.playlist;
         self.room_switch_pending()

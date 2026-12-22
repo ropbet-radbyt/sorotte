@@ -535,6 +535,35 @@ fn manual_next_uses_the_room_index_and_blocked_commands_emit_no_partial_edit() {
 }
 
 #[test]
+fn a_sorotte_room_switch_keeps_the_clock_through_the_new_playlist() {
+    call(json!({"op":"join","name":"Viewer","room":"Movies"}));
+    receive(
+        json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+        "features":{"sharedPlaylists":true,"sorottePlaylistCompletion":true}}}),
+    );
+    playlist();
+    call(json!({"op":"beginSwitch","room":"Other"}));
+    assert!(
+        receive(json!({"State":{"playstate":{
+        "position":32.,"paused":false,"doSeek":true,"sorotteTransportRevision":2}}}))
+        .is_null()
+    );
+    let echo = call(
+        json!({"op":"receive","now":2.,"line":json!({"Set":{"room":{"name":"Other"}}}).to_string()}),
+    );
+    assert_eq!(echo[0]["membership"], true);
+    assert_eq!(echo.as_array().unwrap().len(), 1);
+    let list = json!({"Set":{"playlistChange":{"files":["second.mkv"],"sorottePlaylistEpoch":1}}});
+    let index = json!({"Set":{"playlistIndex":{"index":0,"sorottePlaylistEpoch":1}}});
+    let events = call(json!({"op":"receive","now":3.,"line":list.to_string()}));
+    assert_eq!(events.as_array().unwrap().len(), 1);
+    let events = call(json!({"op":"receive","now":3.25,"line":index.to_string()}));
+    assert_eq!(events[0]["playlist"]["index"], 0);
+    assert_eq!(events[1]["playback"]["position"], 34.25);
+    assert_eq!(canonical_position(3.5), 34.5);
+}
+
+#[test]
 fn room_switch_buffers_the_destination_clock_and_discards_queued_intent() {
     join();
     playlist();
