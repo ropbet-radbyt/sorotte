@@ -3131,6 +3131,7 @@ impl MpvAdapter {
                     .map(|attempt| attempt.id)
             })
         });
+        self.defer_end_pause_confirmation(&mut ordered_delta);
         let lifecycle_epoch = self.lifecycle_epoch();
         let observed_phase = ordered_delta.phase;
         self.apply_lifecycle_input(PlayerLifecycleInput::TransportDelta {
@@ -3777,18 +3778,21 @@ impl MpvAdapter {
                     self.observed_state.paused = Some(paused);
                     if !paused {
                         self.logical_pause_explicit = false;
-                    } else if matches!(
-                        self.transport_phase,
-                        PlayerTransportPhase::Empty
-                            | PlayerTransportPhase::Loading
-                            | PlayerTransportPhase::ReadyPaused
-                    ) || self
-                        .pending_tracked_commands
-                        .iter()
-                        .any(|command| matches!(command.kind, TrackedCommandKind::Pause { .. }))
+                    } else if (!self.awaiting_end_pause()
+                        && matches!(
+                            self.transport_phase,
+                            PlayerTransportPhase::Empty
+                                | PlayerTransportPhase::Loading
+                                | PlayerTransportPhase::ReadyPaused
+                        ))
+                        || self
+                            .pending_tracked_commands
+                            .iter()
+                            .any(|command| matches!(command.kind, TrackedCommandKind::Pause { .. }))
                     {
                         self.logical_pause_explicit = true;
                     }
+                    self.observe_end_pause(paused);
                     let logical_pause = if paused && self.logical_pause_explicit {
                         Some(true)
                     } else {
@@ -4063,9 +4067,8 @@ impl MpvAdapter {
         self.confirm_retained_end_of_file();
     }
 
-    fn retaining_last_frame(&self) -> bool {
-        let at_endpoint = self
-            .observed_state
+    fn at_finite_endpoint(&self) -> bool {
+        self.observed_state
             .position_seconds
             .zip(self.observed_state.duration_seconds)
             .is_some_and(|(position, duration)| {
@@ -4073,14 +4076,17 @@ impl MpvAdapter {
                     && duration.is_finite()
                     && duration > 0.0
                     && (position - duration).abs() <= 0.5
-            });
-        at_endpoint
+            })
+            && self.timeline_kind != PlayerTimelineKind::SlidingLive
+    }
+
+    fn retaining_last_frame(&self) -> bool {
+        self.at_finite_endpoint()
             && self.observed_state.eof_reached == Some(true)
             && self.observed_state.logical_pause == Some(true)
             && self.observed_state.core_idle == Some(true)
             && self.observed_state.paused_for_cache != Some(true)
             && self.observed_state.seeking != Some(true)
-            && self.timeline_kind != PlayerTimelineKind::SlidingLive
     }
 
     fn confirm_retained_end_of_file(&mut self) {
@@ -4102,6 +4108,7 @@ impl MpvAdapter {
         });
         if self.player_lifecycle.retained_completion_attempt() == Some(attempt_id) {
             self.transport_phase = PlayerTransportPhase::Ended;
+            self.clear_end_pause();
             self.retained_completion_playing_attempt = None;
         }
         self.retained_eof_candidate = None;
