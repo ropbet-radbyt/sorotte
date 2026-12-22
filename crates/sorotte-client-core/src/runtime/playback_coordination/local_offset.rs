@@ -104,15 +104,15 @@ where
         {
             return self.session.current_room_playstate_at(now)?.position;
         }
-        self.session
-            .room_playstate_for_clipped_player_at(
-                now,
-                self.local_playback_offset_seconds(),
-                self.last_local_file_update
-                    .as_ref()
-                    .and_then(|file| file.duration_seconds),
-            )?
-            .position
+        let offset = self.local_playback_offset_seconds();
+        let duration = self
+            .last_local_file_update
+            .as_ref()
+            .and_then(|file| file.duration_seconds);
+        let clock = self
+            .session
+            .room_playstate_for_clipped_player_at(now, offset, duration)?;
+        clock.position
     }
 
     /// Convert a canonical target only at the actual player command boundary.
