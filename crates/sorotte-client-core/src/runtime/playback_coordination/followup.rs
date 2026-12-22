@@ -26,7 +26,7 @@ impl RuntimePlaybackCoordination {
         }
     }
 
-    fn waiting_commands(&self, session: &ClientSession) -> Option<&PendingTransport> {
+    pub(super) fn waiting_commands(&self, session: &ClientSession) -> Option<&PendingTransport> {
         let echo = self.pending_local_transport_echo.as_ref()?;
         self.pending_commands.as_ref().filter(|commands| {
             commands.waiting(session)

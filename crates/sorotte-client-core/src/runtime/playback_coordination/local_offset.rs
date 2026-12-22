@@ -43,6 +43,15 @@ impl RuntimePlaybackCoordination {
                 .known_live_seekable_window
                 .map(|range| range.shifted(delta));
         }
+        // A paused seek can only be displaced after we have seen it
+        // settle at the new offset. Keep the playing trajectory for progress.
+        if self
+            .unacknowledged_local_seek
+            .as_ref()
+            .is_some_and(|seek| seek.receipt.paused)
+        {
+            self.unacknowledged_local_seek_position_confirmed = false;
+        }
         self.latest_position_observation = None;
         self.awaiting_offset_position = true;
         self.coordinator
@@ -64,14 +73,7 @@ where
     /// canonical transport revision or a different playback membership.
     pub fn local_offset_room_position_at(&self, now_seconds: f64) -> f64 {
         self.playback_coordination
-            .unacknowledged_local_seek
-            .as_ref()
-            .filter(|seek| {
-                self.playback_coordination
-                    .local_transport_scope_matches(seek, &self.session)
-                    && self.session.current_room_transport_revision()
-                        == Some(seek.receipt.base_revision)
-            })
+            .pending_local_seek(&self.session)
             .map(|seek| {
                 self.playback_coordination
                     .unacknowledged_seek_position_at(seek, now_seconds)

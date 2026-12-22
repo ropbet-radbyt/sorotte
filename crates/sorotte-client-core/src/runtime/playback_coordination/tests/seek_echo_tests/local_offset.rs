@@ -122,6 +122,91 @@ fn sparse_player_deltas_keep_offset_positions_ranges_and_real_observation_clocks
     );
 }
 
+fn pending_seek_from_prior_echo() -> SeekFixture {
+    let mut f = SeekFixture::new();
+    f.runtime.session_mut().apply_message_json_at(
+        r#"{"State":{"playstate":{"position":6,"paused":true,"doSeek":true,"setBy":"alice","sorotteTransportRevision":35}}}"#,1.0
+    ).unwrap();
+    f.queue_observation(true, 6.);
+    f.runtime.drain_player_transport_coordination(1.1).unwrap();
+    f.seek();
+    f.queue_observation(true, 10.95);
+    f.runtime.drain_player_transport_coordination(1.2).unwrap();
+    f.runtime.last_local_file_update =
+        Some(LocalFileUpdate::new("episode.mkv").with_duration_seconds(11.));
+    f.runtime.player.commands.clear();
+    f.runtime
+        .set_local_playback_offset_seconds(-2., 1.2)
+        .unwrap();
+    f
+}
+
+#[test]
+fn releasing_the_end_frame_cannot_apply_a_previous_seek_with_the_new_offset() {
+    for delayed_sample in [false, true] {
+        let mut f = pending_seek_from_prior_echo();
+        if !delayed_sample {
+            f.queue_observation(true, 9.);
+        }
+        f.runtime.drain_player_transport_coordination(1.25).unwrap();
+        f.queue_observation(true, 9.);
+        f.runtime.drain_player_transport_coordination(1.28).unwrap();
+        let response = f.reconcile(f.echo());
+        assert!(!response.playstate.is_some_and(|p| p.do_seek == Some(true)));
+        f.runtime.drain_player_transport_coordination(1.4).unwrap();
+        assert_eq!(f.runtime.player.commands, [PlayerCommand::SetPosition(9.)]);
+    }
+}
+
+#[test]
+fn an_offset_move_does_not_hide_a_settled_rollback_on_acceptance() {
+    let mut f = pending_seek_from_prior_echo();
+    for p in [9., 4.] {
+        f.queue_observation(true, p);
+        f.runtime.drain_player_transport_coordination(1.3).unwrap();
+    }
+    f.runtime.player.commands.clear();
+    let response = f.reconcile(f.echo());
+    assert!(!response.playstate.is_some_and(|p| p.do_seek == Some(true)));
+    f.runtime.drain_player_transport_coordination(1.4).unwrap();
+    assert_eq!(f.runtime.player.commands, [PlayerCommand::SetPosition(9.)]);
+}
+
+#[test]
+fn an_offset_change_cannot_carry_a_seek_across_its_scope() {
+    for boundary in ["member", "selection", "revision", "room", "reconnect"] {
+        let mut f = pending_seek_from_prior_echo();
+        let r = &mut f.runtime;
+        assert_eq!(r.local_offset_room_position_at(1.25), 11.);
+        match boundary {
+            "member" => {
+                r.session.model.readiness.canonical_snapshot = readiness_v2_session(1, 73, 0)
+                    .model
+                    .readiness
+                    .canonical_snapshot
+            }
+            "selection" => r.session.model.playlist.playback_reset_generation += 1,
+            "revision" => {
+                r.session_mut().apply_message_json_at(r#"{"State":{"playstate":{"position":8,"paused":true,"setBy":"bob","sorotteTransportRevision":36}}}"#, 1.25).unwrap();
+            }
+            "room" => {
+                r.session_mut()
+                    .apply_message_json_at(r#"{"Set":{"room":{"name":"away"}}}"#, 1.25)
+                    .unwrap();
+            }
+            "reconnect" => r.begin_protocol_connection_generation(),
+            _ => unreachable!(),
+        }
+        assert!(
+            r.playback_coordination
+                .pending_local_seek(&r.session)
+                .is_none(),
+            "{boundary}"
+        );
+        assert_ne!(r.local_offset_room_position_at(1.3), 11., "{boundary}");
+    }
+}
+
 #[test]
 fn offset_after_local_seek_preserves_the_target_until_server_acknowledgement() {
     let mut fixture = SeekFixture::new();

@@ -1824,6 +1824,25 @@ impl RuntimePlaybackCoordination {
             // play/pause command while its server echo is in flight.
             self.pending_local_pause_intent = None;
         }
+        // An applied seek supersedes the previous clock even when a local
+        // offset change has to release a held frame. Never replay an older
+        // doSeek with the new offset. Barriers and selection resets still win.
+        let pending_seek = self.pending_local_seek(session).filter(|seek| {
+            seek.position_already_applied
+                && direct_target.is_none()
+                && !playlist_selection_transport_hold
+                && barrier_media_generation.is_none()
+                && buffering_media_generation.is_none()
+                && matches!(
+                    authority,
+                    RoomPlaystateAuthority::SyncplayLocalEcho
+                        | RoomPlaystateAuthority::SyncplayRemoteUser
+                )
+        });
+        if let Some(seek) = pending_seek {
+            position_seconds = self.unacknowledged_seek_position_at(seek, external_now_seconds);
+        }
+        let pending_target = pending_seek.map(|s| s.receipt.target_position);
         let mut local_echo =
             canonical_local_echo || (local_intent_active && !local_intent_requires_player_replay);
         if playlist_selection_transport_hold {
@@ -1875,14 +1894,14 @@ impl RuntimePlaybackCoordination {
         let fingerprint_position_seconds = if playlist_selection_transport_hold || offset_held {
             position_seconds
         } else {
-            raw.position.unwrap_or(position_seconds)
+            pending_target.or(raw.position).unwrap_or(position_seconds)
         };
         let fingerprint = RoomDesiredFingerprint {
             selection_held: playlist_selection_transport_hold,
             offset_held,
             paused,
             position_seconds: fingerprint_position_seconds,
-            do_seek: raw.do_seek == Some(true),
+            do_seek: pending_target.is_none() && raw.do_seek == Some(true),
             local_echo,
             barrier_media_generation,
             barrier_state_revision,
