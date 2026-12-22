@@ -173,6 +173,7 @@ impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
             now,
             true,
             Some((target, force)),
+            None,
         );
         let _ = self.report_playback_barrier_observations(&actions);
         self.apply_external_coordinator_control_actions(&actions);

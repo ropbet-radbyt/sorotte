@@ -22,6 +22,7 @@ use std::time::Duration;
 mod native_pause_regressions;
 mod playback_status_regressions;
 mod readiness_selection;
+mod rejoin;
 mod seek_echo_tests;
 mod terminal_sync_races;
 

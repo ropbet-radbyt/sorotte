@@ -1501,7 +1501,13 @@ impl RuntimePlaybackCoordination {
         external_now_seconds: f64,
         allow_command_replay: bool,
     ) -> Vec<PlaybackCoordinatorAction> {
-        self.project_room_target(session, external_now_seconds, allow_command_replay, None)
+        self.project_room_target(
+            session,
+            external_now_seconds,
+            allow_command_replay,
+            None,
+            None,
+        )
     }
 
     fn project_room_target(
@@ -1510,6 +1516,7 @@ impl RuntimePlaybackCoordination {
         external_now_seconds: f64,
         allow_command_replay: bool,
         direct_target: Option<(f64, bool)>,
+        local_duration: Option<f64>,
     ) -> Vec<PlaybackCoordinatorAction> {
         let playlist_selection_transport_hold = self.canonical_playlist_reset_pending(session);
         if self.playlist_predecessor_is_fenced(session) {
@@ -1878,6 +1885,12 @@ impl RuntimePlaybackCoordination {
         if offset_held {
             paused = true;
             position_seconds = -self.local_offset_seconds;
+        }
+        // A shorter copy or positive offset can put the room target past
+        // the last physical frame. Align to the reachable player boundary,
+        // without clipping the room clock used to decide completion.
+        if let Some(duration) = local_duration.filter(|d| d.is_finite() && *d > 0.) {
+            position_seconds = position_seconds.min((duration - self.local_offset_seconds).max(0.));
         }
         if offset_held || offset_changed {
             local_echo = false;
@@ -3345,9 +3358,15 @@ where
         now_seconds: f64,
         first_error: &mut Option<PlayerError>,
     ) {
-        let mut actions = self
-            .playback_coordination
-            .update_desired_from_session(&self.session, now_seconds);
+        let mut actions = self.playback_coordination.project_room_target(
+            &self.session,
+            now_seconds,
+            true,
+            None,
+            self.last_local_file_update
+                .as_ref()
+                .and_then(|file| file.duration_seconds),
+        );
         if let Err(error) = self.promote_pending_native_play_before_pause_correction(&mut actions)
             && first_error.is_none()
         {
@@ -3358,6 +3377,23 @@ where
             && first_error.is_none()
         {
             *first_error = Some(crate::control::client_effect_player_error(error));
+        }
+        // A new Play can be the first state after reconnect. Renew the
+        // retained attempt before Play, unless alignment already issues a seek.
+        if first_error.is_none()
+            && !actions.iter().any(|a| {
+                matches!(
+                    a,
+                    PlaybackCoordinatorAction::Execute {
+                        command: CoordinatorPlayerCommand::SetPosition(_),
+                        ..
+                    }
+                )
+            })
+            && let Some(target) = self.take_rejoin_seek_target(now_seconds)
+            && let Err(error) = self.player_mut().set_position(target)
+        {
+            *first_error = Some(error);
         }
         if let Err(error) = self.execute_playback_coordinator_actions(actions, now_seconds)
             && first_error.is_none()

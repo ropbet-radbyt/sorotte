@@ -2036,8 +2036,28 @@ async function roomFixture(url, web, tcp) {
     await until("Play confirmed the final pause at zero offset", async () => clock.paused &&
         clock.sorottePlaylistEnded && clock.position === 50 && clock.sorotteTransportRevision > pausedRevision &&
         await mpvPaused() && await command("get_property", "eof-reached"));
+
+    // Keep the same mpv load across a new room membership. A positive
+    // offset parks the decoder before the shared endpoint. Old completion
+    // events cannot finish the row and Play must still finish it once.
+    desktop.stdin.write("seek 46\n");
+    await until("rewound before changing rooms", async () =>
+        clock.paused && clock.position === 46 && Math.abs(await mpvTime() - 46) < 0.3);
+    desktop.stdin.write("offset 8\n");
+    await until("mpv parked before rejoining", async () => await mpvTime() > 49.8 && await mpvPaused());
+    const member = controller.locator("#people li").filter({hasText: "Desktop"});
+    desktop.stdin.write("room Away\n");
+    await until("desktop left the room", async () => await member.count() === 0);
+    desktop.stdin.write("room Screening\n");
+    await member.filter({hasText: "Last.webm"}).waitFor();
+    assert(clock.paused && clock.position === 46 && !clock.sorottePlaylistEnded);
+    await controller.click("#toggle");
+    await until("rejoined player waits for the room", async () =>
+        !clock.paused && clock.position < 49 && await command("get_property", "eof-reached"));
+    await until("rejoined player confirms the final pause", () =>
+        clock.paused && clock.sorottePlaylistEnded && clock.position === 50);
     await controller.close();
-    console.log("Sole mpv player held at its last frame passed Undo, toggle and completion.");
+    console.log("Sole mpv player held at its last frame passed Undo, toggle, rejoining and completion.");
     desktop.kill();
     ipc.destroy();
     assert.deepEqual(errors, []);
