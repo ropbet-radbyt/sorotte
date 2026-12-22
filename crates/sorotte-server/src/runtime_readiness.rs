@@ -1520,17 +1520,21 @@ impl ServerRuntime {
             UserReadinessMutationSource::Initialization
             | UserReadinessMutationSource::DirectUser { .. } => None,
         };
-        let staged = indirect_player_desired_paused
-            .filter(|_| may_control_room_transport)
-            .and_then(|paused| {
-                self.take_pending_user_transport(
-                    client_id,
-                    &session.room,
-                    &session.username,
-                    paused,
-                    PendingUserTransportEvidence::UnclassifiedObservation,
-                )
-            });
+        // Use the same authorization decision for both halves of a gesture.
+        let permitted_transport = if may_control_room_transport {
+            indirect_player_desired_paused
+        } else {
+            None
+        };
+        let staged = permitted_transport.and_then(|paused| {
+            self.take_pending_user_transport(
+                client_id,
+                &session.room,
+                &session.username,
+                paused,
+                PendingUserTransportEvidence::UnclassifiedObservation,
+            )
+        });
         if staged.is_none() {
             self.clear_pending_user_transport(client_id);
         }
@@ -1587,9 +1591,7 @@ impl ServerRuntime {
             .room_playback_barriers
             .get(&session.room)
             .is_some_and(|barrier| barrier.phase == PlaybackBarrierPhase::Preparing);
-        if let Some(desired_paused) = indirect_player_desired_paused
-            && may_control_room_transport
-        {
+        if let Some(desired_paused) = permitted_transport {
             let gate_holds_play = !desired_paused && gate_is_preparing;
             if let Some(staged) = staged
                 && !gate_holds_play
