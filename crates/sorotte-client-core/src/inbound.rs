@@ -340,6 +340,7 @@ pub(crate) struct ClientPing {
 pub(crate) struct ClientIgnoringOnTheFly {
     pub(crate) server: Option<u32>,
     pub(crate) client: Option<u32>,
+    pub(crate) interim_clock: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -900,6 +901,7 @@ fn normalize_client_state_payload_with_participant_status(
             .map(|ignoring| ClientIgnoringOnTheFly {
                 server: ignoring.server,
                 client: ignoring.client,
+                interim_clock: false,
             }),
         participant_status_snapshot: participant_status.snapshot,
         participant_status_scope: participant_status.scope,
@@ -911,17 +913,17 @@ impl ClientStateUpdate {
     /// A periodic State may still echo the previous command's counter.
     /// A counter can restart at one after an acknowledgement. A clock
     /// on the base revision or older cannot release a newer command.
-    /// Keep forced server updates and explicit corrections intact.
-    pub(crate) fn discard_periodic_transport_ack(
+    /// Acknowledge a forced readiness clock without retiring a seek that
+    /// is still waiting for its matching Play/Pause intent. Otherwise the
+    /// next heartbeat can resend the replay and its rejection can collide
+    /// with a newer command using the same counter.
+    pub(crate) fn protect_pending_transport(
         &mut self,
         pending: Option<&crate::session::PendingTransport>,
     ) {
         if let Some(command) = pending
             && command.receipt.matches_counter(self)
-            && self
-                .ignoring_on_the_fly
-                .as_ref()
-                .is_some_and(|i| i.server.is_none())
+            && let Some(ignore) = &mut self.ignoring_on_the_fly
             && let Some(clock) = &self.playstate
             && clock
                 .transport_revision
@@ -931,7 +933,15 @@ impl ClientStateUpdate {
             && clock.accepted_transport_base.is_none()
             && !clock.transport_rejected
         {
-            self.ignoring_on_the_fly = None;
+            if ignore.server.is_none() {
+                self.ignoring_on_the_fly = None;
+            } else {
+                ignore.interim_clock = ignore.server.is_some_and(|counter| counter > 0)
+                    && command.receipt.is_seek
+                    && clock.transport_revision == Some(command.receipt.base_revision)
+                    && clock.do_seek == Some(false)
+                    && clock.paused == Some(!command.receipt.paused);
+            }
         }
     }
 

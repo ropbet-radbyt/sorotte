@@ -108,7 +108,9 @@ impl ClientSession {
 
         if let Some(server) = ignore.server {
             self.model.playback.server_ignoring_on_the_fly = server;
-            self.model.playback.client_ignoring_on_the_fly = 0;
+            if !ignore.interim_clock {
+                self.model.playback.client_ignoring_on_the_fly = 0;
+            }
         } else if let Some(client) = ignore.client
             && client == self.model.playback.client_ignoring_on_the_fly
         {

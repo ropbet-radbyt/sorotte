@@ -1193,6 +1193,53 @@ fn alternate_eof_waits_for_the_room_boundary_on_last_and_intermediate_rows() {
 }
 
 #[test]
+fn a_forced_readiness_clock_keeps_the_followup_until_replay_is_accepted() {
+    for remote in [false, true] {
+        call(json!({"op":"join","name":"Viewer","room":"Movies","remote":remote}));
+        receive(
+            json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+            "features":{"sharedPlaylists":true,"sorottePlaylistCompletion":true}}}),
+        );
+        playlist();
+        let mut clock = json!({"position":50.,"paused":true,"doSeek":false,
+            "sorotteTransportRevision":7,"sorottePlaylistEnded":true});
+        receive(json!({"State":{"playstate":clock}}));
+        let play = call(json!({"op":"transport","position":0.,"seek":false,"now":1.}));
+        let first = &play.as_array().unwrap().last().unwrap()["State"];
+        assert_eq!(first["playstate"]["doSeek"], true);
+        let client = &first["ignoringOnTheFly"]["client"];
+        let interim = receive(json!({"State":{"playstate":clock,
+            "ignoringOnTheFly":{"client":client,"server":1}}}));
+        assert_eq!(
+            interim["reply"][0]["State"]["ignoringOnTheFly"]["server"],
+            1
+        );
+        assert_eq!(
+            call(json!({"op":"transport","position":14.,"seek":true,
+            "roomTime":true,"now":1.2})),
+            json!([])
+        );
+        clock = json!({"position":0.05,"paused":false,"setBy":"Viewer","doSeek":true,
+            "sorotteTransportRevision":8,"sorotteAcceptedTransportBase":7,"sorotteAcceptedSeek":0.});
+        let accepted = json!({"State":{"playstate":clock,
+            "ignoringOnTheFly":{"client":client,"server":2}}});
+        for expected in [1, 0] {
+            let reply = receive(accepted.clone());
+            assert_eq!(
+                reply["reply"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| m["State"]["playstate"]["position"] == 14.)
+                    .count(),
+                expected,
+                "{reply}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_skip_at_a_confirmed_end_preserves_replay_and_undo() {
     for remote in [false, true] {
         call(json!({"op":"join","name":"Viewer","room":"Movies","remote":remote}));

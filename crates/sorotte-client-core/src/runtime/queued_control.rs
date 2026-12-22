@@ -272,7 +272,7 @@ where
         self.control.activate_protocol_connection_generation();
         let player_projection_is_current =
             self.refresh_player_projection_before_state_sync(clocks.response_at_seconds);
-        inbound_state.discard_periodic_transport_ack(self.waiting_command());
+        inbound_state.protect_pending_transport(self.waiting_command());
         let local_transport_echo = self
             .playback_coordination
             .capture_local_transport_echo(&self.session, &inbound_state);

@@ -319,7 +319,7 @@ impl DirectPlayback {
                 .then_some(sorotte_protocol::PlaybackBarrierPhase::AwaitingDecision)
         });
         let mut inbound = normalize_client_state_payload(state);
-        inbound.discard_periodic_transport_ack(self.current_intent(session));
+        inbound.protect_pending_transport(self.current_intent(session));
         let ping_requested = inbound.ping.is_some();
         let acknowledgement = self.pending.as_ref().and_then(|pending| {
             let receipt = pending.receipt;

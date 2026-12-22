@@ -556,6 +556,53 @@ fn reversing_an_ordinary_command_before_either_ack_is_not_a_noop() {
 }
 
 #[test]
+fn a_forced_readiness_clock_cannot_repeat_replay_or_lose_the_next_seek() {
+    let mut f = at_end();
+    assert!(f.runtime.run_set_paused(false).unwrap());
+    assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+    let first = f.take_response();
+    let counter = first.ignoring_on_the_fly.as_ref().unwrap().client.unwrap();
+    let interim = StatePayload::new()
+        .with_ignoring_on_the_fly(
+            IgnoringOnTheFlyPayload::new()
+                .with_client(counter)
+                .with_server(1),
+        )
+        .with_playstate(
+            PlaystatePayload::new()
+                .with_position(20.)
+                .with_paused(true)
+                .with_do_seek(false)
+                .with_transport_revision(35),
+        );
+    let frames = replies(&mut f, interim);
+    assert!(frames.iter().all(|frame| frame.playstate.is_none()));
+    assert!(frames.iter().any(|frame| {
+        frame
+            .ignoring_on_the_fly
+            .as_ref()
+            .is_some_and(|i| i.server == Some(1))
+    }));
+    assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+    assert!(
+        f.take_response().playstate.is_none(),
+        "a second replay races the follow-up"
+    );
+    assert!(f.runtime.run_seek_to_position(14.).unwrap());
+    assert!(f.runtime.deliver_queued_protocol_messages().is_empty());
+    let frames = replies(&mut f, accept(&first));
+    let follow = queued(&frames);
+    assert_eq!(follow.len(), 1);
+    assert_eq!(follow[0].playstate.as_ref().unwrap().position, Some(14.));
+    replies(&mut f, accept(follow[0]));
+    assert!(
+        f.runtime
+            .playback_coordination
+            .local_seek_correction_is_current(&f.runtime.session)
+    );
+}
+
+#[test]
 fn an_interim_clock_cannot_repeat_replay_or_erase_a_queued_pause() {
     let mut f = at_end();
     assert!(f.runtime.run_set_paused(false).unwrap());
