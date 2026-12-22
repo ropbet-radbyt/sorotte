@@ -158,6 +158,39 @@ fn offset_test_owner(
 }
 
 #[test]
+fn attached_controls_follow_room_time_at_either_limit_of_a_copy() {
+    for (room, offset, duration, observed) in [
+        (1., -9., 50., 9.),
+        (47., 8., 50., 41.95),
+        (47., 0., 44., 43.95),
+        (47., -2., 44., 45.95),
+    ] {
+        let (mut owner, _, _) = offset_test_owner(offset, MediaTransportKind::LocalFile);
+        owner.player_local_file.as_mut().unwrap().duration_seconds = Some(duration);
+        owner.player_position_seconds = Some(observed);
+        owner.player_paused = Some(true);
+        let set_clock = |owner: &mut GuiPersistedConfigRuntimeOwner, paused| {
+            let state = serde_json::json!({"State":{"playstate":{
+                "position":room, "paused":paused, "setBy":"bob"
+            }}});
+            owner
+                .session
+                .as_mut()
+                .unwrap()
+                .apply_message_json(&state.to_string())
+                .unwrap();
+        };
+        set_clock(&mut owner, true);
+        assert_eq!(owner.position_for_player_control(), Some(room));
+        set_clock(&mut owner, false);
+        assert_eq!(owner.pause_for_player_control(), Some(false));
+        owner.pending_local_attached_pause_override = Some(true);
+        assert_eq!(owner.pause_for_player_control(), Some(true));
+        assert_eq!(owner.player_position_seconds, Some(observed));
+    }
+}
+
+#[test]
 fn real_gui_positive_offset_normalizes_barrier_readiness_on_the_room_timeline() {
     let (mut owner, player_state, state) = offset_test_owner(5.0, MediaTransportKind::NetworkVod);
     let session = owner.session.as_mut().expect("GUI session should exist");

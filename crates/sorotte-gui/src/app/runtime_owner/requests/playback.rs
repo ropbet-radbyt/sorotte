@@ -378,7 +378,7 @@ impl GuiPersistedConfigRuntimeOwner {
     ) -> bool {
         self.refresh_player_state();
         self.ensure_configured_player_attached();
-        let previous_position_seconds = self.player_position_seconds.unwrap_or(0.0);
+        let previous_position_seconds = self.position_for_player_control().unwrap_or(0.0);
         let dispatch = plan_local_offset_runtime_dispatch(
             self.user_offset_seconds,
             previous_position_seconds,
@@ -498,7 +498,7 @@ impl GuiPersistedConfigRuntimeOwner {
         self.refresh_player_state();
         self.ensure_configured_player_attached();
         if self.player.is_some() {
-            let previous_position_seconds = self.player_position_seconds.unwrap_or(0.0);
+            let previous_position_seconds = self.position_for_player_control().unwrap_or(0.0);
             let target_position_seconds = (previous_position_seconds + offset_seconds).max(0.0);
             if let Err(error) = self.ensure_detached_client_core_chat_session(projected_state) {
                 Self::push_player_error(handle, error);
@@ -579,7 +579,7 @@ impl GuiPersistedConfigRuntimeOwner {
         self.refresh_player_state();
         self.ensure_configured_player_attached();
         if self.player.is_some() {
-            let previous_position_seconds = self.player_position_seconds.unwrap_or(0.0);
+            let previous_position_seconds = self.position_for_player_control().unwrap_or(0.0);
             let target_position_seconds = target_position_seconds.max(0.0);
             if let Err(error) = self.ensure_detached_client_core_chat_session(projected_state) {
                 Self::push_player_error(handle, error);
@@ -663,7 +663,7 @@ impl GuiPersistedConfigRuntimeOwner {
         self.ensure_configured_player_attached();
         if self.player.is_some() {
             let previous_paused = self
-                .player_paused
+                .pause_for_player_control()
                 .unwrap_or(projected_state.playlist.main_window.playback_paused);
             let target_paused = !previous_paused;
             match self.apply_playback_pause_change_with_detached_session(
@@ -705,7 +705,7 @@ impl GuiPersistedConfigRuntimeOwner {
         self.ensure_configured_player_attached();
         if self.player.is_some() {
             let previous_paused = self
-                .player_paused
+                .pause_for_player_control()
                 .unwrap_or(projected_state.playlist.main_window.playback_paused);
             match self.apply_playback_pause_change_with_detached_session(
                 projected_state,
@@ -746,7 +746,7 @@ impl GuiPersistedConfigRuntimeOwner {
         self.ensure_configured_player_attached();
         if self.player.is_some() {
             let previous_paused = self
-                .player_paused
+                .pause_for_player_control()
                 .unwrap_or(projected_state.playlist.main_window.playback_paused);
             let actions = match self.apply_playback_pause_change_with_detached_session(
                 projected_state,
@@ -790,7 +790,7 @@ impl GuiPersistedConfigRuntimeOwner {
         self.ensure_configured_player_attached();
         if self.player.is_some() {
             let previous_paused = self
-                .player_paused
+                .pause_for_player_control()
                 .unwrap_or(projected_state.playlist.main_window.playback_paused);
             let target_paused = !previous_paused;
             let actions = match self.apply_playback_pause_change_with_detached_session(
