@@ -424,7 +424,15 @@ impl ClientSession {
     }
 
     pub(super) fn update_local_room(&mut self, room_name: String) {
-        if self.model.room.name.as_deref() != Some(room_name.as_str()) {
+        let requested = self
+            .model
+            .controller
+            .pending_local_room_switch_target
+            .as_ref()
+            == Some(&room_name);
+        // A rapid A -> B -> A can supersede B before its echo is delivered.
+        // The second A is still a new membership, with a fresh clock.
+        if requested || self.model.room.name.as_deref() != Some(room_name.as_str()) {
             self.model.room.join_generation = self.model.room.join_generation.wrapping_add(1);
             self.model.room.file_hosts.clear();
             self.model.room.file_endpoint_revision = 0;
@@ -436,6 +444,15 @@ impl ClientSession {
                 .room
                 .playstate_transport_revisions
                 .remove(&room_name);
+            self.model.room.playstates.remove(&room_name);
+            self.model
+                .room
+                .playstate_updated_at_seconds
+                .remove(&room_name);
+            self.model
+                .room
+                .playstate_authority_changed_at_seconds
+                .remove(&room_name);
             self.pending_playstate_transport_evidence = None;
             // A pending local command cannot be acknowledged by the new
             // room and must not suppress its first authoritative clock.
@@ -445,6 +462,12 @@ impl ClientSession {
             self.model.readiness.reconnect_token = None;
             self.reset_playback_barrier();
             self.reset_playlist_index_transition_tracking();
+            // Sorotte sends the playlist and an index (also for an empty
+            // room) after confirming membership. Legacy peers may send neither.
+            self.model.playlist.expect_switch_playlist = requested
+                && self
+                    .server_capabilities()
+                    .is_some_and(|caps| caps.shared_playlists && caps.playlist_completion);
             self.model.playlist.pending_local_change_echoes.clear();
             self.model.playlist.pending_local_index_echoes.clear();
         }
@@ -452,14 +475,8 @@ impl ClientSession {
         // a newer room request. Only the matching destination acknowledges
         // that intent; an intermediate membership must not replace it on the
         // next connection if the final acknowledgement is lost.
-        if self
-            .model
-            .controller
-            .pending_local_room_switch_target
-            .as_deref()
-            == Some(room_name.as_str())
-        {
-            self.model.controller.pending_local_room_switch_target = None;
+        if requested {
+            self.model.controller.set_room_switch_target(None);
         }
         self.model.room.name = Some(room_name);
     }

@@ -1390,22 +1390,31 @@ where
                     });
                 }
             };
-            match message {
-                ProtocolMessage::State(state) if reconcile_inbound_state => {
-                    state_sync_emitted |= self
+            // A non-State line may release a previously received State.
+            let reconcile =
+                reconcile_inbound_state || !matches!(message, ProtocolMessage::State(_));
+            for message in self
+                .runtime
+                .session_mut()
+                .order_room_messages(message, received_at_seconds)
+            {
+                match message {
+                    ProtocolMessage::State(state) if reconcile => {
+                        state_sync_emitted |= self
+                            .runtime
+                            .run_state_sync_reconcile_with_inbound_state_with_ping_at_clocks(
+                                state.state,
+                                dont_slow_down_with_me,
+                                received_at_seconds,
+                                received_at_seconds,
+                                ping_received_at_seconds,
+                            );
+                    }
+                    other => self
                         .runtime
-                        .run_state_sync_reconcile_with_inbound_state_with_ping_at_clocks(
-                            state.state,
-                            dont_slow_down_with_me,
-                            received_at_seconds,
-                            received_at_seconds,
-                            ping_received_at_seconds,
-                        );
+                        .session_mut()
+                        .apply_protocol_message_at(other, received_at_seconds)?,
                 }
-                other => self
-                    .runtime
-                    .session_mut()
-                    .apply_protocol_message_at(other, received_at_seconds)?,
             }
             applied_message_count += 1;
         }
@@ -3258,6 +3267,210 @@ mod tests {
             1,
             "an unsolicited playlist frame must not suspend an opted-out client's room sync"
         );
+    }
+
+    fn room_message(app: &mut ClientApplication<TestPlayer>, frame: serde_json::Value) -> bool {
+        app.apply_protocol_line(
+            &frame.to_string(),
+            10.,
+            frame.get("State").is_some(),
+            false,
+            true,
+        )
+        .unwrap()
+    }
+
+    fn switch_clock(position: f64, revision: u64) -> serde_json::Value {
+        serde_json::json!({"State":{
+            "playstate":{"position":position,"paused":true,"doSeek":true,
+                "sorotteTransportRevision":revision,"setBy":"bob"},
+            "ignoringOnTheFly":{"server":3}
+        }})
+    }
+
+    #[test]
+    fn a_delayed_room_confirmation_preserves_the_age_of_the_running_clock_only() {
+        for (paused, confirmation, expected) in
+            [(true, 11.25, 32.), (false, 11.25, 33.25), (false, 9., 32.)]
+        {
+            let mut app = loaded_application_for_desync_selection();
+            assert!(app.run_set_room("destination").unwrap());
+            let mut clock = switch_clock(32., 7);
+            clock["State"]["playstate"]["paused"] = serde_json::json!(paused);
+            room_message(&mut app, clock);
+            app.apply_protocol_line(
+                r#"{"Set":{"room":{"name":"destination"}}}"#,
+                confirmation,
+                false,
+                false,
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                app.session()
+                    .current_room_playstate_at(confirmation)
+                    .unwrap()
+                    .position,
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn room_switch_reconciles_the_clock_only_after_the_local_membership() {
+        use serde_json::json;
+        for membership in [
+            json!({"Set":{"user":{"alice":{"room":{"name":"destination"}}}}}),
+            json!({"Set":{"room":{"name":"destination"}}}),
+            json!({"List":{"destination":{"alice":{}}}}),
+        ] {
+            let mut app = loaded_application_for_desync_selection();
+            room_message(&mut app, switch_clock(10., 19));
+            assert!(app.run_set_room("destination").unwrap());
+            let start = app.pending_protocol_message_count();
+            assert!(!room_message(&mut app, switch_clock(32., 7)));
+            // A peer, a delayed old-room playlist, and a ping are not our echo.
+            room_message(
+                &mut app,
+                json!({"Set":{"user":{"bob":{"room":{"name":"destination"}}}}}),
+            );
+            room_message(&mut app, json!({"Set":{"playlistIndex":{"index":1}}}));
+            room_message(&mut app, json!({"State":{"ping":{"serverRtt":0.2}}}));
+            app.run_state_sync_heartbeat_with_ping(false);
+            assert_eq!(app.session().room(), Some("room-a"));
+            assert_eq!(
+                app.session().current_room_playlist().unwrap().index,
+                Some(0)
+            );
+            assert_eq!(app.session().current_room_transport_revision(), Some(19));
+            assert_eq!(
+                app.session().current_room_playstate().unwrap().position,
+                Some(10.)
+            );
+            // The CLI classifies this line as non-State. It still owes the
+            // forced clock an acknowledgement after applying the membership.
+            assert!(room_message(&mut app, membership));
+            assert_eq!(app.session().room(), Some("destination"));
+            assert_eq!(app.session().current_room_transport_revision(), Some(7));
+            assert_eq!(
+                app.session().current_room_playstate().unwrap().position,
+                Some(32.)
+            );
+            observe_desync_selection_position(&mut app, 10., true, 10.1);
+            app.run_state_sync_heartbeat_with_ping(false);
+            room_message(
+                &mut app,
+                json!({"State":{"playstate":{
+                    "position":32.,"paused":true,"doSeek":false,"sorotteTransportRevision":7
+                }}}),
+            );
+            let mut acknowledgements = 0;
+            for msg in app.pending_protocol_messages().iter().skip(start) {
+                if let ProtocolMessage::State(state) = msg {
+                    assert!(
+                        state.state.playstate.is_none(),
+                        "an old frame escaped during the switch"
+                    );
+                    if state
+                        .state
+                        .ignoring_on_the_fly
+                        .as_ref()
+                        .and_then(|i| i.server)
+                        == Some(3)
+                    {
+                        acknowledgements += 1;
+                    }
+                }
+            }
+            assert_eq!(acknowledgements, 1);
+        }
+    }
+
+    #[test]
+    fn room_switch_drops_superseded_clocks_even_when_a_destination_is_reused() {
+        use serde_json::json;
+        let mut app = loaded_application_for_desync_selection();
+        room_message(&mut app, switch_clock(23., 9));
+        for room in ["B", "C", "B"] {
+            app.run_set_room(room).unwrap();
+        }
+        for (room, pos) in [("B", 0.), ("C", 4.)] {
+            assert!(!room_message(&mut app, switch_clock(pos, 12)));
+            assert!(!room_message(
+                &mut app,
+                json!({"Set":{"room":{"name":room}}})
+            ));
+            assert_eq!(app.session().connection_target_room(), Some("B"));
+            assert_eq!(app.session().room(), Some("room-a"));
+        }
+        assert!(!room_message(&mut app, switch_clock(32., 2)));
+        assert!(room_message(
+            &mut app,
+            json!({"Set":{"user":{"alice":{"room":{"name":"B"}}}}})
+        ));
+        assert_eq!(
+            app.session().current_room_playstate().unwrap().position,
+            Some(32.)
+        );
+        app.run_set_room("C").unwrap();
+        room_message(&mut app, switch_clock(0., 1));
+        app.run_set_room("B").unwrap();
+        room_message(&mut app, json!({"Set":{"room":{"name":"C"}}}));
+        room_message(&mut app, json!({"Set":{"room":{"name":"B"}}}));
+        assert!(app.session().current_room_playstate().is_none());
+        assert!(app.session().current_room_transport_revision().is_none());
+        assert!(room_message(&mut app, switch_clock(17., 1)));
+        assert_eq!(
+            app.session().current_room_playstate().unwrap().position,
+            Some(17.)
+        );
+    }
+
+    #[test]
+    fn room_switch_clock_cannot_survive_rejection_redirect_or_disconnect() {
+        use serde_json::json;
+        for action in ["rejection", "redirect", "disconnect"] {
+            let mut app = loaded_application_for_desync_selection();
+            app.run_set_room("B").unwrap();
+            room_message(&mut app, switch_clock(32., 7));
+            match action {
+                "rejection" => {
+                    assert!(
+                        app.apply_protocol_line(
+                            r#"{"Error":{"message":"denied"}}"#,
+                            10.,
+                            false,
+                            false,
+                            true
+                        )
+                        .is_err()
+                    );
+                    assert_eq!(app.session().connection_target_room(), Some("room-a"));
+                }
+                "redirect" => {
+                    assert!(!room_message(
+                        &mut app,
+                        json!({"Set":{"room":{"name":"C"}}})
+                    ));
+                    assert_eq!(app.session().connection_target_room(), Some("C"));
+                    assert!(app.session().current_room_playstate().is_none());
+                }
+                _ => {
+                    app.session_mut().reset_sync_state_for_reconnect();
+                    assert_eq!(app.session().connection_target_room(), Some("B"));
+                    room_message(
+                        &mut app,
+                        json!({"Hello":{"username":"alice","room":{"name":"B"},"version":"1.7.5"}}),
+                    );
+                }
+            }
+            assert!(!app.session().room_switch_pending());
+            assert!(!room_message(
+                &mut app,
+                json!({"Set":{"room":{"name":"B"}}})
+            ));
+            assert!(app.session().current_room_playstate().is_none());
+        }
     }
 
     fn loaded_application_for_desync_selection() -> ClientApplication<TestPlayer> {

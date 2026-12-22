@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn a_switch_waits_for_the_destination_playlist_and_index_only_on_sorotte() {
+    for modern in [false, true] {
+        let mut session = ClientSession::default();
+        session.apply_message_json(&format!(r#"{{"Hello":{{"username":"alice","room":{{"name":"old"}},"version":"1.7.5","features":{{"sharedPlaylists":true,"sorottePlaylistCompletion":{modern}}}}}}}"#)).unwrap();
+        session.runtime_actions_for_local_room_switch("next".to_owned());
+        assert!(session.awaiting_room_playback());
+        session
+            .apply_message_json(r#"{"Set":{"room":{"name":"next"}}}"#)
+            .unwrap();
+        assert!(!session.room_switch_pending());
+        assert_eq!(session.awaiting_room_playback(), modern);
+        session
+            .apply_message_json(r#"{"Set":{"playlistChange":{"files":[]}}}"#)
+            .unwrap();
+        assert_eq!(session.awaiting_room_playback(), modern);
+        session
+            .apply_message_json(r#"{"Set":{"playlistIndex":{"index":null}}}"#)
+            .unwrap();
+        assert!(!session.awaiting_room_playback());
+    }
+}
+
+#[test]
 fn playlist_received_before_hello_promotes_its_remote_selection_and_canonical_revisions() {
     let mut session = ClientSession::default();
     session

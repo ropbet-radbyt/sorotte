@@ -187,7 +187,9 @@ impl ClientSession {
                 self.stop_autoplay_countdown();
             }
             self.reset_readiness_v2_for_new_room();
-            self.model.controller.pending_local_room_switch_target = Some(room.clone());
+            self.model
+                .controller
+                .set_room_switch_target(Some(room.clone()));
             self.reset_playlist_index_transition_tracking();
         }
         let mut actions = vec![

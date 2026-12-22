@@ -1233,6 +1233,7 @@ where
             && (0.0..=MAX_DESYNC_POSITION_SAMPLE_AGE_SECONDS)
                 .contains(&(now_seconds - fence.first_observed_at_seconds))
             && self.session.is_active()
+            && !self.session.awaiting_room_playback()
             && !self.session.has_pending_playlist_index_reset_intent()
             && !self
                 .session
@@ -1335,7 +1336,16 @@ where
                 .session
                 .current_room_playstate_at(now_seconds)
                 .and_then(|state| state.position)
-                .is_none_or(|room| (room - position).abs() <= 1.0)
+                .is_none_or(|room| {
+                    let duration = self
+                        .last_local_file_update
+                        .as_ref()
+                        .and_then(|file| file.duration_seconds);
+                    let expected = self
+                        .playback_coordination
+                        .reachable_room_position(room, duration);
+                    (expected - position).abs() <= 1.0
+                })
         {
             return Ok(());
         }

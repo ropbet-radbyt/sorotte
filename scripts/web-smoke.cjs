@@ -2056,8 +2056,64 @@ async function roomFixture(url, web, tcp) {
         !clock.paused && clock.position < 49 && await command("get_property", "eof-reached"));
     await until("rejoined player confirms the final pause", () =>
         clock.paused && clock.sorottePlaylistEnded && clock.position === 50);
-    await controller.close();
     console.log("Sole mpv player held at its last frame passed Undo, toggle, rejoining and completion.");
+
+    // Keep the remote in the original room. A first return must load
+    // another row. The next two returns retain that same physical file.
+    desktop.stdin.write("offset 0\nseek 10\n");
+    await until("old desktop clock", async () => clock.paused && clock.position === 10 &&
+        Math.abs(await mpvTime() - 10) < 0.3);
+    const leaveRoom = async () => {
+        desktop.stdin.write("room Away\n");
+        await until("desktop left", async () => await member.count() === 0);
+    };
+    const returnToRoom = async () => {
+        desktop.stdin.write("room Screening\n");
+        await member.filter({hasText: "Next.webm"}).waitFor();
+    };
+    await leaveRoom();
+    await controller.locator("#items button").nth(1).click();
+    await until("remote changed row while desktop was away", () => clock.paused && clock.position === 0);
+    const watching = await newPage({ viewport: {width: 1350, height: 850} });
+    await watching.goto(controller.url());
+    await watching.fill("#name", "Watching");
+    await watching.click("#connect");
+    await watching.waitForSelector('#items button[aria-current="true"]');
+    await watching.setInputFiles("#file", next);
+    await watching.waitForSelector("#toggle:enabled");
+    await controller.waitForSelector("#toggle:enabled");
+    await controller.fill("#message", "/seek 32");
+    await controller.press("#message", "Enter");
+    await until("new room clock", async () => clock.paused && clock.position === 32 &&
+        !clock.doSeek && Math.abs(await time(watching) - 32) < 0.3);
+    const revision = clock.sorotteTransportRevision;
+    assert(Number.isInteger(revision));
+    const verifyReturn = async () => {
+        // Wait through two fresh server samples. A single mpv probe can
+        // catch the right frame just before the outgoing stale heartbeat.
+        for (let i = 0; i < 2; i++) {
+            const previous = clock;
+            await until("fresh paused clock after returning", () => clock !== previous);
+            assert(clock.paused && clock.position === 32);
+            assert.equal(clock.sorotteTransportRevision, revision);
+        }
+        assert.equal(await command("get_property", "filename"), "Next.webm");
+        assert(await mpvPaused() && Math.abs(await mpvTime() - 32) < 0.3);
+    };
+    await returnToRoom();
+    await verifyReturn();
+    assert(await paused(watching) && Math.abs(await time(watching) - 32) < 0.3);
+    await watching.close();
+    await until("sole desktop before switching", async () => await controller.locator("#people li").count() === 2);
+    for (let trip = 0; trip < 2; trip++) {
+        if (trip) await sleep(210);
+        await leaveRoom();
+        await sleep(430);
+        await returnToRoom();
+    }
+    await verifyReturn();
+    await controller.close();
+    console.log("Changing rows while away and two quick room switches preserved playback and revision.");
     desktop.kill();
     ipc.destroy();
     assert.deepEqual(errors, []);

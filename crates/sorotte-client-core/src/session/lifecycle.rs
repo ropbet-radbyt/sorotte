@@ -280,6 +280,7 @@ impl ClientSession {
     }
 
     pub(super) fn reset_playlist_index_transition_tracking(&mut self) {
+        self.model.playlist.expect_switch_playlist = false;
         self.model.playlist.received_first_list = false;
         self.model.playlist.undo_snapshots.clear();
         self.model.playlist.last_seek_position_before_manual_seek = None;

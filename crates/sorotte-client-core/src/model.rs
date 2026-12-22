@@ -545,6 +545,7 @@ pub struct PlaylistState {
     pub(crate) active_targets_before_index_update: BTreeMap<String, String>,
     pub(crate) undo_snapshots: BTreeMap<String, Vec<String>>,
     pub(crate) shuffle_nonce: u64,
+    pub(crate) expect_switch_playlist: bool,
     pub(crate) received_first_list: bool,
     pub(crate) received_first_index: bool,
     pub(crate) selection_start: Option<sorotte_protocol::PlaylistStart>,
@@ -862,9 +863,27 @@ pub struct ReconnectState {
 pub struct ControllerState {
     pub(crate) controlled_room_switch_intent: Option<String>,
     pub(crate) pending_local_room_switch_target: Option<String>,
+    pub(crate) pending_room_clock: Option<(Box<sorotte_protocol::StateMessage>, f64)>,
+    pub(crate) superseded_room_switches: VecDeque<String>,
     pub(crate) reidentify_intent: Option<(String, SecretValue)>,
     pub(crate) last_auth_password_attempt: Option<SecretValue>,
     pub(crate) room_passwords: BTreeMap<String, SecretValue>,
+}
+
+impl ControllerState {
+    pub(crate) fn set_room_switch_target(&mut self, destination: Option<String>) {
+        self.pending_room_clock = None;
+        if destination.is_none() {
+            self.superseded_room_switches.clear();
+        } else if let Some(old) = self.pending_local_room_switch_target.take()
+            && Some(&old) != destination.as_ref()
+        {
+            // Requesting B, then C, then B again must not release the
+            // second B's clock on the first B's confirmation.
+            self.superseded_room_switches.push_back(old);
+        }
+        self.pending_local_room_switch_target = destination;
+    }
 }
 
 impl std::fmt::Debug for ControllerState {

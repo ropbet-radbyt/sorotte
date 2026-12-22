@@ -80,7 +80,7 @@ impl ClientSession {
         self.pending_controller_auth_notifications.clear();
         self.pending_user_change_notifications.clear();
         self.model.controller.controlled_room_switch_intent = None;
-        self.model.controller.pending_local_room_switch_target = None;
+        self.model.controller.set_room_switch_target(None);
         self.model.controller.reidentify_intent = None;
         self.model.room.users.clear();
         self.model.room.file_hosts.clear();

@@ -793,7 +793,13 @@ impl GuiClientSession {
             let message = item.message.map_err(|error| {
                 format!("Inbound client-session message decode failed: {error}")
             })?;
-            self.apply_protocol_message(message, received_at_seconds)?;
+            for message in self
+                .runtime
+                .session_mut()
+                .order_room_messages(message, received_at_seconds)
+            {
+                self.apply_protocol_message(message, received_at_seconds)?;
+            }
         }
         Ok(())
     }

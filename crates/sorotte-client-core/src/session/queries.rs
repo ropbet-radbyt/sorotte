@@ -19,6 +19,20 @@ impl ClientSession {
         self.model.room.name.as_deref()
     }
 
+    pub fn room_switch_pending(&self) -> bool {
+        self.model
+            .controller
+            .pending_local_room_switch_target
+            .is_some()
+    }
+
+    pub(crate) fn awaiting_room_playback(&self) -> bool {
+        let playlist = &self.model.playlist;
+        self.room_switch_pending()
+            || (playlist.expect_switch_playlist
+                && !(playlist.received_first_list && playlist.received_first_index))
+    }
+
     /// The next connection follows an outstanding room request even if its
     /// server acknowledgement was lost with the previous transport.
     pub fn connection_target_room(&self) -> Option<&str> {

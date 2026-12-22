@@ -9,6 +9,14 @@ impl PlayerAdapter for DirectPlayback {
 }
 
 impl ClientRuntime<DirectPlayback, QueuedRuntimeControl> {
+    pub fn begin_direct_room_switch(&mut self, room: String) {
+        self.session
+            .model
+            .controller
+            .set_room_switch_target(Some(room));
+        self.retire_direct_player();
+    }
+
     pub fn retire_direct_player(&mut self) {
         let _ = self.retire_playback_media();
         self.drain_direct_messages();

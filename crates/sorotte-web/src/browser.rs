@@ -203,8 +203,6 @@ pub(crate) struct Browser {
     pub runtime: ClientRuntime<DirectPlayback, QueuedRuntimeControl>,
     pub viewer: crate::Viewer,
     controller_destination: Option<String>,
-    switching_to: Option<String>,
-    switch_clock: Option<Message>,
     // The user's private copy can survive the socket, unlike the roster.
     bound_hosts: Vec<(String, sorotte_protocol::file_privacy::FileEvidence)>,
     forward_delay: f64,
@@ -223,8 +221,6 @@ impl Default for Browser {
             ),
             viewer: crate::Viewer::default(),
             controller_destination: None,
-            switching_to: None,
-            switch_clock: None,
             bound_hosts: Vec::new(),
             forward_delay: 0.0,
             last_heartbeat: 0.0,
@@ -526,10 +522,8 @@ impl Browser {
                 // Retire the old player and its outstanding control receipts
                 // before the wire can address a different membership.
                 self.bound_hosts.clear();
-                self.switching_to = Some(room);
-                self.switch_clock = None;
                 self.viewer = crate::Viewer::default();
-                self.runtime.retire_direct_player();
+                self.runtime.begin_direct_room_switch(room);
                 json!(true)
             }
             Request::SwitchRoom { room } => {
@@ -651,40 +645,7 @@ impl Browser {
                 let mut events = Vec::new();
                 for item in decode_message_line_items(&line).ok()? {
                     let frame = item.message.ok()?;
-                    if let Some(destination) = &self.switching_to {
-                        // Sorotte sends a forced clock just before the local
-                        // room echo. Apply it in the new membership, where
-                        // transport revisions have their own sequence.
-                        match &frame {
-                            Message::State(msg) if msg.state.playstate.is_some() => {
-                                self.switch_clock = Some(frame);
-                                continue;
-                            }
-                            Message::Set(msg)
-                                if msg
-                                    .set
-                                    .room
-                                    .as_ref()
-                                    .or_else(|| {
-                                        let name = self.runtime.session().username()?;
-                                        let user = msg.set.user.as_ref()?.get(name)?;
-                                        user.room.as_ref()
-                                    })
-                                    .is_some_and(|room| room.name == *destination) => {}
-                            Message::Error(_) => {
-                                events.push(json!(frame));
-                                continue;
-                            }
-                            _ => continue,
-                        }
-                        let mut echo = self.receive(frame, now)?;
-                        self.switching_to = None;
-                        echo["membership"] = json!(true);
-                        events.push(echo);
-                        if let Some(clock) = self.switch_clock.take() {
-                            events.push(self.receive(clock, now)?);
-                        }
-                    } else {
+                    for frame in self.runtime.session_mut().order_room_messages(frame, now) {
                         events.push(self.receive(frame, now)?);
                     }
                 }
@@ -902,6 +863,7 @@ impl Browser {
         if matches!(frame, Message::Error(_)) {
             return Some(json!(frame));
         }
+        let confirming_switch = self.runtime.session().room_switch_pending();
         let old_room = self.runtime.session().room().map(str::to_owned);
         let gate = self.runtime.player().barrier_phase(self.runtime.session());
         if let Message::Set(msg) = &frame
@@ -977,7 +939,10 @@ impl Browser {
         {
             event["fileChanged"] = json!(true);
         }
-        if self.switching_to.is_some()
+        if confirming_switch {
+            event["membership"] = json!(true);
+        }
+        if confirming_switch
             || matches!(frame, Message::Hello(_))
             || old_room.as_deref() != session.room()
         {

@@ -144,6 +144,11 @@ where
         dont_slow_down_with_me: bool,
         has_local_pause_mutation_intent: bool,
     ) -> Option<f64> {
+        // No player sample belongs to the requested room until the server
+        // has confirmed membership and supplied the new selection.
+        if self.session.awaiting_room_playback() {
+            return None;
+        }
         // A held final frame and an outstanding local-only move are
         // neither room clock samples nor implicit seeks. Keep deliberate
         // Play/Pause available at the accepted room position.

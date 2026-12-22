@@ -29,6 +29,16 @@ impl RuntimePlaybackCoordination {
         room_position + self.local_offset_seconds < 0.
     }
 
+    // The player can only acknowledge positions between its first and last
+    // frames. Use the same room coordinates for targeting and seek detection.
+    pub(super) fn reachable_room_position(&self, position: f64, duration: Option<f64>) -> f64 {
+        let position = position.max(-self.local_offset_seconds);
+        match duration.filter(|d| d.is_finite() && *d > 0.) {
+            Some(end) => position.min((end - self.local_offset_seconds).max(0.)),
+            None => position,
+        }
+    }
+
     fn shift_local_player_timeline(&mut self, delta: f64, held_end: Option<f64>) {
         // Ranges describe the same file. A sample taken before the move
         // cannot describe the decoder after it, even in new coordinates.

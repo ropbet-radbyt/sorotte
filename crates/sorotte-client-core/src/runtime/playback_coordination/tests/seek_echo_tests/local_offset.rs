@@ -2,6 +2,52 @@ use super::*;
 use sorotte_player_api::PlayerSeekableRange;
 
 #[test]
+fn reaching_a_clipped_end_is_not_a_native_seek_but_leaving_it_is() {
+    use PlayerTransportPhase::{ReadyPaused, Seeking};
+    for (offset, target, boundary) in [(8., 20., 23.95), (0., 28., 23.95)] {
+        let mut fixture = SeekFixture::new();
+        fixture.runtime.last_local_file_update =
+            Some(LocalFileUpdate::new("episode.mkv").with_duration_seconds(24.));
+        fixture.runtime.playback_coordination.local_offset_seconds = offset;
+        fixture.runtime.session_mut().apply_message_json_at(
+            &format!(r#"{{"State":{{"playstate":{{"position":{target},"paused":true,"doSeek":false,"setBy":"alice","sorotteTransportRevision":35}}}}}}"#),
+            1.1
+        ).unwrap();
+        for (phase, pos) in [
+            (ReadyPaused, 10.),
+            (Seeking, 10.),
+            (ReadyPaused, boundary),
+            (ReadyPaused, boundary),
+        ] {
+            native_delta(&mut fixture, phase, pos);
+        }
+        assert!(
+            fixture
+                .runtime
+                .playback_coordination
+                .unacknowledged_local_seek
+                .is_none()
+        );
+        native_delta(&mut fixture, Seeking, boundary);
+        assert!(fixture.runtime.awaiting_native_seek_sample(1.7));
+        native_delta(&mut fixture, ReadyPaused, 20.);
+        native_delta(&mut fixture, ReadyPaused, 20.);
+        let seeks: Vec<_> = fixture
+            .runtime
+            .deliver_queued_protocol_messages()
+            .into_iter()
+            .filter_map(|m| match m {
+                ProtocolMessage::State(s) => s.state.playstate,
+                _ => None,
+            })
+            .filter(|p| p.do_seek == Some(true))
+            .map(|p| p.position)
+            .collect();
+        assert_eq!(seeks, [Some(20. - offset)], "offset {offset}");
+    }
+}
+
+#[test]
 fn sparse_player_deltas_keep_offset_positions_ranges_and_real_observation_clocks() {
     let mut fixture = SeekFixture::new();
     fixture

@@ -1518,6 +1518,11 @@ impl RuntimePlaybackCoordination {
         direct_target: Option<(f64, bool)>,
         local_duration: Option<f64>,
     ) -> Vec<PlaybackCoordinatorAction> {
+        // A cached playlist may still describe a previous visit. Do not
+        // drive that player with a clock received ahead of the snapshot.
+        if session.awaiting_room_playback() {
+            return Vec::new();
+        }
         let playlist_selection_transport_hold = self.canonical_playlist_reset_pending(session);
         if self.playlist_predecessor_is_fenced(session) {
             // The pending selection may still be resolving while this generation
@@ -1885,13 +1890,9 @@ impl RuntimePlaybackCoordination {
                 .is_some_and(|previous| previous.offset_held != offset_held);
         if offset_held {
             paused = true;
-            position_seconds = -self.local_offset_seconds;
         }
-        // A shorter copy or positive offset can put the room target past
-        // the last physical frame. Align to the reachable player boundary,
-        // without clipping the room clock used to decide completion.
-        if let Some(duration) = local_duration.filter(|d| d.is_finite() && *d > 0.) {
-            position_seconds = position_seconds.min((duration - self.local_offset_seconds).max(0.));
+        if !playlist_selection_transport_hold {
+            position_seconds = self.reachable_room_position(position_seconds, local_duration);
         }
         if offset_held || offset_changed {
             local_echo = false;

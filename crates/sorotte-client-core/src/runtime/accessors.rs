@@ -226,6 +226,89 @@ impl<'a> ClientSessionUpdate<'a> {
         self.cancel_playback_barrier_request_after_room_change(previous_room);
     }
 
+    /// Sorotte can send the destination State immediately before the room
+    /// echo. State has no room name. Deliver the local membership first so
+    /// its clock, acknowledgement and player evidence all use the new scope.
+    pub fn order_room_messages(
+        &mut self,
+        message: ProtocolMessage,
+        received_at_seconds: f64,
+    ) -> impl Iterator<Item = ProtocolMessage> + use<> {
+        let mut clock = None;
+        let user = self.session.model.connection.username.as_deref();
+        let switch = &mut self.session.model.controller;
+        let first = match message {
+            frame if switch.pending_local_room_switch_target.is_none() => Some(frame),
+            ProtocolMessage::State(state) => {
+                if state.state.playstate.is_some() {
+                    switch.pending_room_clock = Some((state, received_at_seconds));
+                }
+                None
+            }
+            ProtocolMessage::Error(_) | ProtocolMessage::Hello(_) => {
+                switch.set_room_switch_target(None);
+                Some(message)
+            }
+            frame => {
+                let membership = match &frame {
+                    ProtocolMessage::Set(msg) => msg
+                        .set
+                        .room
+                        .as_ref()
+                        .or_else(|| msg.set.user.as_ref()?.get(user?)?.room.as_ref())
+                        .map(|room| &room.name),
+                    ProtocolMessage::List(msg) => match &msg.list {
+                        ListPayload::Rooms(rooms) => user.and_then(|name| {
+                            rooms
+                                .iter()
+                                .find(|(_, users)| users.contains_key(name))
+                                .map(|(room, _)| room)
+                        }),
+                        ListPayload::Request(_) => None,
+                    },
+                    _ => None,
+                };
+                if let Some(room) = membership {
+                    let pending = switch.pending_room_clock.take();
+                    if let Some(previous) = switch.superseded_room_switches.front() {
+                        if previous == room {
+                            switch.superseded_room_switches.pop_front();
+                        }
+                        None
+                    } else if Some(room) == switch.pending_local_room_switch_target.as_ref() {
+                        clock = pending;
+                        Some(frame)
+                    } else if matches!(&frame, ProtocolMessage::Set(msg) if msg.set.room.is_some())
+                    {
+                        // An explicit server redirect retires the request,
+                        // but the unscoped clock cannot follow the redirect.
+                        switch.set_room_switch_target(None);
+                        Some(frame)
+                    } else {
+                        None
+                    }
+                } else {
+                    // Ignore old-room playlist and readiness traffic.
+                    None
+                }
+            }
+        };
+        first.into_iter().chain(clock.map(|(mut state, arrived)| {
+            // Confirmation can take another round trip. Preserve the age of
+            // a running clock without backdating the membership or ping.
+            let elapsed = received_at_seconds - arrived;
+            if elapsed.is_finite()
+                && elapsed > 0.
+                && let Some(play) = state.state.playstate.as_mut()
+                && play.paused == Some(false)
+                && let Some(position) = play.position.as_mut()
+            {
+                *position += elapsed;
+            }
+            ProtocolMessage::State(state)
+        }))
+    }
+
     pub fn apply_protocol_message(
         &mut self,
         message: ProtocolMessage,
@@ -351,7 +434,9 @@ impl<'a> ClientSessionUpdate<'a> {
         now_seconds: f64,
     ) -> Result<(), ProtocolError> {
         for item in decode_message_line_items(json_line)? {
-            self.apply_protocol_message_at(item.message?, now_seconds)?;
+            for frame in self.order_room_messages(item.message?, now_seconds) {
+                self.apply_protocol_message_at(frame, now_seconds)?;
+            }
         }
         Ok(())
     }
