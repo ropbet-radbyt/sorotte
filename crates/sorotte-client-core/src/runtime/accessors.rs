@@ -261,8 +261,7 @@ impl<'a> ClientSessionUpdate<'a> {
                         ListPayload::Rooms(rooms) => user.and_then(|name| {
                             rooms
                                 .iter()
-                                .find(|(_, users)| users.contains_key(name))
-                                .map(|(room, _)| room)
+                                .find_map(|(room, users)| users.contains_key(name).then_some(room))
                         }),
                         ListPayload::Request(_) => None,
                     },

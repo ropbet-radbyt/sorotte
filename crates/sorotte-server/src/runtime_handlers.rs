@@ -2375,11 +2375,8 @@ impl ServerRuntime {
         if let Some(extension) = state.participant_status.take()
             && let Some(report) = extension.report
         {
-            if report
-                .playback_scope
-                .as_ref()
-                .and_then(|s| s.transport_revision)
-                .is_some()
+            if let Some(scope) = &report.playback_scope
+                && scope.transport_revision.is_some()
                 && let Some(counters) = self.client_state_counters.get_mut(client_id)
             {
                 counters.revisioned_playback = true;
