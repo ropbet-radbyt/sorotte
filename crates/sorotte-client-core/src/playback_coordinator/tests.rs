@@ -5475,6 +5475,45 @@ fn seek_preparation_config_is_normalized_and_bounded() {
 }
 
 #[test]
+fn offset_changes_retain_only_the_rewind_bound_of_an_unmoved_end_frame() {
+    for (phase, held_end, expected) in [
+        (PlayerTransportPhase::Ended, Some(17.), Some(16.95)),
+        (PlayerTransportPhase::Ended, None, None),
+        (PlayerTransportPhase::ReadyPaused, Some(17.), None),
+    ] {
+        let (mut coordinator, generation) = coordinator(MediaTransportKind::LocalFile);
+        coordinator.observe(
+            playing(generation, 1., 19.95)
+                .with_phase(phase)
+                .with_logical_pause(true),
+        );
+        coordinator.shift_local_player_timeline(-3., held_end);
+        let observed = coordinator.observed.unwrap();
+        assert_eq!(observed.position_seconds, expected);
+        assert!(observed.position_sample.is_none());
+        if expected.is_none() {
+            continue;
+        }
+        // Move the room origin past the whole file, then back. Clipping
+        // loses information, but cannot turn a forward skip into a rewind.
+        coordinator.shift_local_player_timeline(-22., Some(0.));
+        assert_eq!(coordinator.observed.unwrap().position_seconds, Some(0.));
+        coordinator.shift_local_player_timeline(22., Some(17.));
+        assert_eq!(coordinator.observed.unwrap().position_seconds, Some(17.));
+        for (revision, target) in [(1, 20.), (2, 17.), (3, 1.)] {
+            let actions = coordinator.update_desired_room_state_with_kind(
+                DesiredRoomPlayback {
+                    force_seek: true,
+                    ..desired(generation, revision, false, target)
+                },
+                DesiredRoomPlaybackUpdateKind::ExplicitSeek,
+            );
+            assert_eq!(actions.is_empty(), revision != 3, "{actions:?}");
+        }
+    }
+}
+
+#[test]
 fn an_ended_attempt_only_seeks_on_a_new_rewind_and_waits_for_the_player() {
     for kind in [
         MediaTransportKind::LocalFile,

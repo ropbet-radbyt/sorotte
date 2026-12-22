@@ -29,7 +29,7 @@ impl RuntimePlaybackCoordination {
         room_position + self.local_offset_seconds < 0.
     }
 
-    fn shift_local_player_timeline(&mut self, delta: f64) {
+    fn shift_local_player_timeline(&mut self, delta: f64, held_end: Option<f64>) {
         // Ranges describe the same file. A sample taken before the move
         // cannot describe the decoder after it, even in new coordinates.
         if let Some(observation) = self.latest_observation.as_mut() {
@@ -45,7 +45,8 @@ impl RuntimePlaybackCoordination {
         }
         self.latest_position_observation = None;
         self.awaiting_offset_position = true;
-        self.coordinator.shift_local_player_timeline(delta);
+        self.coordinator
+            .shift_local_player_timeline(delta, held_end);
     }
 }
 
@@ -165,13 +166,17 @@ where
                 (duration > 0. && room_position + self.local_playback_offset_seconds() >= duration)
                     .then_some(duration)
             });
-        if held_duration.is_none_or(|duration| player_target < duration) {
-            self.interrupt_playback_recovery(now_seconds)?;
-            self.player_mut().set_position(player_target.max(0.0))?;
-            self.playback_coordination.releasing_end_frame |= held_duration.is_some();
-            self.invalidate_pending_natural_playback_completion();
-        }
-        self.commit_local_offset(offset_seconds);
+        let held_end =
+            if let Some(duration) = held_duration.filter(|duration| player_target >= *duration) {
+                Some((duration - offset_seconds).max(0.))
+            } else {
+                self.interrupt_playback_recovery(now_seconds)?;
+                self.player_mut().set_position(player_target.max(0.0))?;
+                self.playback_coordination.releasing_end_frame |= held_duration.is_some();
+                self.invalidate_pending_natural_playback_completion();
+                None
+            };
+        self.commit_local_offset(offset_seconds, held_end);
         Ok(true)
     }
 
@@ -193,14 +198,14 @@ where
         self.playback_coordination.awaiting_offset_position
     }
 
-    pub(super) fn commit_local_offset(&mut self, offset_seconds: f64) {
+    pub(super) fn commit_local_offset(&mut self, offset_seconds: f64, held_end: Option<f64>) {
         let delta = self.playback_coordination.local_offset_seconds - offset_seconds;
         self.playback_coordination.local_offset_seconds = offset_seconds;
         let transport = &mut self.ordered_player_events.transport;
         transport.position_seconds = SnapshotField::Unavailable;
         shift_transport_snapshot(transport, delta);
         self.playback_coordination
-            .shift_local_player_timeline(delta);
+            .shift_local_player_timeline(delta, held_end);
         self.session.model.playback.local_position = None;
         if let Some(update) = self.pending_player_playback_telemetry_updates.back_mut() {
             update.position_seconds = None;

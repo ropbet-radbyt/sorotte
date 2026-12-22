@@ -1822,9 +1822,23 @@ impl PlaybackCoordinator {
         self.clear_participant_status_transport_metrics();
     }
 
-    pub(crate) fn shift_local_player_timeline(&mut self, delta_seconds: f64) {
+    pub(crate) fn shift_local_player_timeline(
+        &mut self,
+        delta_seconds: f64,
+        held_end: Option<f64>,
+    ) {
         if let Some(observed) = self.observed.as_mut() {
-            observed.position_seconds = None;
+            // An offset change that left the decoder at EOF may never
+            // produce another position sample. Translate its rewind bound
+            // only. Repeated offsets can clip room positions at zero, so
+            // cap the translated frame at the new end of this file.
+            observed.position_seconds = match (observed.phase, observed.position_seconds, held_end)
+            {
+                (PlayerTransportPhase::Ended, Some(position), Some(end)) => {
+                    Some((position + delta_seconds).clamp(0., end))
+                }
+                _ => None,
+            };
             observed.position_sample = None;
             observed.seekable_window = observed
                 .seekable_window

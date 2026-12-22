@@ -584,6 +584,61 @@ fn an_interim_clock_cannot_repeat_replay_or_erase_a_queued_pause() {
 }
 
 #[test]
+fn replay_of_a_retained_frame_survives_offset_changes_without_another_player_sample() {
+    for offsets in [&[3.][..], &[5., 3.], &[25., 3.]] {
+        let mut f = at_end();
+        let batch = f.runtime.player.ordered_batches.back_mut().unwrap();
+        batch
+            .authoritative_snapshot
+            .as_mut()
+            .unwrap()
+            .transport
+            .phase = SnapshotField::Known(PlayerTransportPhase::Ended);
+        f.runtime.drain_player_transport_coordination(1.1).unwrap();
+        f.runtime.player.commands.clear();
+        f.runtime.last_local_file_update =
+            Some(LocalFileUpdate::new("episode.mkv").with_duration_seconds(20.));
+        for offset in offsets {
+            f.runtime
+                .set_local_playback_offset_seconds(*offset, 1.2)
+                .unwrap();
+        }
+        assert!(
+            f.runtime
+                .playback_coordination
+                .latest_position_observation
+                .is_none()
+        );
+        assert!(f.runtime.run_set_paused(false).unwrap());
+        assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+        let replay = f.take_response();
+        assert_eq!(replay.playstate.as_ref().unwrap().position, Some(0.));
+        assert!(
+            !f.runtime
+                .player
+                .commands
+                .iter()
+                .any(|c| matches!(c, PlayerCommand::SetPosition(_)))
+        );
+        replies(&mut f, accept(&replay));
+        for now in [1.3, 1.31, 1.32] {
+            f.runtime.drain_player_transport_coordination(now).unwrap();
+        }
+        let positions: Vec<_> = f
+            .runtime
+            .player
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                PlayerCommand::SetPosition(position) => Some(*position),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions, [3.], "{offsets:?}");
+    }
+}
+
+#[test]
 fn toggle_after_admission_uses_play_while_the_player_still_reports_its_last_frame() {
     let mut f = at_end();
     assert!(f.runtime.run_set_paused(false).unwrap());
