@@ -600,6 +600,19 @@ impl PlayerAdapter for MpvAdapter {
         "mpv"
     }
 
+    fn retained_end_frame(
+        &self,
+    ) -> Option<(PlayerAttachmentEpoch, LoadAttemptId, PlayerMediaGeneration)> {
+        if !self.active_file_loaded || !self.retaining_last_frame() {
+            return None;
+        }
+        Some((
+            self.lifecycle_epoch(),
+            self.active_load_attempt_id?,
+            self.active_media_generation?,
+        ))
+    }
+
     fn transport_is_connected(&self) -> Option<bool> {
         // The deterministic simulated adapter is a live command endpoint even
         // though it intentionally has no OS IPC handle.
@@ -1888,6 +1901,41 @@ mod nonblocking_maintenance_tests {
             <MpvAdapter as PlayerAdapter>::take_player_event_batch(&mut adapter),
             None
         );
+    }
+
+    #[test]
+    fn a_parked_frame_requires_current_settled_eof_without_authorizing_natural_completion() {
+        let mut adapter = MpvAdapter::simulated();
+        adapter.open_file("parked.mkv").unwrap();
+        adapter.observed_state.duration_seconds = Some(50.);
+        adapter.observed_state.position_seconds = Some(49.95);
+        adapter.observed_state.logical_pause = Some(true);
+        adapter.observed_state.core_idle = Some(true);
+        adapter.observed_state.eof_reached = Some(true);
+        let identity = (
+            adapter.lifecycle_epoch(),
+            adapter.active_load_attempt_id.unwrap(),
+            adapter.active_media_generation.unwrap(),
+        );
+        assert_eq!(adapter.retained_end_frame(), Some(identity));
+        adapter.confirm_retained_end_of_file();
+        assert!(
+            adapter
+                .player_lifecycle
+                .retained_completion_attempt()
+                .is_none()
+        );
+        adapter.observed_state.seeking = Some(true);
+        assert!(adapter.retained_end_frame().is_none());
+        adapter.observed_state.seeking = Some(false);
+        adapter.observed_state.paused_for_cache = Some(true);
+        assert!(adapter.retained_end_frame().is_none());
+        adapter.observed_state.paused_for_cache = Some(false);
+        adapter.observed_state.position_seconds = Some(10.);
+        assert!(adapter.retained_end_frame().is_none());
+        adapter.observed_state.position_seconds = Some(49.95);
+        adapter.observed_state.eof_reached = Some(false);
+        assert!(adapter.retained_end_frame().is_none());
     }
 
     #[test]

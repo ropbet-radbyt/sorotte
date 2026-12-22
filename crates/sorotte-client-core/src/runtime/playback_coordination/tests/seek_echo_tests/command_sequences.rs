@@ -178,6 +178,131 @@ fn at_end() -> SeekFixture {
 }
 
 #[test]
+fn undo_of_a_seek_from_either_clipped_frame_uses_the_room_origin_only_after_admission() {
+    for (room, offset, frame) in [
+        (1., -9., 0.),
+        (17., 8., 19.95),
+        (17., -9., 8.),
+        (23., 0., 19.95),
+        (23., -2., 19.95),
+    ] {
+        for outcome in ["accept", "reject", "early"] {
+            let mut f = SeekFixture::new();
+            f.runtime.pending_ordered_local_file_updates.push_back(
+                LocalFileUpdate::new("episode.mkv")
+                    .with_path("episode.mkv")
+                    .with_duration_seconds(20.),
+            );
+            let state = serde_json::json!({"State": {"playstate": {
+                "position": room, "paused": true, "setBy": "bob", "sorotteTransportRevision": 35
+            }}});
+            f.runtime
+                .session_mut()
+                .apply_message_json_at(&state.to_string(), 1.1)
+                .unwrap();
+            f.runtime.session.record_seek_origin(3.);
+            f.runtime
+                .set_local_playback_offset_seconds(offset, 1.1)
+                .unwrap();
+            f.queue_observation(true, frame);
+            let first = f.emit_seek();
+            assert_eq!(
+                f.runtime.session.last_seek_position_before_manual_seek(),
+                Some(3.)
+            );
+            let mut echo = accept(&first);
+            if outcome == "reject" {
+                echo.playstate.as_mut().unwrap().set_by = Some("bob".into());
+            } else if outcome == "early" {
+                assert!(f.runtime.run_undo_seek().unwrap());
+            }
+            let frames = replies(&mut f, echo);
+            let follow = queued(&frames);
+            if outcome == "early" {
+                assert_eq!(follow.len(), 1);
+                assert_eq!(follow[0].playstate.as_ref().unwrap().position, Some(room));
+            } else {
+                assert!(follow.is_empty());
+            }
+            assert_eq!(
+                f.runtime.session.last_seek_position_before_manual_seek(),
+                Some(if outcome == "reject" { 3. } else { room })
+            );
+        }
+    }
+}
+
+#[test]
+fn moving_an_offset_at_the_last_frame_does_not_require_a_second_eof_event() {
+    for paused in [true, false] {
+        let mut f = SeekFixture::new();
+        let r = &mut f.runtime;
+        let state = serde_json::json!({"State":{"playstate":{
+            "position": 16., "paused": paused, "setBy": "bob", "sorotteTransportRevision": 35
+        }}});
+        r.session_mut()
+            .apply_message_json_at(&state.to_string(), 1.)
+            .unwrap();
+        r.last_local_file_update =
+            Some(LocalFileUpdate::new("episode.mkv").with_duration_seconds(20.));
+        r.set_local_playback_offset_seconds(8., 1.).unwrap();
+        r.player.commands.clear();
+        // Even before EOF is delivered, both offsets select the same frame.
+        r.set_local_playback_offset_seconds(11., 1.).unwrap();
+        assert!(r.player.commands.is_empty());
+        assert!(!r.playback_coordination.releasing_end_frame);
+        r.set_local_playback_offset_seconds(0., 1.).unwrap();
+        assert_eq!(r.player.commands, [PlayerCommand::SetPosition(16.)]);
+        assert!(r.playback_coordination.releasing_end_frame);
+        r.playback_coordination
+            .update_desired_from_session(&r.session, 1.);
+        assert!(!r.playback_coordination.releasing_end_frame);
+        assert_eq!(
+            r.playback_coordination
+                .desired_fingerprint
+                .as_ref()
+                .unwrap()
+                .paused,
+            paused
+        );
+        assert!(r.deliver_queued_protocol_messages().is_empty());
+    }
+}
+
+#[test]
+fn toggle_and_relative_seek_follow_the_room_when_a_shorter_player_has_ended() {
+    let mut f = SeekFixture::with_paused(false);
+    let now = unix_wall_clock_time_seconds();
+    let state = serde_json::json!({"State": {"playstate": {
+        "position": 14., "paused": false, "setBy": "bob", "sorotteTransportRevision": 35
+    }}});
+    f.runtime
+        .session_mut()
+        .apply_message_json_at(&state.to_string(), now - 1.)
+        .unwrap();
+    // Reacquiring a snapshot invalidates any earlier terminal event.
+    f.queue_observation(true, 13.95);
+    f.runtime.drain_ordered_player_events(now).unwrap();
+    f.runtime
+        .observe_external_player_end_of_file(
+            LocalFileUpdate::new("episode.mkv").with_duration_seconds(14.),
+            Some(14.),
+            now,
+        )
+        .unwrap();
+    assert_eq!(f.runtime.held_room_position_at(now), Some(15.));
+    assert_eq!(f.runtime.pending_command_pause(), Some(false));
+    assert!(f.runtime.run_toggle_pause().unwrap());
+    assert_eq!(f.runtime.pending_command_pause(), Some(true));
+    assert!(f.runtime.run_toggle_pause().unwrap());
+    assert_eq!(f.runtime.pending_command_pause(), Some(false));
+    assert!(f.runtime.run_seek_by_offset(-10.).unwrap());
+    f.seek_base_revision = 35;
+    let seek = f.take_issued_seek().playstate.unwrap();
+    assert!((5.0..6.0).contains(&seek.position.unwrap()));
+}
+
+#[test]
 fn terminal_skips_compare_to_room_end_before_touching_undo_or_an_outstanding_rewind() {
     let mut f = at_end();
     f.runtime.session.record_seek_origin(7.);

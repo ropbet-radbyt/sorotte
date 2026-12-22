@@ -147,8 +147,7 @@ where
         // A held final frame and an outstanding local-only move are
         // neither room clock samples nor implicit seeks. Keep deliberate
         // Play/Pause available at the accepted room position.
-        if self.pending_natural_playback_completion.is_some()
-            || self.holding_first_frame(now_seconds)
+        if self.held_room_position_at(now_seconds).is_some()
             || self.awaiting_local_offset_position(now_seconds)
         {
             return has_local_pause_mutation_intent

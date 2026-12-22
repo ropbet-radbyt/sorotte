@@ -27,14 +27,7 @@ impl ClientSession {
         &mut self,
         target_position: f64,
     ) -> Vec<ClientRuntimeAction> {
-        if self.redundant_end_seek(target_position) {
-            return Vec::new();
-        }
-        let previous_position = self.manual_seek_position().unwrap_or(0.0);
-        self.runtime_actions_for_local_seek_with_previous_position(
-            target_position,
-            previous_position,
-        )
+        self.plan_manual_seek(Some(target_position), None)
     }
 
     pub fn local_seek_target_allowed(&self, target_position: f64, _now_seconds: f64) -> bool {
@@ -49,11 +42,22 @@ impl ClientSession {
         Some(target_position.max(0.0))
     }
 
-    fn runtime_actions_for_local_seek_with_previous_position(
+    pub(crate) fn plan_manual_seek(
         &mut self,
-        target_position: f64,
-        previous_position: f64,
+        target: Option<f64>,
+        room_origin: Option<f64>,
     ) -> Vec<ClientRuntimeAction> {
+        let (target_position, fallback_origin) = match target {
+            Some(position) if self.redundant_end_seek(position) => return Vec::new(),
+            Some(position) => (position, 0.),
+            None => match self.last_manual_seek_origin() {
+                Some(origin) => (origin, origin),
+                None => return Vec::new(),
+            },
+        };
+        let previous_position = room_origin
+            .or_else(|| self.manual_seek_position())
+            .unwrap_or(fallback_origin);
         let actions = self.stage_manual_seek(target_position);
         if !actions.is_empty() {
             self.record_seek_origin(previous_position);
@@ -202,14 +206,7 @@ impl ClientSession {
     }
 
     pub fn runtime_actions_for_local_seek_undo(&mut self) -> Vec<ClientRuntimeAction> {
-        let Some(target_position) = self.last_manual_seek_origin() else {
-            return Vec::new();
-        };
-        let current_position = self.manual_seek_position().unwrap_or(target_position);
-        self.runtime_actions_for_local_seek_with_previous_position(
-            target_position,
-            current_position,
-        )
+        self.plan_manual_seek(None, None)
     }
 
     pub(super) fn evaluate_desync_correction_for_room_playstate(

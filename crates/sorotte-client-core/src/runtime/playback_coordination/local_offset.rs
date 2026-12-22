@@ -89,6 +89,32 @@ where
             .before_first_frame(self.local_offset_room_position_at(now_seconds))
     }
 
+    /// A held frame has no unique inverse in room time. Use the projected
+    /// room clock for gestures and state reports while the player cannot
+    /// represent it. An unrelated or superseded EOF carries no authority.
+    pub(crate) fn held_room_position_at(&self, now: f64) -> Option<f64> {
+        if self
+            .pending_natural_playback_completion
+            .as_ref()
+            .is_some_and(|end| {
+                end.selection.matches_current(&self.session)
+                    && end.scope.as_ref().map(|s| s.membership_epoch)
+                        == self.session.playback_scope().map(|s| s.membership_epoch)
+            })
+        {
+            return self.session.current_room_playstate_at(now)?.position;
+        }
+        self.session
+            .room_playstate_for_clipped_player_at(
+                now,
+                self.local_playback_offset_seconds(),
+                self.last_local_file_update
+                    .as_ref()
+                    .and_then(|file| file.duration_seconds),
+            )?
+            .position
+    }
+
     /// Convert a canonical target only at the actual player command boundary.
     pub fn player_position_for_room(&self, position_seconds: f64) -> f64 {
         shifted_position(
@@ -123,20 +149,26 @@ where
         }
         // A decoder parked at its own end need not emit another EOF.
         // Only moving it back into the file retires this physical proof.
-        let held = self
+        let held_duration = self
             .pending_natural_playback_completion
             .as_ref()
-            .is_some_and(|end| {
-                end.completed_file
-                    .as_ref()
-                    .and_then(|file| file.duration_seconds)
-                    .is_some_and(|duration| player_target >= duration)
-                    && (end.selection.matches_current(&self.session)
-                        || end.selection.awaiting_moved_index(&self.session))
+            .filter(|end| {
+                end.selection.matches_current(&self.session)
+                    || end.selection.awaiting_moved_index(&self.session)
+            })
+            .and_then(|end| end.completed_file.as_ref()?.duration_seconds)
+            .or_else(|| {
+                // Play and an offset change can arrive before the adapter
+                // publishes EOF. Two targets past the same last frame are
+                // still the same physical seek. Reissuing it clears EOF.
+                let duration = self.last_local_file_update.as_ref()?.duration_seconds?;
+                (duration > 0. && room_position + self.local_playback_offset_seconds() >= duration)
+                    .then_some(duration)
             });
-        if !held {
+        if held_duration.is_none_or(|duration| player_target < duration) {
             self.interrupt_playback_recovery(now_seconds)?;
             self.player_mut().set_position(player_target.max(0.0))?;
+            self.playback_coordination.releasing_end_frame |= held_duration.is_some();
             self.invalidate_pending_natural_playback_completion();
         }
         self.commit_local_offset(offset_seconds);

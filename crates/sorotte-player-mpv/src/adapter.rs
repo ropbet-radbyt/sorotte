@@ -4063,10 +4063,7 @@ impl MpvAdapter {
         self.confirm_retained_end_of_file();
     }
 
-    fn confirm_retained_end_of_file(&mut self) {
-        let Some(attempt_id) = self.retained_eof_candidate else {
-            return;
-        };
+    fn retaining_last_frame(&self) -> bool {
         let at_endpoint = self
             .observed_state
             .position_seconds
@@ -4077,15 +4074,20 @@ impl MpvAdapter {
                     && duration > 0.0
                     && (position - duration).abs() <= 0.5
             });
-        if self.active_load_attempt_id != Some(attempt_id)
-            || self.observed_state.eof_reached != Some(true)
-            || self.observed_state.logical_pause != Some(true)
-            || self.observed_state.core_idle != Some(true)
-            || self.observed_state.paused_for_cache == Some(true)
-            || self.observed_state.seeking == Some(true)
-            || self.timeline_kind == PlayerTimelineKind::SlidingLive
-            || !at_endpoint
-        {
+        at_endpoint
+            && self.observed_state.eof_reached == Some(true)
+            && self.observed_state.logical_pause == Some(true)
+            && self.observed_state.core_idle == Some(true)
+            && self.observed_state.paused_for_cache != Some(true)
+            && self.observed_state.seeking != Some(true)
+            && self.timeline_kind != PlayerTimelineKind::SlidingLive
+    }
+
+    fn confirm_retained_end_of_file(&mut self) {
+        let Some(attempt_id) = self.retained_eof_candidate else {
+            return;
+        };
+        if self.active_load_attempt_id != Some(attempt_id) || !self.retaining_last_frame() {
             return;
         }
         let Some(playlist_entry_id) = self

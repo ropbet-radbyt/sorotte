@@ -647,12 +647,16 @@ impl ClientSession {
             .copied()
     }
 
+    pub(crate) fn local_membership_epoch(&self) -> Option<u64> {
+        self.canonical_participant_readiness(self.username()?)
+            .map(|participant| participant.membership_epoch)
+    }
+
     pub(crate) fn playback_scope(&self) -> Option<sorotte_protocol::PlaybackScope> {
+        self.username()?;
         Some(sorotte_protocol::PlaybackScope {
             room: self.room()?.to_owned(),
-            membership_epoch: self
-                .canonical_participant_readiness(self.username()?)
-                .map(|participant| participant.membership_epoch),
+            membership_epoch: self.local_membership_epoch(),
             transport_revision: self.current_room_transport_revision()?,
         })
     }
@@ -703,6 +707,20 @@ impl ClientSession {
             }
         }
         Some(playstate)
+    }
+
+    /// When the requested frame falls outside this copy, its physical
+    /// position and pause cannot describe the user's room controls.
+    /// This is a coordinate conversion, never proof of completion.
+    pub fn room_playstate_for_clipped_player_at(
+        &self,
+        now_seconds: f64,
+        offset_seconds: f64,
+        duration_seconds: Option<f64>,
+    ) -> Option<RoomPlaystateView> {
+        let clock = self.current_room_playstate_at(now_seconds)?;
+        let frame = clock.position? + offset_seconds;
+        (frame < 0. || duration_seconds.is_some_and(|d| d > 0. && frame >= d)).then_some(clock)
     }
 
     pub fn current_room_playstate_has_remote_authority(&self) -> bool {

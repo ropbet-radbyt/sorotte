@@ -14,6 +14,7 @@ pub(in crate::runtime) struct OrderedCompletionSelection {
     playlist_revision: Option<u64>,
     selection_revision: Option<u64>,
     playback_reset_generation: u64,
+    membership_epoch: Option<u64>,
     index: Option<i64>,
     target_is_unique: bool,
 }
@@ -57,6 +58,7 @@ impl OrderedCompletionSelection {
             playlist_revision: playlist.map(|playlist| playlist.revision),
             selection_revision: session.current_room_playlist_selection_revision(),
             playback_reset_generation: session.playlist_playback_reset_generation(),
+            membership_epoch: session.local_membership_epoch(),
             index,
             target_is_unique: target.zip(playlist).is_some_and(|(target, playlist)| {
                 playlist.files.iter().filter(|file| *file == target).count() == 1
@@ -1000,6 +1002,53 @@ where
     P: PlayerAdapter,
     C: ClientEffectSink,
 {
+    /// A positive offset can put a paused decoder at EOF before Play.
+    /// Recheck that physical frame on every poll instead of inventing a
+    /// natural-end event which could survive a rewind or a load change.
+    pub(in crate::runtime) fn parked_offset_end(&self) -> Option<PendingNaturalPlaybackCompletion> {
+        let offset = self.local_playback_offset_seconds();
+        if offset <= 0.
+            || !self.session.server_capabilities()?.playlist_completion
+            || self.session.has_pending_playlist_index_reset_intent()
+            || self.session.submitted_playback_end().is_some()
+            || self.session.local_can_control() != Some(true)
+            || !self
+                .playback_coordination
+                .commands_authorized(&self.session)
+        {
+            return None;
+        }
+        let (epoch, attempt_id, media_generation) = self.player.retained_end_frame()?;
+        let file = self.last_local_file_update.as_ref()?;
+        let duration = file.duration_seconds.filter(|d| d.is_finite() && *d > 0.)?;
+        let clock = self.current_room_playstate_with_ping_now()?;
+        if clock.paused != Some(false) || clock.position? + offset < duration {
+            return None;
+        }
+        let events = &self.ordered_player_events;
+        let scope = self.session.playback_scope()?;
+        let binding = events.completion_bindings.get(&attempt_id)?;
+        if self.playback_coordination.awaiting_ordered_snapshot
+            || events.attachment_epoch != Some(epoch)
+            || !events.attempt_owns_transport(attempt_id, media_generation)
+            || events.attempts.get(&attempt_id)?.logical_ownership_revoked
+            || binding.media_generation != media_generation
+            || binding.selection.membership_epoch != scope.membership_epoch
+            || !binding.selection.matches_current(&self.session)
+        {
+            return None;
+        }
+        Some(PendingNaturalPlaybackCompletion {
+            scope: Some(scope),
+            attempt_id: Some(attempt_id),
+            media_generation: Some(media_generation),
+            selection: binding.selection.clone(),
+            canonical_playlist_epoch: self.session.current_room_playlist_canonical_epoch(),
+            completed_file: Some(file.clone()),
+            terminal_position_seconds: None,
+        })
+    }
+
     /// Confirms an already-playing direct file as the first canonical
     /// selection after the application's source-resolution check. Neither a
     /// terminal observation nor a later selection/replay can adopt this scope.

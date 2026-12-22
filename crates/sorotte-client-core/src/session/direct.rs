@@ -109,11 +109,21 @@ impl PendingTransport {
         }
     }
 
-    pub(crate) fn undo_queued_seek(&mut self) -> bool {
-        if self.followup_seek.is_none() {
+    /// Undo reverses the most recent gesture. A queued seek can be
+    /// cancelled locally, but one already on the wire needs a restoring
+    /// seek after admission. Its origin can be the still-confirmed end,
+    /// where an ordinary forward skip would be redundant.
+    pub(crate) fn queue_undo(&mut self, session: &ClientSession) -> bool {
+        if self.followup_seek.is_some() {
+            self.followup_seek = self.previous_followup_seek.take();
+        } else if let Some(origin) = self
+            .seek_origin
+            .or_else(|| session.last_manual_seek_origin())
+        {
+            self.queue(Some(origin), None);
+        } else {
             return false;
         }
-        self.followup_seek = self.previous_followup_seek.take();
         true
     }
 
@@ -375,14 +385,10 @@ impl DirectPlayback {
         }
         if let Some(pending) = self.pending.as_mut()
             && pending.waiting(session)
-            && pending.undo_queued_seek()
         {
-            return Some(Vec::new());
+            return pending.queue_undo(session).then(Vec::new);
         }
-        let position = self
-            .current_intent(session)
-            .and_then(|p| p.seek_origin)
-            .or_else(|| session.last_manual_seek_origin())?;
+        let position = session.last_manual_seek_origin()?;
         Some(self.request(session, position, true, None, clock))
     }
 

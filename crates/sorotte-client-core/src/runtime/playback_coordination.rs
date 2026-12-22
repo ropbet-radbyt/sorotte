@@ -266,6 +266,7 @@ pub(crate) struct RuntimePlaybackCoordination {
     latest_position_observation: Option<LocalPositionObservation>,
     local_offset_seconds: f64,
     awaiting_offset_position: bool,
+    releasing_end_frame: bool,
     participant_status_evidence_times: ParticipantStatusEvidenceTimes,
     adapter_clock_offset_seconds: Option<f64>,
     last_external_now_seconds: Option<f64>,
@@ -401,6 +402,7 @@ impl RuntimePlaybackCoordination {
         self.latest_observation = None;
         self.latest_position_observation = None;
         self.awaiting_offset_position = false;
+        self.releasing_end_frame = false;
         self.participant_status_evidence_times = ParticipantStatusEvidenceTimes::default();
         self.desired_generation = None;
         self.desired_fingerprint = None;
@@ -508,6 +510,7 @@ impl RuntimePlaybackCoordination {
         self.latest_observation = None;
         self.latest_position_observation = None;
         self.awaiting_offset_position = false;
+        self.releasing_end_frame = false;
         self.participant_status_evidence_times = ParticipantStatusEvidenceTimes::default();
         self.transport_telemetry_observed = false;
         self.last_transport_telemetry_received_at_seconds = None;
@@ -660,6 +663,7 @@ impl RuntimePlaybackCoordination {
         self.latest_observation = None;
         self.latest_position_observation = None;
         self.awaiting_offset_position = false;
+        self.releasing_end_frame = false;
         self.participant_status_evidence_times = ParticipantStatusEvidenceTimes::default();
         self.adapter_clock_offset_seconds = None;
         self.last_external_now_seconds = None;
@@ -1843,10 +1847,15 @@ impl RuntimePlaybackCoordination {
         // offset change. A local Play echo must also release this hold.
         let offset_held =
             !playlist_selection_transport_hold && self.before_first_frame(position_seconds);
-        let offset_changed = self
-            .desired_fingerprint
-            .as_ref()
-            .is_some_and(|previous| previous.offset_held != offset_held);
+        // A seek away from EOF can leave a keep-open decoder paused.
+        // Reapply the effective room target, including any newer pause or
+        // readiness hold, even if the remote clock has not changed.
+        let offset_changed = (allow_command_replay
+            && std::mem::take(&mut self.releasing_end_frame))
+            || self
+                .desired_fingerprint
+                .as_ref()
+                .is_some_and(|previous| previous.offset_held != offset_held);
         if offset_held {
             paused = true;
             position_seconds = -self.local_offset_seconds;

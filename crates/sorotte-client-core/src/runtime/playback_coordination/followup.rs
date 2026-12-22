@@ -5,7 +5,7 @@ use super::*;
 use crate::session::PendingTransport;
 
 impl RuntimePlaybackCoordination {
-    fn commands_authorized(&self, session: &ClientSession) -> bool {
+    pub(super) fn commands_authorized(&self, session: &ClientSession) -> bool {
         !session
             .room()
             .is_some_and(ClientSession::is_controlled_room_name)
@@ -88,7 +88,9 @@ impl<P: PlayerAdapter, C: ClientEffectSink> ClientRuntime<P, C> {
         if self
             .playback_coordination
             .local_seek_correction_is_current(&self.session)
-            || self.holding_first_frame(unix_wall_clock_time_seconds())
+            || self
+                .held_room_position_at(unix_wall_clock_time_seconds())
+                .is_some()
         {
             if let Some(intent) = self
                 .playback_coordination
@@ -132,21 +134,12 @@ impl<P: PlayerAdapter, C: ClientEffectSink> ClientRuntime<P, C> {
     pub(crate) fn defer_seek_command(&mut self, target: Option<f64>) -> Option<bool> {
         self.waiting_command()?;
         let pending = self.playback_coordination.pending_commands.as_mut()?;
-        let position = match target {
-            Some(position) => position,
-            None if pending.undo_queued_seek() => return Some(true),
-            None => {
-                let Some(origin) = pending
-                    .seek_origin
-                    .or_else(|| self.session.last_seek_position_before_manual_seek())
-                else {
-                    return Some(false);
-                };
-                origin
-            }
-        };
-        pending.queue(Some(position), None);
-        Some(true)
+        if let Some(position) = target {
+            pending.queue(Some(position), None);
+            Some(true)
+        } else {
+            Some(pending.queue_undo(&self.session))
+        }
     }
 }
 

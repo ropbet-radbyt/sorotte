@@ -1368,6 +1368,16 @@ pub struct LifecycleVerificationProjection {
 
 pub trait PlayerAdapter: Send + Sync {
     fn name(&self) -> &'static str;
+
+    /// Identity of the currently retained last frame of a finite file.
+    /// This cached physical observation does not mean playback completed.
+    /// A seek can park a paused decoder here without ever playing.
+    fn retained_end_frame(
+        &self,
+    ) -> Option<(PlayerAttachmentEpoch, LoadAttemptId, PlayerMediaGeneration)> {
+        None
+    }
+
     /// Cached transport attachment state, when the adapter can provide it
     /// without issuing player I/O. Owners use transitions from this value to
     /// publish lifecycle status; telemetry remains the only proof of healthy

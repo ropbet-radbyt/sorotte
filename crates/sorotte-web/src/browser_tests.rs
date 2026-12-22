@@ -715,6 +715,69 @@ fn remote_play_restarts_only_the_confirmed_terminal_revision() {
 }
 
 #[test]
+fn undo_of_a_pending_rewind_restores_the_confirmed_end_only_on_admission() {
+    for mode in [
+        "undo",
+        "skip",
+        "undoThenSkip",
+        "relative",
+        "rejected",
+        "replaced",
+    ] {
+        join();
+        playlist();
+        receive(json!({"State":{"playstate":{"position":50.,"paused":true,
+            "sorotteTransportRevision":8,"sorottePlaylistEnded":true}}}));
+        let seek = |value, relative| {
+            call(json!({"op":"transport","seek":true,
+            "position":value,"relative":relative,"roomTime":true,"now":1.}))
+        };
+        assert_eq!(seek(15., false)[0]["State"]["playstate"]["position"], 15.);
+        if mode != "skip" {
+            assert_eq!(
+                call(json!({"op":"undoSeek","now":1.})),
+                json!({"queued":true})
+            );
+        }
+        if matches!(mode, "skip" | "undoThenSkip") {
+            assert_eq!(seek(60., false), json!([]));
+        }
+        if mode == "relative" {
+            assert_eq!(seek(-4., true), json!([]));
+        }
+        if mode == "replaced" {
+            receive(json!({"Set":{"playlistIndex":{"index":1,"sorottePlaylistEpoch":6}}}));
+        }
+        let actor = if mode == "rejected" {
+            "Another"
+        } else {
+            "Viewer"
+        };
+        let reply = receive(json!({"State":{"playstate":{"position":15.,"paused":true,
+            "setBy":actor,"doSeek":true,"sorotteTransportRevision":9,
+            "sorotteAcceptedTransportBase":8,"sorotteAcceptedSeek":15.},
+            "ignoringOnTheFly":{"client":1,"server":3}}}));
+        let seeks = reply["reply"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| &m["State"]["playstate"])
+            .filter(|p| p["doSeek"] == true)
+            .collect::<Vec<_>>();
+        if matches!(mode, "skip" | "rejected" | "replaced") {
+            assert!(seeks.is_empty(), "{mode}");
+        } else {
+            assert_eq!(seeks.len(), 1, "{mode}");
+            assert_eq!(
+                seeks[0]["position"],
+                if mode == "relative" { 46. } else { 50. }
+            );
+            assert_eq!(seeks[0]["sorotteQueuedTransport"]["transportRevision"], 9);
+        }
+    }
+}
+
+#[test]
 fn a_queued_undo_has_a_real_relative_seek_anchor_and_an_explicit_result() {
     join();
     receive(

@@ -379,7 +379,16 @@ where
     }
 
     fn advance_after_completion(&mut self, await_confirmation: bool) -> Result<bool, PlayerError> {
-        let Some(completion) = self.pending_natural_playback_completion.as_ref() else {
+        let parked = if !await_confirmation && self.pending_natural_playback_completion.is_none() {
+            self.parked_offset_end()
+        } else {
+            None
+        };
+        let Some(completion) = self
+            .pending_natural_playback_completion
+            .as_ref()
+            .or(parked.as_ref())
+        else {
             return Ok(false);
         };
         let Some(playlist) = self.session.current_room_playlist() else {
@@ -772,9 +781,12 @@ where
             return Err(error);
         }
         let clock = self
-            .session
-            .current_room_playstate()
-            .and_then(|p| p.position)
+            .held_room_position_at(unix_wall_clock_time_seconds())
+            .or_else(|| {
+                self.session
+                    .current_room_playstate()
+                    .and_then(|p| p.position)
+            })
             .or(self.session.model.playback.local_position)
             .unwrap_or(0.);
         let target = if let Some((value, relative)) = request {
@@ -800,10 +812,8 @@ where
         let _ = self.interrupt_playback_recovery(unix_wall_clock_time_seconds());
         let session_snapshot = self.session.snapshot_local_action_state();
         let history = self.session.last_seek_position_before_manual_seek();
-        let actions = match target {
-            Some(position) => self.session.runtime_actions_for_local_seek(position),
-            None => self.session.runtime_actions_for_local_seek_undo(),
-        };
+        let origin = self.held_room_position_at(unix_wall_clock_time_seconds());
+        let actions = self.session.plan_manual_seek(target, origin);
         let causal_state = self.causal_state_for_local_seek_actions(&actions);
         let sent = !actions.is_empty();
         self.dispatch_local_seek_with_session_rollback(session_snapshot, &actions, causal_state)?;
