@@ -334,7 +334,7 @@ where
             };
         let admitted = self
             .playback_coordination
-            .finish_local_transport_echo(&self.session, local_transport_echo);
+            .take_admitted_commands(&self.session, local_transport_echo);
         self.playback_coordination
             .finish_local_seek_correction(&self.session, seek_correction);
         // The server must see the acknowledgement before the next command,

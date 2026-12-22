@@ -12,6 +12,20 @@ impl RuntimePlaybackCoordination {
             || self.current_connection_local_control_is_authorized(session)
     }
 
+    /// A clock update can leave the original request outstanding. Only
+    /// consume the follow-up once its receipt has actually been admitted.
+    pub(crate) fn take_admitted_commands(
+        &mut self,
+        session: &ClientSession,
+        candidate: Option<local_seek::LocalTransportEchoCandidate>,
+    ) -> Option<PendingTransport> {
+        if self.finish_local_transport_echo(session, candidate) {
+            self.pending_commands.take()
+        } else {
+            None
+        }
+    }
+
     fn waiting_commands(&self, session: &ClientSession) -> Option<&PendingTransport> {
         let echo = self.pending_local_transport_echo.as_ref()?;
         self.pending_commands.as_ref().filter(|commands| {
