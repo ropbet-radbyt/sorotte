@@ -1080,8 +1080,9 @@ where
             || events.attempts.get(&attempt)?.logical_ownership_revoked
             || self
                 .playback_coordination
-                .pending_local_seek(session)
-                .is_some()
+                .unacknowledged_local_seek
+                .as_ref()
+                .is_some_and(|seek| self.playback_coordination.seek_is_pending(session, seek))
         {
             return None;
         }

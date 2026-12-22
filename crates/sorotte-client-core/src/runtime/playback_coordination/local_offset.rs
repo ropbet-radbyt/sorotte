@@ -72,12 +72,12 @@ where
     /// newer than its still-pending canonical echo, but cannot outrank a new
     /// canonical transport revision or a different playback membership.
     pub fn local_offset_room_position_at(&self, now_seconds: f64) -> f64 {
-        self.playback_coordination
-            .pending_local_seek(&self.session)
-            .map(|seek| {
-                self.playback_coordination
-                    .unacknowledged_seek_position_at(seek, now_seconds)
-            })
+        let playback = &self.playback_coordination;
+        playback
+            .unacknowledged_local_seek
+            .as_ref()
+            .filter(|seek| playback.seek_is_pending(&self.session, seek))
+            .map(|seek| playback.unacknowledged_seek_position_at(seek, now_seconds))
             .or_else(|| {
                 self.session
                     .current_room_playstate_at(now_seconds)

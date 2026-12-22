@@ -263,19 +263,21 @@ impl RuntimePlaybackCoordination {
 
     // One source of truth for the decoder target, local offset and drift
     // correction while the server still advertises the preceding revision.
-    pub(super) fn pending_local_seek(
+    pub(super) fn seek_is_pending(
         &self,
         session: &ClientSession,
-    ) -> Option<&PendingLocalTransportEcho> {
-        let seek = self.unacknowledged_local_seek.as_ref()?;
-        (self.waiting_commands(session)?.receipt == seek.receipt).then_some(seek)
+        seek: &PendingLocalTransportEcho,
+    ) -> bool {
+        self.waiting_commands(session)
+            .is_some_and(|command| command.receipt == seek.receipt)
     }
 
     // An outbound seek can be ahead of the previous room anchor for a
     // round trip. Ordinary drift correction must not undo it in that gap.
     pub(crate) fn awaiting_seek_echo(&self, session: &ClientSession, now_seconds: f64) -> bool {
-        self.pending_local_seek(session).is_some_and(|seek| {
-            session.model.playback.client_ignoring_on_the_fly == seek.receipt.client_counter
+        self.unacknowledged_local_seek.as_ref().is_some_and(|seek| {
+            self.seek_is_pending(session, seek)
+                && session.model.playback.client_ignoring_on_the_fly == seek.receipt.client_counter
                 && seek.position_observation_fence.is_some_and(|start| {
                     (0.0..=MAX_DESYNC_POSITION_SAMPLE_AGE_SECONDS)
                         .contains(&(self.coordinator_now(now_seconds) - start))

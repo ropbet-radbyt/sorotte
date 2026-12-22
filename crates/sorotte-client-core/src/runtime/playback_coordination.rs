@@ -1834,8 +1834,9 @@ impl RuntimePlaybackCoordination {
         // An applied seek supersedes the previous clock even when a local
         // offset change has to release a held frame. Never replay an older
         // doSeek with the new offset. Barriers and selection resets still win.
-        let pending_seek = self.pending_local_seek(session).filter(|seek| {
+        let pending_seek = self.unacknowledged_local_seek.as_ref().filter(|seek| {
             seek.position_already_applied
+                && self.seek_is_pending(session, seek)
                 && direct_target.is_none()
                 && !playlist_selection_transport_hold
                 && barrier_media_generation.is_none()

@@ -173,10 +173,26 @@ fn an_offset_move_does_not_hide_a_settled_rollback_on_acceptance() {
 }
 
 #[test]
+fn matching_the_counter_alone_cannot_restore_a_different_seek() {
+    let f = pending_seek_from_prior_echo();
+    let runtime = &f.runtime;
+    let playback = &runtime.playback_coordination;
+    let mut previous = playback.unacknowledged_local_seek.clone().unwrap();
+    previous.receipt.target_position = 6.;
+    assert!(!playback.seek_is_pending(&runtime.session, &previous));
+}
+
+#[test]
 fn an_offset_change_cannot_carry_a_seek_across_its_scope() {
     for boundary in ["member", "selection", "revision", "room", "reconnect"] {
         let mut f = pending_seek_from_prior_echo();
         let r = &mut f.runtime;
+        let seek = r
+            .playback_coordination
+            .unacknowledged_local_seek
+            .clone()
+            .unwrap();
+        assert!(r.playback_coordination.seek_is_pending(&r.session, &seek));
         assert_eq!(r.local_offset_room_position_at(1.25), 11.);
         match boundary {
             "member" => {
@@ -198,9 +214,7 @@ fn an_offset_change_cannot_carry_a_seek_across_its_scope() {
             _ => unreachable!(),
         }
         assert!(
-            r.playback_coordination
-                .pending_local_seek(&r.session)
-                .is_none(),
+            !r.playback_coordination.seek_is_pending(&r.session, &seek),
             "{boundary}"
         );
         assert_ne!(r.local_offset_room_position_at(1.3), 11., "{boundary}");
