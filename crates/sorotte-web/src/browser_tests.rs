@@ -653,6 +653,9 @@ fn an_unconfirmed_toggle_can_be_reversed_before_the_first_reply() {
         "{play}"
     );
     assert_eq!(call(toggle), json!([]));
+    // The previous heartbeat still echoes counter 1 on the old clock.
+    receive(json!({"State":{"playstate":{"position":12.,"paused":true,
+        "doSeek":false,"sorotteTransportRevision":4},"ignoringOnTheFly":{"client":1}}}));
     let ack = receive(
         json!({"State":{"playstate":{"position":12.,"paused":false,"setBy":"Viewer","doSeek":false,"sorotteTransportRevision":5,"sorotteAcceptedTransportBase":4},"ignoringOnTheFly":{"client":1,"server":3}}}),
     );
@@ -715,10 +718,15 @@ fn remote_play_restarts_only_the_confirmed_terminal_revision() {
 }
 
 #[test]
-fn undo_of_a_pending_rewind_restores_the_confirmed_end_only_on_admission() {
+fn returning_from_a_pending_rewind_restores_the_confirmed_end_only_on_admission() {
     for mode in [
         "undo",
-        "skip",
+        "absolute",
+        "forward",
+        "overshoot",
+        "forwardRejected",
+        "forwardReplaced",
+        "periodic",
         "undoThenSkip",
         "relative",
         "rejected",
@@ -733,22 +741,33 @@ fn undo_of_a_pending_rewind_restores_the_confirmed_end_only_on_admission() {
             "position":value,"relative":relative,"roomTime":true,"now":1.}))
         };
         assert_eq!(seek(15., false)[0]["State"]["playstate"]["position"], 15.);
-        if mode != "skip" {
-            assert_eq!(
+        match mode {
+            "absolute" => assert_eq!(seek(50., false), json!([])),
+            "overshoot" => assert_eq!(seek(60., false), json!([])),
+            "forward" | "forwardRejected" | "forwardReplaced" | "periodic" => {
+                assert_eq!(seek(35., true), json!([]))
+            }
+            _ => assert_eq!(
                 call(json!({"op":"undoSeek","now":1.})),
                 json!({"queued":true})
+            ),
+        }
+        if mode == "periodic" {
+            receive(
+                json!({"State":{"playstate":{"position":50.,"paused":true,"setBy":"Another",
+                "doSeek":false,"sorotteTransportRevision":8},"ignoringOnTheFly":{"client":1}}}),
             );
         }
-        if matches!(mode, "skip" | "undoThenSkip") {
+        if mode == "undoThenSkip" {
             assert_eq!(seek(60., false), json!([]));
         }
         if mode == "relative" {
             assert_eq!(seek(-4., true), json!([]));
         }
-        if mode == "replaced" {
+        if matches!(mode, "replaced" | "forwardReplaced") {
             receive(json!({"Set":{"playlistIndex":{"index":1,"sorottePlaylistEpoch":6}}}));
         }
-        let actor = if mode == "rejected" {
+        let actor = if matches!(mode, "rejected" | "forwardRejected") {
             "Another"
         } else {
             "Viewer"
@@ -764,7 +783,10 @@ fn undo_of_a_pending_rewind_restores_the_confirmed_end_only_on_admission() {
             .map(|m| &m["State"]["playstate"])
             .filter(|p| p["doSeek"] == true)
             .collect::<Vec<_>>();
-        if matches!(mode, "skip" | "rejected" | "replaced") {
+        if matches!(
+            mode,
+            "rejected" | "replaced" | "forwardReplaced" | "forwardRejected"
+        ) {
             assert!(seeks.is_empty(), "{mode}");
         } else {
             assert_eq!(seeks.len(), 1, "{mode}");

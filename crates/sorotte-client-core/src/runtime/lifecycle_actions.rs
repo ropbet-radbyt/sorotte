@@ -9,6 +9,8 @@ where
 {
     pub fn begin_protocol_connection_generation(&mut self) {
         self.control.begin_protocol_connection_generation();
+        let room = &mut self.session.model.room;
+        room.join_generation = room.join_generation.wrapping_add(1);
         // A natural terminal observation belongs to the authority context in
         // which it was received. Never replay it after reconnecting into a
         // potentially newer canonical playlist selection.

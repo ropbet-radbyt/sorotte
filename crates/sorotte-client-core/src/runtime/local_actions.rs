@@ -380,7 +380,7 @@ where
 
     fn advance_after_completion(&mut self, await_confirmation: bool) -> Result<bool, PlayerError> {
         let parked = if !await_confirmation && self.pending_natural_playback_completion.is_none() {
-            self.parked_offset_end()
+            self.retained_frame_completion()
         } else {
             None
         };
@@ -790,9 +790,10 @@ where
             .or(self.session.model.playback.local_position)
             .unwrap_or(0.);
         let target = if let Some((value, relative)) = request {
-            let anchor = self.seek_command_anchor(clock);
+            let pending = self.waiting_command();
+            let anchor = pending.map_or(clock, |command| command.seek_anchor(clock));
             let target = if relative { anchor + value } else { value };
-            if !target.is_finite() || self.session.redundant_end_seek(target) {
+            if !target.is_finite() || self.session.redundant_end_seek(target, pending) {
                 return Ok(false);
             }
             Some(self.session.room_seek_target(target))

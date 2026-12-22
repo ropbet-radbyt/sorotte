@@ -43,7 +43,7 @@ impl RuntimePlaybackCoordination {
 }
 
 impl<P: PlayerAdapter, C: ClientEffectSink> ClientRuntime<P, C> {
-    fn waiting_command(&self) -> Option<&PendingTransport> {
+    pub(in crate::runtime) fn waiting_command(&self) -> Option<&PendingTransport> {
         if !self.control.reconciles_transport_receipts() {
             return None;
         }
@@ -67,11 +67,6 @@ impl<P: PlayerAdapter, C: ClientEffectSink> ClientRuntime<P, C> {
                 .playlist
                 .last_seek_position_before_manual_seek = previous;
         }
-    }
-
-    pub(crate) fn seek_command_anchor(&self, clock: f64) -> f64 {
-        self.waiting_command()
-            .map_or(clock, |pending| pending.seek_anchor(clock))
     }
 
     pub(crate) fn pending_command_pause(&mut self) -> Option<bool> {

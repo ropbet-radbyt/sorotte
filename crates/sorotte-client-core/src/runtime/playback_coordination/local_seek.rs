@@ -291,6 +291,40 @@ impl RuntimePlaybackCoordination {
         seek.receipt.target_position
     }
 
+    /// A successful dispatch does not guarantee that the decoder stayed
+    /// there. Require a settled position *after* one that corroborated the
+    /// seek. An old frame still in transit at dispatch is not a rollback.
+    fn paused_seek_displaced(
+        &self,
+        session: &ClientSession,
+        seek: &PendingLocalTransportEcho,
+    ) -> bool {
+        seek.receipt.is_seek
+            && self.unacknowledged_local_seek.as_ref() == Some(seek)
+            && self
+                .pending_commands
+                .as_ref()
+                .is_some_and(|p| p.current(session))
+            && self.unacknowledged_local_seek_position_confirmed
+            && !self.awaiting_offset_position
+            && self.latest_observation.as_ref().is_some_and(|o| {
+                o.phase == Some(sorotte_player_api::PlayerTransportPhase::ReadyPaused)
+                    && o.seeking != Some(true)
+                    && o.paused_for_cache != Some(true)
+            })
+            && self
+                .latest_position_observation
+                .zip(self.unacknowledged_local_seek_position)
+                .is_some_and(|(latest, confirmed)| {
+                    latest.last_actual_position_observed_at_seconds
+                        > confirmed.last_actual_position_observed_at_seconds
+                        && !self.coordinator.position_matches_target(
+                            latest.position_seconds,
+                            seek.receipt.target_position,
+                        )
+                })
+    }
+
     /// Capture wire identity before Session consumes its ignore counters.
     /// Rejected traffic cannot consume the still-unacknowledged predecessor.
     pub(crate) fn capture_local_transport_echo(
@@ -352,7 +386,11 @@ impl RuntimePlaybackCoordination {
         }
         // A queued pause freezes the room at the accepted clock. The
         // decoder can already be a round trip ahead of that frame.
-        if admitted && predecessor.receipt.paused && !predecessor.position_already_applied {
+        if admitted
+            && predecessor.receipt.paused
+            && (!predecessor.position_already_applied
+                || self.paused_seek_displaced(session, &predecessor))
+        {
             self.local_seek_to_apply = session
                 .current_room_transport_revision()
                 .map(|revision| (predecessor.clone(), revision));

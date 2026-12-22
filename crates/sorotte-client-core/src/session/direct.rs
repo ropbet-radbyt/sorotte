@@ -318,7 +318,8 @@ impl DirectPlayback {
             (p.extra.get(sorotte_protocol::SOROTTE_AWAITING_DECISION) == Some(&Value::Bool(true)))
                 .then_some(sorotte_protocol::PlaybackBarrierPhase::AwaitingDecision)
         });
-        let inbound = normalize_client_state_payload(state);
+        let mut inbound = normalize_client_state_payload(state);
+        inbound.discard_periodic_transport_ack(self.current_intent(session));
         let ping_requested = inbound.ping.is_some();
         let acknowledgement = self.pending.as_ref().and_then(|pending| {
             let receipt = pending.receipt;
@@ -409,9 +410,10 @@ impl DirectPlayback {
         if !session.is_active() {
             return messages;
         }
-        // Use the accepted endpoint, never the duration of an alternate
-        // copy. A clamped skip must not replace replay or seek undo history.
-        if seek && pause.is_none() && session.redundant_end_seek(position) {
+        if seek
+            && pause.is_none()
+            && session.redundant_end_seek(position, self.current_intent(session))
+        {
             return messages;
         }
         // Keep one mutation on the wire per revision. A seek and a pause

@@ -908,6 +908,33 @@ fn normalize_client_state_payload_with_participant_status(
 }
 
 impl ClientStateUpdate {
+    /// A periodic State may still echo the previous command's counter.
+    /// A counter can restart at one after an acknowledgement. A clock
+    /// on the base revision or older cannot release a newer command.
+    /// Keep forced server updates and explicit corrections intact.
+    pub(crate) fn discard_periodic_transport_ack(
+        &mut self,
+        pending: Option<&crate::session::PendingTransport>,
+    ) {
+        if let Some(command) = pending
+            && command.receipt.matches_counter(self)
+            && self
+                .ignoring_on_the_fly
+                .as_ref()
+                .is_some_and(|i| i.server.is_none())
+            && let Some(clock) = &self.playstate
+            && clock
+                .transport_revision
+                .is_some_and(|rev| rev <= command.receipt.base_revision)
+            && clock.do_seek != Some(true)
+            && clock.accepted_seek.is_none()
+            && clock.accepted_transport_base.is_none()
+            && !clock.transport_rejected
+        {
+            self.ignoring_on_the_fly = None;
+        }
+    }
+
     /// Match the input and validate the projected position separately. Callers
     /// still check wire identity, authority, scope and the admitted revision.
     pub(crate) fn transport_receipt(

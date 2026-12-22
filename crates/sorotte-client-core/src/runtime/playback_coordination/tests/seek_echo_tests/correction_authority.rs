@@ -163,6 +163,79 @@ fn correction_authority_expires_when_room_revision_or_identity_changes() {
 }
 
 #[test]
+fn a_paused_receipt_repairs_a_settled_rollback_once_without_another_room_seek() {
+    for mode in [
+        "rollback",
+        "recovered",
+        "near",
+        "still-seeking",
+        "no-target-sample",
+        "playing",
+    ] {
+        let paused = mode != "playing";
+        let mut f = SeekFixture::with_paused(paused);
+        f.seek();
+        if mode != "no-target-sample" {
+            f.queue_observation(paused, 11.);
+            f.runtime.drain_player_transport_coordination(1.1).unwrap();
+        }
+        f.runtime.player.commands.clear();
+        f.queue_observation(paused, if mode == "near" { 10.95 } else { 0. });
+        f.runtime.drain_player_transport_coordination(1.2).unwrap();
+        if mode == "recovered" {
+            f.queue_observation(true, 11.);
+        }
+        if mode == "still-seeking" {
+            f.runtime
+                .playback_coordination
+                .latest_observation
+                .as_mut()
+                .unwrap()
+                .seeking = Some(true);
+        }
+        let response = f.reconcile(f.echo());
+        assert!(!response.playstate.is_some_and(|p| p.do_seek == Some(true)));
+        assert_eq!(
+            f.runtime
+                .playback_coordination
+                .local_seek_correction_is_current(&f.runtime.session),
+            mode == "rollback",
+            "{mode}"
+        );
+        if mode == "rollback" {
+            f.queue_observation(true, 0.);
+            f.runtime.drain_player_transport_coordination(1.4).unwrap();
+            f.queue_observation(true, 11.);
+            f.runtime.drain_player_transport_coordination(1.5).unwrap();
+            f.runtime.drain_player_transport_coordination(1.6).unwrap();
+            let seeks: Vec<_> = f
+                .runtime
+                .player
+                .commands
+                .iter()
+                .filter_map(|c| match c {
+                    PlayerCommand::SetPosition(p) => Some(*p),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(seeks, [11.]);
+            for message in f.runtime.deliver_queued_protocol_messages() {
+                if let ProtocolMessage::State(state) = message {
+                    assert!(
+                        !state
+                            .state
+                            .playstate
+                            .as_ref()
+                            .is_some_and(|p| p.do_seek == Some(true)),
+                        "{state:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn unchanged_base_replay_keeps_the_later_rejection_correlated() {
     let mut fixture = SeekFixture::new();
     fixture.seek();

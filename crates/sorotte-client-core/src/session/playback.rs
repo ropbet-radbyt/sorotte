@@ -48,7 +48,7 @@ impl ClientSession {
         room_origin: Option<f64>,
     ) -> Vec<ClientRuntimeAction> {
         let (target_position, fallback_origin) = match target {
-            Some(position) if self.redundant_end_seek(position) => return Vec::new(),
+            Some(position) if self.redundant_end_seek(position, None) => return Vec::new(),
             Some(position) => (position, 0.),
             None => match self.last_manual_seek_origin() {
                 Some(origin) => (origin, origin),
@@ -148,12 +148,21 @@ impl ClientSession {
 
     /// A shorter alternate copy cannot turn a forward gesture into
     /// a rewind. Classify against the accepted endpoint before clamping.
-    pub(crate) fn redundant_end_seek(&self, position: f64) -> bool {
-        self.confirmed_playback_end()
-            && self
-                .current_room_playstate()
-                .and_then(|p| p.position)
-                .is_some_and(|end| position >= end)
+    fn confirmed_seek_endpoint(&self, position: f64) -> Option<f64> {
+        let end = self.current_room_playstate()?.position?;
+        (self.confirmed_playback_end() && position >= end).then_some(end)
+    }
+
+    /// A rewind already on the wire or in the queue makes a return to
+    /// the endpoint meaningful. Once queued, another skip must leave
+    /// that return and its Undo origin intact.
+    pub(crate) fn redundant_end_seek(
+        &self,
+        position: f64,
+        pending: Option<&PendingTransport>,
+    ) -> bool {
+        self.confirmed_seek_endpoint(position)
+            .is_some_and(|end| pending.is_none_or(|command| command.seek_anchor(end) >= end))
     }
 
     /// Bound room-time commands using the selection, independently of the
@@ -162,11 +171,8 @@ impl ClientSession {
         if !position.is_finite() {
             return position;
         }
-        if self.redundant_end_seek(position) {
-            return self
-                .current_room_playstate()
-                .and_then(|p| p.position)
-                .unwrap_or(position);
+        if let Some(end) = self.confirmed_seek_endpoint(position) {
+            return end;
         }
         position.clamp(
             0.,

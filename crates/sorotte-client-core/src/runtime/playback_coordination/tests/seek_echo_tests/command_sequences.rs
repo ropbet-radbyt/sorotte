@@ -98,6 +98,87 @@ fn relative_edits_and_undo_wait_for_the_admitted_seek_and_preserve_history() {
 }
 
 #[test]
+fn delayed_periodic_counters_cannot_release_a_seek_or_its_queued_successor() {
+    for revision in [33, 34] {
+        for queue_next in [false, true] {
+            let mut f = SeekFixture::new();
+            f.seek();
+            f.queue_observation(true, 11.);
+            f.runtime.drain_player_transport_coordination(1.2).unwrap();
+            f.runtime.player.commands.clear();
+            // A delayed heartbeat from the previous command can reuse the
+            // same client counter. It can also be followed by a plain clock.
+            let mut clock = StatePayload::new()
+                .with_playstate(
+                    PlaystatePayload::new()
+                        .with_position(0.)
+                        .with_paused(true)
+                        .with_set_by("bob")
+                        .with_do_seek(false)
+                        .with_transport_revision(revision),
+                )
+                .with_ignoring_on_the_fly(
+                    IgnoringOnTheFlyPayload::new().with_client(f.seek_counter),
+                );
+            for _ in 0..3 {
+                let response = f.reconcile(clock.clone());
+                assert!(response.playstate.is_none());
+                assert_eq!(
+                    f.runtime.session.client_ignoring_on_the_fly(),
+                    f.seek_counter
+                );
+                f.runtime
+                    .run_desync_correction_if_needed(1.35, true, false, true)
+                    .unwrap();
+                clock.ignoring_on_the_fly = None;
+            }
+            assert!(
+                !f.runtime
+                    .player
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, PlayerCommand::SetPosition(_)))
+            );
+            if queue_next {
+                assert!(f.runtime.run_seek_by_offset(4.).unwrap());
+                assert!(f.runtime.deliver_queued_protocol_messages().is_empty());
+            }
+            let echo = f.echo();
+            let frames = replies(&mut f, echo);
+            let next = queued(&frames);
+            assert_eq!(next.len(), usize::from(queue_next));
+            if queue_next {
+                let p = next[0].playstate.as_ref().unwrap();
+                assert_eq!(p.position, Some(15.));
+                assert_eq!(p.transport_revision().unwrap(), Some(35));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_periodic_counter_cannot_release_a_seek_waiting_for_play_or_pause() {
+    for paused in [false, true] {
+        let mut f = SeekFixture::with_paused(!paused);
+        let change = emit_pause_mutation(&mut f, paused);
+        let mut clock = change.clone();
+        let p = clock.playstate.as_mut().unwrap();
+        p.paused = Some(!paused);
+        p.set_by = Some("bob".into());
+        f.reconcile(clock);
+        assert!(f.runtime.run_seek_to_position(8.).unwrap());
+        assert!(f.runtime.deliver_queued_protocol_messages().is_empty());
+        let frames = replies(&mut f, accept(&change));
+        let next = queued(&frames);
+        assert_eq!(next.len(), 1);
+        let seek = next[0].playstate.as_ref().unwrap();
+        assert_eq!(seek.position, Some(8.));
+        assert_eq!(seek.transport_revision().unwrap(), Some(35));
+        assert_eq!(seek.paused, Some(paused));
+    }
+}
+
+#[test]
 fn pending_seek_never_survives_a_rejection_or_lifecycle_boundary() {
     for change in [
         "counter",
@@ -303,7 +384,7 @@ fn toggle_and_relative_seek_follow_the_room_when_a_shorter_player_has_ended() {
 }
 
 #[test]
-fn terminal_skips_compare_to_room_end_before_touching_undo_or_an_outstanding_rewind() {
+fn terminal_skips_preserve_undo_until_a_rewind_is_pending() {
     let mut f = at_end();
     f.runtime.session.record_seek_origin(7.);
     for value in [20., 21., 100.] {
@@ -315,23 +396,77 @@ fn terminal_skips_compare_to_room_end_before_touching_undo_or_an_outstanding_rew
         );
     }
     assert!(f.runtime.deliver_queued_protocol_messages().is_empty());
-    assert!(f.runtime.run_seek_by_offset(-6.).unwrap());
-    assert!(!f.runtime.run_seek_to_position(35.).unwrap());
-    let rewind = f
-        .runtime
-        .deliver_queued_protocol_messages()
-        .into_iter()
-        .find_map(|m| match m {
-            ProtocolMessage::State(msg) => Some(msg.state),
-            _ => None,
-        })
+}
+
+#[test]
+fn the_active_file_can_still_bind_its_first_matching_playlist_selection_once() {
+    let mut f = SeekFixture::new();
+    let r = &mut f.runtime;
+    r.last_local_file_update = Some(LocalFileUpdate::new("episode.mkv").with_duration_seconds(20.));
+    assert!(!r.confirm_initial_playlist_selection_for_current_player());
+    r.session_mut()
+        .apply_message_json(
+            r#"{"Set":{"playlistChange":{"files":["episode.mkv"],"sorottePlaylistEpoch":1}}}"#,
+        )
         .unwrap();
-    assert_eq!(rewind.playstate.as_ref().unwrap().position, Some(14.));
-    assert!(queued(&replies(&mut f, accept(&rewind))).is_empty());
-    assert_eq!(
-        f.runtime.session.last_seek_position_before_manual_seek(),
-        Some(20.)
-    );
+    r.session_mut()
+        .apply_message_json(r#"{"Set":{"playlistIndex":{"index":0,"sorottePlaylistEpoch":2}}}"#)
+        .unwrap();
+    assert!(r.confirm_initial_playlist_selection_for_current_player());
+    assert!(!r.confirm_initial_playlist_selection_for_current_player());
+}
+
+#[test]
+fn a_pending_rewind_can_return_to_the_endpoint_only_after_admission() {
+    for mode in [
+        "relative",
+        "absolute",
+        "overshoot",
+        "undo",
+        "replace",
+        "reject",
+        "switch",
+    ] {
+        let mut f = at_end();
+        assert!(f.runtime.run_seek_by_offset(-6.).unwrap());
+        f.seek_base_revision = 35;
+        let rewind = f.take_issued_seek();
+        assert_eq!(rewind.playstate.as_ref().unwrap().position, Some(14.));
+        match mode {
+            "absolute" => assert!(f.runtime.run_seek_to_position(20.).unwrap()),
+            "overshoot" => assert!(f.runtime.run_seek_to_position(35.).unwrap()),
+            _ => assert!(f.runtime.run_seek_by_offset(6.).unwrap()),
+        }
+        assert!(!f.runtime.run_seek_by_offset(6.).unwrap());
+        match mode {
+            "undo" => assert!(f.runtime.run_undo_seek().unwrap()),
+            "replace" => assert!(f.runtime.run_seek_by_offset(-4.).unwrap()),
+            _ => (),
+        }
+        assert!(f.runtime.deliver_queued_protocol_messages().is_empty());
+        if mode == "switch" {
+            assert!(f.runtime.run_set_room("other").unwrap());
+        }
+        let mut echo = accept(&rewind);
+        if mode == "reject" {
+            echo.playstate.as_mut().unwrap().set_by = Some("bob".into());
+        }
+        let frames = replies(&mut f, echo);
+        let follow = queued(&frames);
+        if matches!(mode, "undo" | "reject" | "switch") {
+            assert!(follow.is_empty(), "{mode}");
+            continue;
+        }
+        assert_eq!(follow.len(), 1, "{mode}");
+        let p = follow[0].playstate.as_ref().unwrap();
+        assert_eq!(p.position, Some(if mode == "replace" { 16. } else { 20. }));
+        assert_eq!(p.transport_revision().unwrap(), Some(36));
+        assert!(queued(&replies(&mut f, accept(follow[0]))).is_empty());
+        assert_eq!(
+            f.runtime.session.last_seek_position_before_manual_seek(),
+            Some(if mode == "replace" { 20. } else { 14. })
+        );
+    }
 }
 
 #[test]

@@ -4352,9 +4352,90 @@ fn legacy_players_discard_unrelated_or_premature_ends_without_a_clock_guard() {
 }
 
 #[test]
-fn a_retained_offset_frame_is_revalidated_at_the_room_end_and_consumed_once() {
+fn a_load_before_readiness_can_bind_only_its_first_membership_while_active() {
+    for mode in [
+        "first",
+        "new-epoch",
+        "reconnect",
+        "room",
+        "replay",
+        "already-ended",
+        "wrong-file",
+    ] {
+        let mut r = natural_completion_eof_race_runtime();
+        let crate::ConnectionPhase::Active(caps) = &mut r.session.model.connection.phase else {
+            unreachable!()
+        };
+        caps.playlist_completion = true;
+        caps.readiness_v2 = true;
+        let frame = Some((
+            PlayerAttachmentEpoch::new(1),
+            LoadAttemptId::new(1),
+            PlayerMediaGeneration::new(1),
+        ));
+        let name = if mode == "wrong-file" {
+            "other.mkv"
+        } else {
+            "episode.mkv"
+        };
+        r.last_local_file_update = Some(LocalFileUpdate::new(name).with_duration_seconds(240.));
+        assert_eq!(r.session.local_membership_epoch(), None);
+        assert!(!r.confirm_initial_playlist_selection_for_current_player());
+        match mode {
+            "reconnect" => r.begin_protocol_connection_generation(),
+            "room" => {
+                for room in ["other", "room1"] {
+                    r.session_mut()
+                        .apply_message_json(
+                            &serde_json::json!({"Set":{"room":{"name":room}}}).to_string(),
+                        )
+                        .unwrap();
+                    assert_eq!(r.session.room(), Some(room));
+                }
+            }
+            "replay" => r.session.model.playlist.playback_reset_generation += 1,
+            "already-ended" => r.player.retained_frame = frame,
+            _ => (),
+        }
+        r.session.model.readiness.canonical_snapshot = readiness_v2_session(1, 73, 0)
+            .model
+            .readiness
+            .canonical_snapshot;
+        assert_eq!(r.session.local_membership_epoch(), Some(73));
+        assert_eq!(
+            r.confirm_initial_playlist_selection_for_current_player(),
+            matches!(mode, "first" | "new-epoch"),
+            "{mode}"
+        );
+        if mode == "new-epoch" {
+            r.session.model.readiness.canonical_snapshot = readiness_v2_session(1, 74, 0)
+                .model
+                .readiness
+                .canonical_snapshot;
+        }
+        assert!(
+            !r.confirm_initial_playlist_selection_for_current_player(),
+            "{mode}"
+        );
+        r.player.retained_frame = frame;
+        r.session_mut().apply_message_json(r#"{"State":{"playstate":{"position":242,"paused":false,"sorotteTransportRevision":9}}}"#).unwrap();
+        assert_eq!(
+            r.run_advance_playlist_after_natural_completion().unwrap(),
+            mode == "first",
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn a_retained_frame_is_revalidated_at_the_room_end_and_consumed_once() {
     for mode in [
         "current",
+        "zero",
+        "shorter",
+        "negative",
+        "paused-zero",
+        "rewind-zero",
         "early",
         "paused",
         "longer",
@@ -4388,7 +4469,11 @@ fn a_retained_offset_frame_is_revalidated_at_the_room_end_and_consumed_once() {
         };
         runtime.last_local_file_update =
             Some(LocalFileUpdate::new(name).with_duration_seconds(240.));
-        runtime.playback_coordination.local_offset_seconds = 8.;
+        runtime.playback_coordination.local_offset_seconds = match mode {
+            "zero" | "shorter" | "paused-zero" | "rewind-zero" => 0.,
+            "negative" => -2.,
+            _ => 8.,
+        };
         runtime.player.retained_frame = Some((epoch, attempt, generation));
         let state = |p, paused, revision| {
             serde_json::json!({"State": {"playstate": {
@@ -4417,12 +4502,17 @@ fn a_retained_offset_frame_is_revalidated_at_the_room_end_and_consumed_once() {
         assert!(!runtime.has_pending_natural_playback_completion());
         let position = match mode {
             "early" => 238.,
-            "seek" => 12.,
+            "seek" | "rewind-zero" => 12.,
+            "shorter" | "negative" => 242.,
             _ => 240.,
         };
         runtime
             .session_mut()
-            .apply_message_json(&state(position, mode == "paused", 9))
+            .apply_message_json(&state(
+                position,
+                matches!(mode, "paused" | "paused-zero"),
+                9,
+            ))
             .unwrap();
         match mode {
             "longer" => {
@@ -4451,7 +4541,7 @@ fn a_retained_offset_frame_is_revalidated_at_the_room_end_and_consumed_once() {
                     .canonical_snapshot;
                 assert_eq!(runtime.session.local_membership_epoch(), Some(73));
             }
-            "offset" => runtime.playback_coordination.local_offset_seconds = 0.,
+            "offset" => runtime.playback_coordination.local_offset_seconds = -2.,
             "missing" => runtime.player.retained_frame = None,
             "attachment" => {
                 runtime.player.retained_frame =
@@ -4471,16 +4561,17 @@ fn a_retained_offset_frame_is_revalidated_at_the_room_end_and_consumed_once() {
             "gap" => runtime.playback_coordination.awaiting_ordered_snapshot = true,
             _ => (),
         }
+        let completed = matches!(mode, "current" | "zero" | "shorter" | "negative");
         assert_eq!(
             runtime
                 .run_advance_playlist_after_natural_completion()
                 .unwrap(),
-            mode == "current",
+            completed,
             "{mode}"
         );
         assert_eq!(
             runtime.session.submitted_playback_end(),
-            (mode == "current").then_some(240.)
+            completed.then_some(240.)
         );
         assert!(
             !runtime

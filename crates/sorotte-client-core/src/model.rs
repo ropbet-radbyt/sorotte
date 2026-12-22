@@ -56,6 +56,8 @@ pub struct ServerCapabilities {
 #[derive(Debug, Default)]
 pub struct RoomState {
     pub(crate) name: Option<String>,
+    /// Identifies a local join even before the first readiness snapshot.
+    pub(crate) join_generation: u64,
     pub(crate) users: BTreeMap<String, ClientUserView>,
     pub(crate) file_endpoint_revision: u64,
     pub(crate) file_hosts: BTreeMap<String, sorotte_protocol::file_privacy::FilePublication>,

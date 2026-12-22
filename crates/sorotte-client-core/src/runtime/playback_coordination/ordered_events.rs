@@ -14,6 +14,7 @@ pub(in crate::runtime) struct OrderedCompletionSelection {
     playlist_revision: Option<u64>,
     selection_revision: Option<u64>,
     playback_reset_generation: u64,
+    join_generation: u64,
     membership_epoch: Option<u64>,
     index: Option<i64>,
     target_is_unique: bool,
@@ -58,6 +59,7 @@ impl OrderedCompletionSelection {
             playlist_revision: playlist.map(|playlist| playlist.revision),
             selection_revision: session.current_room_playlist_selection_revision(),
             playback_reset_generation: session.playlist_playback_reset_generation(),
+            join_generation: session.model.room.join_generation,
             membership_epoch: session.local_membership_epoch(),
             index,
             target_is_unique: target.zip(playlist).is_some_and(|(target, playlist)| {
@@ -1002,13 +1004,14 @@ where
     P: PlayerAdapter,
     C: ClientEffectSink,
 {
-    /// A positive offset can put a paused decoder at EOF before Play.
-    /// Recheck that physical frame on every poll instead of inventing a
-    /// natural-end event which could survive a rewind or a load change.
-    pub(in crate::runtime) fn parked_offset_end(&self) -> Option<PendingNaturalPlaybackCompletion> {
+    /// Seeking a paused decoder to its last frame can leave no playing
+    /// samples before EOF. Recheck the frame and projected player target
+    /// on every poll so a rewind, shorter copy or offset change is respected.
+    pub(in crate::runtime) fn retained_frame_completion(
+        &self,
+    ) -> Option<PendingNaturalPlaybackCompletion> {
         let offset = self.local_playback_offset_seconds();
-        if offset <= 0.
-            || !self.session.server_capabilities()?.playlist_completion
+        if !self.session.server_capabilities()?.playlist_completion
             || self.session.has_pending_playlist_index_reset_intent()
             || self.session.submitted_playback_end().is_some()
             || self.session.local_can_control() != Some(true)
@@ -1033,6 +1036,7 @@ where
             || !events.attempt_owns_transport(attempt_id, media_generation)
             || events.attempts.get(&attempt_id)?.logical_ownership_revoked
             || binding.media_generation != media_generation
+            || binding.selection.join_generation != self.session.model.room.join_generation
             || binding.selection.membership_epoch != scope.membership_epoch
             || !binding.selection.matches_current(&self.session)
         {
@@ -1050,12 +1054,14 @@ where
     }
 
     /// Confirms an already-playing direct file as the first canonical
-    /// selection after the application's source-resolution check. Neither a
-    /// terminal observation nor a later selection/replay can adopt this scope.
+    /// selection after the application's source-resolution check. The first
+    /// readiness snapshot can also arrive after the load. Neither a terminal
+    /// observation nor a later selection/replay can adopt this scope.
     pub fn confirm_initial_playlist_selection_for_current_player(&mut self) -> bool {
         if !self.session.is_active()
             || self.session.has_pending_playlist_index_reset_intent()
             || self.pending_natural_playback_completion.is_some()
+            || self.player.retained_end_frame().is_some()
             || self.ordered_player_events.transport.eof_reached == SnapshotField::Known(true)
             || self.ordered_player_events.transport.phase
                 == SnapshotField::Known(sorotte_player_api::PlayerTransportPhase::Ended)
@@ -1081,9 +1087,21 @@ where
         else {
             return false;
         };
-        if binding.selection.target.is_some()
-            || (binding.selection.room.is_some() && binding.selection.room != current.room)
-        {
+        if binding.selection.target.is_some() {
+            // Complete only the missing epoch on the exact same join and
+            // occurrence. Never replace an epoch or rebind at completion.
+            if binding.selection.membership_epoch.is_some() || current.membership_epoch.is_none() {
+                return false;
+            }
+            let mut initial = current;
+            let membership = initial.membership_epoch.take();
+            if binding.selection != initial {
+                return false;
+            }
+            binding.selection.membership_epoch = membership;
+            return true;
+        }
+        if binding.selection.room.is_some() && binding.selection.room != current.room {
             return false;
         }
         binding.selection = current;

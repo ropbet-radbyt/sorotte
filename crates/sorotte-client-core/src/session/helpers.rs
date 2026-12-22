@@ -423,6 +423,7 @@ impl ClientSession {
 
     pub(super) fn update_local_room(&mut self, room_name: String) {
         if self.model.room.name.as_deref() != Some(room_name.as_str()) {
+            self.model.room.join_generation = self.model.room.join_generation.wrapping_add(1);
             self.model.room.file_hosts.clear();
             self.model.room.file_endpoint_revision = 0;
             // Transport revisions are monotonic only inside one room

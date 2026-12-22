@@ -258,7 +258,7 @@ where
 
     fn run_state_sync_reconcile_with_inbound_state_with_local_state_change_override(
         &mut self,
-        inbound_state: ClientStateUpdate,
+        mut inbound_state: ClientStateUpdate,
         client_latency_calculation: f64,
         client_rtt: f64,
         dont_slow_down_with_me: bool,
@@ -272,6 +272,7 @@ where
         self.control.activate_protocol_connection_generation();
         let player_projection_is_current =
             self.refresh_player_projection_before_state_sync(clocks.response_at_seconds);
+        inbound_state.discard_periodic_transport_ack(self.waiting_command());
         let local_transport_echo = self
             .playback_coordination
             .capture_local_transport_echo(&self.session, &inbound_state);
