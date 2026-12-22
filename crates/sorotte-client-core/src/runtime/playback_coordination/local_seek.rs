@@ -238,9 +238,11 @@ impl RuntimePlaybackCoordination {
         // playing trajectory. Retain this anchor in room coordinates through
         // local offset changes, until their physical seek is also observed.
         if observation.media_generation == seek.local_media_generation
-            && seek
-                .position_observation_fence
-                .is_some_and(|fence| observation.observed_at_seconds > fence)
+            // Start at the pre-seek sample and only advance the anchor. A
+            // newly delivered snapshot may carry an older capture time.
+            && self.unacknowledged_local_seek_position.is_some_and(|anchor| {
+                observation.observed_at_seconds > anchor.last_actual_position_observed_at_seconds
+            })
             && self
                 .latest_observation
                 .as_ref()

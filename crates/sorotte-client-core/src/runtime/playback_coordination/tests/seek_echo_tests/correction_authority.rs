@@ -163,6 +163,36 @@ fn correction_authority_expires_when_room_revision_or_identity_changes() {
 }
 
 #[test]
+fn a_paused_seek_needs_a_strictly_newer_off_target_sample_to_repair() {
+    // Adapter sequence orders delivery, but multiple samples can share a
+    // timestamp. An older or simultaneous frame cannot prove displacement.
+    for observed_ms in [1099, 1100, 1101] {
+        for position in [0., 11.] {
+            let mut f = SeekFixture::new();
+            f.seek();
+            f.queue_observation_at(true, 11., 1100);
+            f.runtime.drain_player_transport_coordination(1.1).unwrap();
+            if observed_ms < 1100 {
+                // Receiving another matching snapshot from even earlier must
+                // not move the confirmation time backwards.
+                f.queue_observation_at(true, 11., 1098);
+                f.runtime.drain_player_transport_coordination(1.15).unwrap();
+            }
+            f.queue_observation_at(true, position, observed_ms);
+            f.runtime.drain_player_transport_coordination(1.2).unwrap();
+            f.reconcile(f.echo());
+            assert_eq!(
+                f.runtime
+                    .playback_coordination
+                    .local_seek_correction_is_current(&f.runtime.session),
+                observed_ms == 1101 && position == 0.,
+                "sample at {observed_ms} ms, position {position}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_paused_receipt_repairs_a_settled_rollback_once_without_another_room_seek() {
     for mode in [
         "rollback",
