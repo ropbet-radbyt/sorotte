@@ -1662,6 +1662,7 @@ impl ServerRuntime {
             .room_password_provider
             .is_controlled_room_name(room_name);
         let current_transport_revision = self.transport_authority_revision_for_room(room_name);
+        let frozen_position = self.room_playback_states.get(room_name).map(|r| r.position);
         let mut slowest: Option<(String, f64, u64)> = None;
         for (client_id, session) in &self.sessions {
             if session.room != room_name || self.playback_barrier_fenced_clients.contains(client_id)
@@ -1678,6 +1679,18 @@ impl ServerRuntime {
                 .client_playback_states
                 .get(client_id)
                 .and_then(|state| {
+                    // A paused revision can move only through an accepted
+                    // control. A returning player must first demonstrate the
+                    // destination clock before it can slow a playing room.
+                    // Legacy Syncplay peers never report revisions.
+                    if self.client_state_counters.get(client_id).is_some_and(|c| {
+                        c.revisioned_playback
+                            && ((room_paused && state.position != frozen_position)
+                                || c.awaiting_room_alignment
+                                || state.transport_revision.is_none())
+                    }) {
+                        return None;
+                    }
                     if state.transport_revision.is_some()
                         && state.transport_revision != current_transport_revision
                     {

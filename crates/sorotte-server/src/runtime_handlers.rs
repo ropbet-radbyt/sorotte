@@ -1370,17 +1370,23 @@ impl ServerRuntime {
                         previous_ready,
                     );
                     self.assign_room_join_order(client_id);
-                    self.seed_client_playback_state(
-                        client_id,
-                        new_room_should_seed_position.then_some(room_playback.position),
-                        now_seconds,
-                    );
                     let left_file = session.file.is_some();
                     session.room = new_room_name;
                     session.file_evidence = None;
                     let carried = session.file.clone();
                     self.observe_file_publication(&mut session, carried.as_ref());
                     self.sessions.insert(client_id.to_owned(), session.clone());
+                    // Seeding reads the session's revision. Install the new
+                    // membership first, even when both revisions happen to match.
+                    self.seed_client_playback_state(
+                        client_id,
+                        new_room_should_seed_position.then_some(room_playback.position),
+                        now_seconds,
+                    );
+                    self.client_state_counters
+                        .entry(client_id.to_owned())
+                        .or_default()
+                        .awaiting_room_alignment = true;
                     let end_changed = self.reconcile_playback_end(&session.room);
                     emit_server_lifecycle_transition(
                         "PLAYLIST-LOSE-AUTHORITY-001",
@@ -2369,6 +2375,15 @@ impl ServerRuntime {
         if let Some(extension) = state.participant_status.take()
             && let Some(report) = extension.report
         {
+            if report
+                .playback_scope
+                .as_ref()
+                .and_then(|s| s.transport_revision)
+                .is_some()
+                && let Some(counters) = self.client_state_counters.get_mut(client_id)
+            {
+                counters.revisioned_playback = true;
+            }
             self.retain_participant_status_report(client_id, &session, report);
         }
         self.persist_occupied_room_activity_if_due_at(&session.room, self.current_time_seconds())?;
@@ -2597,6 +2612,17 @@ impl ServerRuntime {
         // slowest-player reconciliation move the frozen room before the
         // matching readiness intent has even been accepted.
         if !awaiting_intent || !revisioned_control {
+            if let Some(counters) = self.client_state_counters.get_mut(client_id) {
+                counters.revisioned_playback |= playstate.transport_revision.is_some();
+                if playstate.transport_revision.is_some()
+                    && playback_sample_position.is_some_and(|position| {
+                        (position - room_state_before.position).abs()
+                            <= sorotte_protocol::SEEK_THRESHOLD_SECONDS
+                    })
+                {
+                    counters.awaiting_room_alignment = false;
+                }
+            }
             self.record_client_playback_state_sample(
                 client_id,
                 playback_sample_position,

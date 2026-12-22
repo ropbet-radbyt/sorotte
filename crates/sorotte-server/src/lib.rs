@@ -919,6 +919,10 @@ impl ClientPlaybackState {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 struct ClientStateCounters {
+    // A client can report an old decoder position after acknowledging a
+    // forced clock. Keep revision support across switches on this connection.
+    revisioned_playback: bool,
+    awaiting_room_alignment: bool,
     server_ignoring_on_the_fly: u32,
     pending_client_ignoring_on_the_fly: Option<u32>,
     pending_client_latency_calculation: Option<f64>,
