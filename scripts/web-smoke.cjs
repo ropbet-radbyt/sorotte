@@ -141,6 +141,11 @@ async function viewer(url, name, width, roomName = "Screening", record) {
     });
     await page.goto(url);
     if (name === "Alice") {
+        // Wait for the join screen to paint before asking headless Chromium
+        // for its first screenshot. Navigation can finish before a frame exists.
+        await page.locator("#room").waitFor();
+        await page.evaluate(() => new Promise(resolve =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
         await page.screenshot({ path: path.join(output, "join.png") });
         await page.fill("#room", roomName);
     }
@@ -2058,28 +2063,37 @@ async function roomFixture(url, web, tcp) {
         clock.paused && clock.sorottePlaylistEnded && clock.position === 50);
     console.log("Sole mpv player held at its last frame passed Undo, toggle, rejoining and completion.");
 
-    // Keep the remote in the original room. A first return must load
-    // another row. The next two returns retain that same physical file.
-    desktop.stdin.write("offset 0\nseek 10\n");
+    // Use a fresh room. Replacing a previous coordinated-start barrier
+    // legitimately changes the transport revision even with no user seek.
+    const watching = await newPage({ viewport: { width: 1350, height: 850 } });
+    await watching.goto(new URL("/#room=Returning", controller.url()).href);
+    await watching.fill("#name", "Watching");
+    await watching.click("#connect");
+    await watching.waitForSelector("#session");
+    await watching.setInputFiles("#file", [video, next]);
+    await watching.waitForSelector("#toggle:enabled");
+    await controller.fill("#message", "/room Returning");
+    await controller.press("#message", "Enter");
+    await controller.locator("#roomTitle").getByText("Returning").waitFor();
+    await controller.locator("#items button").nth(1).waitFor();
+    desktop.stdin.write("offset 0\nroom Returning\n");
+    await member.filter({hasText: "test.webm"}).waitFor();
+    await controller.fill("#message", "/seek 10");
+    await controller.press("#message", "Enter");
     await until("old desktop clock", async () => clock.paused && clock.position === 10 &&
-        Math.abs(await mpvTime() - 10) < 0.3);
+        Math.abs(await mpvTime() - 10) < 0.3 && Math.abs(await time(watching) - 10) < 0.3);
     const leaveRoom = async () => {
         desktop.stdin.write("room Away\n");
         await until("desktop left", async () => await member.count() === 0);
     };
     const returnToRoom = async () => {
-        desktop.stdin.write("room Screening\n");
+        desktop.stdin.write("room Returning\n");
         await member.filter({hasText: "Next.webm"}).waitFor();
     };
     await leaveRoom();
     await controller.locator("#items button").nth(1).click();
     await until("remote changed row while desktop was away", () => clock.paused && clock.position === 0);
-    const watching = await newPage({ viewport: {width: 1350, height: 850} });
-    await watching.goto(controller.url());
-    await watching.fill("#name", "Watching");
-    await watching.click("#connect");
-    await watching.waitForSelector('#items button[aria-current="true"]');
-    await watching.setInputFiles("#file", next);
+    await until("watcher loaded the new row", async () => await watching.innerText("#title") === "Next.webm");
     await watching.waitForSelector("#toggle:enabled");
     await controller.waitForSelector("#toggle:enabled");
     await controller.fill("#message", "/seek 32");
