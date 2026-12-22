@@ -1918,7 +1918,23 @@ async function roomFixture(url, web, tcp) {
     assert(await mpvPaused());
     await alice.click("#toggle");
     await atEnd();
+    // A redundant Pause can change the readiness owner. A forward skip
+    // cannot rewind the room, or turn a confirmed finish into a plain pause.
+    const endedAt = room.received;
+    desktop.stdin.write("pause\nseek +10\n");
+    await until("still at a confirmed end", async () => {
+        assert(room.sorottePlaylistEnded && room.paused && room.position >= 49.9);
+        return room.received > endedAt;
+    });
+    desktop.stdin.write("offset -3\n");
+    await until("personal offset applied at the finish", async () => Math.abs(await mpvTime() - 47) < 0.4);
     desktop.stdin.write("play\n");
+    await until("negative offset holds the first frame", async () =>
+        !room.paused && await time(alice) > 0.6 && await time(alice) < 2.8 &&
+        await mpvPaused() && await mpvTime() < 0.2);
+    await until("negative offset released on room time", async () =>
+        !await mpvPaused() && await mpvTime() > 0.6 && Math.abs(await time(alice) - await mpvTime() - 3) < 0.5);
+    desktop.stdin.write("offset 0\n");
     await playingTogether("CLI replay after a second mpv finish", [alice]);
     assert(await mpvTime() < 10);
     await alice.click("#toggle");
