@@ -1983,7 +1983,45 @@ async function roomFixture(url, web, tcp) {
         await alice.innerText("#title") === "Last.webm" && await command("get_property", "filename") === "Last.webm");
     console.log("Mixed browser and mpv completion passed.");
     await bob.close();
+
+    // A player already parked on the last frame can be the only one left
+    // to confirm the finish. Observe the server independently of mpv.
+    const controller = await newPage({ viewport: { width: 1350, height: 850 } });
+    let clock;
+    controller.on("websocket", ws => ws.on("framereceived", ({ payload }) => {
+        const state = JSON.parse(payload).State?.playstate;
+        if (state) clock = state;
+    }));
+    await controller.goto(alice.url());
+    await controller.fill("#name", "Controller");
+    await controller.check("#remoteOnly");
+    await controller.click("#connect");
+    await controller.waitForSelector("#toggle:enabled");
     await alice.close();
+    await until("only mpv and the remote", async () => await controller.locator("#people li").count() === 2);
+    desktop.stdin.write("pause\noffset 0\n");
+    await until("last item paused", async () => clock?.paused && await mpvPaused());
+    await controller.fill("#message", "/seek 46");
+    await controller.press("#message", "Enter");
+    await until("room at 46", async () => clock.position === 46 && Math.abs(await mpvTime() - 46) < 0.3);
+    desktop.stdin.write("offset 8\n");
+    await until("last frame before Play", async () => await mpvTime() > 49.8 && await mpvPaused());
+    desktop.stdin.write("seek 21\n");
+    await until("desktop rewind", async () => clock.position === 21 && Math.abs(await mpvTime() - 29) < 0.3);
+    desktop.stdin.write("undo\n");
+    await until("Undo restored room time", async () => clock.position === 46 && await mpvTime() > 49.8);
+    await controller.click("#toggle");
+    await until("mpv waiting before room end", async () => !clock.paused &&
+        clock.position < 49 && await command("get_property", "eof-reached"));
+    desktop.stdin.write("p\n");
+    await until("toggle pauses the room", () => clock.paused && clock.position >= 46 && clock.position < 50);
+    await controller.click("#toggle");
+    await until("room resumed", () => !clock.paused);
+    desktop.stdin.write("offset 11\n");
+    await until("sole player confirmed the finish", () =>
+        clock.paused && clock.sorottePlaylistEnded && Math.abs(clock.position - 50) < 0.1);
+    await controller.close();
+    console.log("Sole mpv player held at its last frame passed Undo, toggle and completion.");
     desktop.kill();
     ipc.destroy();
     assert.deepEqual(errors, []);
