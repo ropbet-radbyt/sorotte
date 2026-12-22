@@ -629,6 +629,7 @@ fn participant_status_adopted_generation_requires_matching_logical_media() {
     );
     coordination.desired_fingerprint = Some(RoomDesiredFingerprint {
         selection_held: false,
+        offset_held: false,
         paused: false,
         position_seconds: 0.0,
         do_seek: false,
@@ -4355,7 +4356,7 @@ fn scoped_native_eof_waits_for_room_time_and_rechecks_a_late_copy_or_seek() {
                 unreachable!()
             };
             caps.playlist_completion = true;
-            runtime.local_playback_offset_seconds = 10.;
+            runtime.playback_coordination.local_offset_seconds = 10.;
             let clock = |position, revision| {
                 serde_json::json!({"State":{"playstate":{
                 "position":position,"paused":false,"doSeek":revision!=7,"sorotteTransportRevision":revision}}}).to_string()
@@ -4769,7 +4770,7 @@ fn natural_completion_retains_legacy_unconditional_index_compatibility_without_e
 fn final_no_loop_natural_completion_publishes_one_bounded_terminal_pause() {
     for offset in [-10.0, 0.0, 10.0] {
         let mut runtime = natural_completion_playlist_runtime(2, "episode3.mkv");
-        runtime.local_playback_offset_seconds = offset;
+        runtime.playback_coordination.local_offset_seconds = offset;
         runtime
         .session_mut()
         .apply_message_json(

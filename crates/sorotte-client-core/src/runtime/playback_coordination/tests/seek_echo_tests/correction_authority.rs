@@ -82,7 +82,7 @@ fn captured_correction_requires_unchanged_intent_scope_and_admitted_room_state()
         admit(&mut fixture, reply);
         match change {
             "none" => {}
-            "new-seek" => assert!(fixture.runtime.run_seek_to_position(12.0).unwrap()),
+            "new-seek" => assert!(fixture.runtime.dispatch_room_seek(Some(12.0)).unwrap()),
             "username" => fixture
                 .runtime
                 .session_mut()

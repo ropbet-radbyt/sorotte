@@ -27,6 +27,9 @@ impl ClientSession {
         &mut self,
         target_position: f64,
     ) -> Vec<ClientRuntimeAction> {
+        if self.redundant_end_seek(target_position) {
+            return Vec::new();
+        }
         let previous_position = self.manual_seek_position().unwrap_or(0.0);
         self.runtime_actions_for_local_seek_with_previous_position(
             target_position,
@@ -58,7 +61,7 @@ impl ClientSession {
         actions
     }
 
-    pub(super) fn record_seek_origin(&mut self, position: f64) {
+    pub(crate) fn record_seek_origin(&mut self, position: f64) {
         self.model.playlist.last_seek_position_before_manual_seek = Some(position);
     }
 
@@ -118,7 +121,7 @@ impl ClientSession {
         position
     }
 
-    pub(super) fn local_transport_state(
+    pub(crate) fn local_transport_state(
         &mut self,
         position: f64,
         paused: bool,
@@ -139,11 +142,27 @@ impl ClientSession {
             )
     }
 
+    /// A shorter alternate copy cannot turn a forward gesture into
+    /// a rewind. Classify against the accepted endpoint before clamping.
+    pub(crate) fn redundant_end_seek(&self, position: f64) -> bool {
+        self.confirmed_playback_end()
+            && self
+                .current_room_playstate()
+                .and_then(|p| p.position)
+                .is_some_and(|end| position >= end)
+    }
+
     /// Bound room-time commands using the selection, independently of the
     /// local decoder. Physical scrubbing and seek undo retain their own time.
     pub fn room_seek_target(&self, position: f64) -> f64 {
         if !position.is_finite() {
             return position;
+        }
+        if self.redundant_end_seek(position) {
+            return self
+                .current_room_playstate()
+                .and_then(|p| p.position)
+                .unwrap_or(position);
         }
         position.clamp(
             0.,
@@ -169,6 +188,9 @@ impl ClientSession {
     }
 
     fn manual_seek_position(&self) -> Option<f64> {
+        if self.confirmed_playback_end() {
+            return self.current_room_playstate().and_then(|p| p.position);
+        }
         self.model.playback.local_position.or_else(|| {
             self.current_room_playstate()
                 .and_then(|playstate| playstate.position)

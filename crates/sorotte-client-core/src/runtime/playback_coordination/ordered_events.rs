@@ -1481,7 +1481,7 @@ where
                                     .and_then(|file| file.duration_seconds)
                                     .filter(|duration| duration.is_finite() && *duration >= 0.0)
                                     .map(|duration| {
-                                        (duration - self.local_playback_offset_seconds).max(0.0)
+                                        (duration - self.local_playback_offset_seconds()).max(0.0)
                                     }),
                             });
                     } else {

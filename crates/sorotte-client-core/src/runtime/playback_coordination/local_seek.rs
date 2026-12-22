@@ -21,6 +21,7 @@ impl RuntimePlaybackCoordination {
 
     fn retire_local_transport_echo(&mut self) {
         self.pending_local_transport_echo = None;
+        self.pending_commands = None;
         if let Some(intent) = self.pending_local_pause_intent.as_mut() {
             intent.preceding_local_transport = None;
         }
@@ -113,7 +114,7 @@ impl RuntimePlaybackCoordination {
         // setBy alone cannot prove the player already moved. Both a
         // corrected seek and a server-confirmed replay need a physical
         // seek, even when this client is the named controller.
-        if corrected || !candidate.seek.seek_already_applied {
+        if corrected || !candidate.seek.position_already_applied {
             self.local_seek_to_apply = Some((candidate.seek, candidate.revision));
         }
     }
@@ -142,7 +143,7 @@ impl RuntimePlaybackCoordination {
         &mut self,
         session: &ClientSession,
         state: &StatePayload,
-        seek_already_applied: bool,
+        position_already_applied: bool,
     ) {
         let (Some(room), Some(username), Some(local_media_generation), Some(receipt)) = (
             session.room(),
@@ -181,7 +182,7 @@ impl RuntimePlaybackCoordination {
             local_media_generation,
             connection_generation: self.connection_generation,
             receipt,
-            seek_already_applied,
+            position_already_applied,
             position_observation_fence: self
                 .latest_position_observation
                 .map(|position| position.last_actual_position_observed_at_seconds),
@@ -214,6 +215,9 @@ impl RuntimePlaybackCoordination {
                         position
                     });
             }
+            self.pending_commands = Some(crate::session::PendingTransport::new(
+                session, receipt, None,
+            ));
             self.pending_local_transport_echo = Some(predecessor);
         }
     }
@@ -315,17 +319,14 @@ impl RuntimePlaybackCoordination {
         &mut self,
         session: &ClientSession,
         candidate: Option<LocalTransportEchoCandidate>,
-    ) {
-        let Some(LocalTransportEchoCandidate {
+    ) -> Option<crate::session::PendingTransport> {
+        let LocalTransportEchoCandidate {
             predecessor,
             matching_client_counter,
             receipt,
-        }) = candidate
-        else {
-            return;
-        };
+        } = candidate?;
         if self.pending_local_transport_echo.as_ref() != Some(&predecessor) {
-            return;
+            return None;
         }
         let scope_matches = self.local_transport_scope_matches(&predecessor, session);
         if scope_matches
@@ -333,7 +334,7 @@ impl RuntimePlaybackCoordination {
         {
             // In particular, a matching client counter without an accepted
             // playstate is not an acknowledgement of the command's authority.
-            return;
+            return None;
         }
         self.pending_local_transport_echo = None;
         // Both Session reconciliation paths require a complete position and
@@ -343,6 +344,16 @@ impl RuntimePlaybackCoordination {
         let admitted = matching_client_counter
             && scope_matches
             && receipt.is_some_and(|r| r.admitted(session));
+        let commands = self.pending_commands.take().filter(|_| admitted);
+        // A queued pause freezes the room at the accepted clock. The
+        // decoder can already be a round trip ahead of that frame.
+        if admitted
+            && predecessor.receipt.paused
+            && !predecessor.position_already_applied
+            && let Some(revision) = session.current_room_transport_revision()
+        {
+            self.local_seek_to_apply = Some((predecessor.clone(), revision));
+        }
         let authorized = self
             .pending_local_pause_intent
             .as_ref()
@@ -363,12 +374,12 @@ impl RuntimePlaybackCoordination {
                         })
             });
         let Some(intent) = self.pending_local_pause_intent.as_mut() else {
-            return;
+            return commands;
         };
         let matching_predecessor =
             intent.preceding_local_transport.take().as_ref() == Some(&predecessor);
         if !matching_predecessor || !admitted || !authorized {
-            return;
+            return commands;
         }
         intent.base_transport_revision = session.current_room_transport_revision();
         intent.last_canonical_playstate_updated_at_seconds = session
@@ -379,6 +390,7 @@ impl RuntimePlaybackCoordination {
             .copied();
         intent.mismatching_canonical_playstate_updates = 0;
         intent.first_mismatching_canonical_playstate_at_seconds = None;
+        commands
     }
 }
 
@@ -389,7 +401,7 @@ pub(crate) struct PendingLocalTransportEcho {
     local_media_generation: u64,
     connection_generation: u64,
     pub(super) receipt: TransportReceipt,
-    seek_already_applied: bool,
+    pub(super) position_already_applied: bool,
     position_observation_fence: Option<f64>,
 }
 

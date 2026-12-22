@@ -90,7 +90,10 @@ where
                 self.playback_coordination.record_emitted_local_transport(
                     &self.session,
                     &state,
-                    false,
+                    !state
+                        .playstate
+                        .as_ref()
+                        .is_some_and(|p| p.do_seek == Some(true)),
                 );
                 // Advisory status must retain its independent coalescing and
                 // cancellation rules across room/media changes. Never freeze
@@ -145,6 +148,7 @@ where
         // neither room clock samples nor implicit seeks. Keep deliberate
         // Play/Pause available at the accepted room position.
         if self.pending_natural_playback_completion.is_some()
+            || self.holding_first_frame(now_seconds)
             || self.awaiting_local_offset_position(now_seconds)
         {
             return has_local_pause_mutation_intent
@@ -290,7 +294,12 @@ where
                 inbound_transport_revision,
                 inbound_do_seek,
             );
-        let local_playback = player_projection_is_current.then(|| {
+        // A readiness correction can still carry the frozen clock while
+        // the original Seek is being paired with its Play intent. Reply
+        // without resending that seek against an about-to-expire revision.
+        let awaiting_seek =
+            !inbound_do_seek && self.waiting_for_transport_receipt(inbound_transport_revision);
+        let local_playback = (player_projection_is_current && !awaiting_seek).then(|| {
             (
                 self.outbound_state_sync_position_seconds_for_pause_mutation(
                     clocks.response_at_seconds,
@@ -300,47 +309,45 @@ where
                 self.session.model.playback.local_paused,
             )
         });
-        let Some((Some(local_position), Some(local_paused))) = local_playback else {
-            let outbound_state = self.session.reconcile_ping_only_state_response(
-                inbound_state,
-                client_latency_calculation,
-                client_rtt,
-                clocks.received_at_seconds,
-            );
-            self.playback_coordination
-                .finish_local_transport_echo(&self.session, local_transport_echo);
-            self.playback_coordination
-                .finish_local_seek_correction(&self.session, seek_correction);
-            return self.queue_connection_scoped_state_with_participant_status(
-                outbound_state,
-                true,
-                clocks.response_at_seconds,
-            );
-        };
-
-        let outbound_state = self
-            .session
-            .reconcile_normalized_state_and_build_response_with_local_state_change_override(
-                inbound_state,
-                local_position,
-                local_paused,
-                client_latency_calculation,
-                client_rtt,
-                crate::session::StateReconcileContext {
-                    local_state_change_global_playstate,
-                    local_pause_mutation_intent,
-                    received_at_seconds: clocks.received_at_seconds,
-                },
-            );
-        self.playback_coordination
+        let outbound_state =
+            if let Some((Some(local_position), Some(local_paused))) = local_playback {
+                self.session
+                    .reconcile_normalized_state_and_build_response_with_local_state_change_override(
+                        inbound_state,
+                        local_position,
+                        local_paused,
+                        client_latency_calculation,
+                        client_rtt,
+                        crate::session::StateReconcileContext {
+                            local_state_change_global_playstate,
+                            local_pause_mutation_intent,
+                            received_at_seconds: clocks.received_at_seconds,
+                        },
+                    )
+            } else {
+                self.session.reconcile_ping_only_state_response(
+                    inbound_state,
+                    client_latency_calculation,
+                    client_rtt,
+                    clocks.received_at_seconds,
+                )
+            };
+        let admitted = self
+            .playback_coordination
             .finish_local_transport_echo(&self.session, local_transport_echo);
         self.playback_coordination
             .finish_local_seek_correction(&self.session, seek_correction);
-        self.queue_connection_scoped_state_with_participant_status(
+        // The server must see the acknowledgement before the next command,
+        // including when there was no fresh player sample for this reply.
+        let queued = self.queue_connection_scoped_state_with_participant_status(
             outbound_state,
             true,
             clocks.response_at_seconds,
-        )
+        );
+        if queued && let Some(commands) = admitted {
+            self.apply_transport_followup(commands, clocks.response_at_seconds);
+        }
+        queued
     }
 
     pub(crate) fn adjusted_inbound_playstate_for_local_state_change_with_ping(
@@ -393,14 +400,19 @@ where
             .playback_coordination
             .active_local_pause_state_mutation_intent(&self.session);
 
-        let outbound_state = if let (Some(local_position), Some(local_paused)) = (
-            self.outbound_state_sync_position_seconds_for_pause_mutation(
-                now_seconds,
-                dont_slow_down_with_me,
-                local_pause_mutation_intent.is_some(),
-            ),
-            self.session.model.playback.local_paused,
-        ) {
+        let position =
+            if self.waiting_for_transport_receipt(self.session.current_room_transport_revision()) {
+                None
+            } else {
+                self.outbound_state_sync_position_seconds_for_pause_mutation(
+                    now_seconds,
+                    dont_slow_down_with_me,
+                    local_pause_mutation_intent.is_some(),
+                )
+            };
+        let outbound_state = if let (Some(local_position), Some(local_paused)) =
+            (position, self.session.model.playback.local_paused)
+        {
             self.session
                 .reconcile_state_and_build_response_at_with_pause_mutation_intent(
                     StatePayload::new(),

@@ -741,7 +741,6 @@ where
             session,
             player,
             control,
-            local_playback_offset_seconds: 0.0,
             ping_metrics: ClientPingMetrics::default(),
             pending_player_playback_telemetry_updates: EffectOutbox::default(),
             pending_ordered_local_file_updates: EffectOutbox::default(),
@@ -1012,6 +1011,11 @@ where
                     // media, connection generation, and controller authority.
                     self.playback_coordination
                         .stage_local_pause_intent(paused, &self.session);
+                    if !paused && self.holding_first_frame(unix_wall_clock_time_seconds()) {
+                        // Publish Play at room time without starting a
+                        // decoder whose first frame is still in the future.
+                        return Ok(());
+                    }
                 }
                 let result = self.execute_causal_pause_command(
                     paused,

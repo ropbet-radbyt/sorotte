@@ -2,6 +2,7 @@ use super::*;
 
 mod offset_progress;
 
+mod command_sequences;
 mod correction_authority;
 mod local_offset;
 mod room_play;
@@ -730,6 +731,10 @@ impl SeekFixture {
             .current_room_transport_revision()
             .unwrap();
         assert!(self.runtime.run_seek_to_position(11.0).unwrap());
+        self.take_issued_seek()
+    }
+
+    fn take_issued_seek(&mut self) -> StatePayload {
         let state = self
             .runtime
             .deliver_queued_protocol_messages()
@@ -839,7 +844,12 @@ fn later_seek_with_a_new_counter_delivers_its_own_following_play() {
     fixture.seek();
     let first_counter = fixture.seek_counter;
     fixture.queue_observation(true, 11.0);
-    fixture.play_after_seek();
+    // Exercise the wire counter guard independently of the command queue.
+    // Normal successive commands now wait for admission (covered below).
+    assert!(fixture.runtime.dispatch_room_seek(Some(11.)).unwrap());
+    fixture.take_issued_seek();
+    fixture.queue_observation(true, 11.);
+    assert!(fixture.runtime.run_set_paused(false).unwrap());
     assert_eq!(fixture.seek_counter, first_counter + 1);
     assert_eq!(fixture.seek_base_revision, 34);
     fixture.queue_observation(false, 11.1);
@@ -1489,7 +1499,9 @@ fn later_seek_and_failed_player_dispatch_cannot_reuse_an_older_echo() {
         fixture.play_after_seek();
         let old_echo = fixture.echo();
         fixture.runtime.player.reject_seek_commands = fail_player;
-        let result = fixture.runtime.run_seek_to_position(12.0);
+        // An already-dispatched superseding seek is distinct from a
+        // follow-up still waiting for the first seek to be acknowledged.
+        let result = fixture.runtime.dispatch_room_seek(Some(12.0));
         assert_eq!(result.is_err(), fail_player);
         fixture.runtime.player.reject_seek_commands = false;
         fixture.reconcile(old_echo);

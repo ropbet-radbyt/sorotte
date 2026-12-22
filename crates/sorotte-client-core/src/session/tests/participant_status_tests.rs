@@ -28,6 +28,33 @@ fn bob_status_state(revision: u64, report_age_ms: u64, phase: &str) -> String {
 }
 
 #[test]
+fn participant_status_with_a_rejected_transport_cannot_authorize_a_followup() {
+    let session = status_session();
+    let receipt = crate::session::TransportReceipt {
+        base_revision: 4,
+        target_position: 10.,
+        is_seek: false,
+        paused: false,
+        client_counter: 1,
+    };
+    for rejected in [false, true] {
+        let mut frame: serde_json::Value =
+            serde_json::from_str(&bob_status_state(1, 0, "playing")).unwrap();
+        frame["State"]["playstate"] = serde_json::json!({
+            "position":10., "paused":false, "setBy":"alice", "doSeek":false,
+            "sorotteTransportRevision":5, "sorotteTransportRejected":rejected
+        });
+        let update = crate::inbound::normalize_client_state_payload(
+            serde_json::from_value(frame["State"].clone()).unwrap(),
+        );
+        assert_eq!(
+            update.transport_receipt(&session, receipt).is_some(),
+            !rejected
+        );
+    }
+}
+
+#[test]
 fn participant_status_does_not_grant_or_revoke_room_replay() {
     for ended in [true, false] {
         let mut session = status_session();

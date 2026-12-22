@@ -25,6 +25,10 @@ fn shift_transport_snapshot(transport: &mut PlayerTransportSnapshot, delta: f64)
 }
 
 impl RuntimePlaybackCoordination {
+    pub(super) fn before_first_frame(&self, room_position: f64) -> bool {
+        room_position + self.local_offset_seconds < 0.
+    }
+
     fn shift_local_player_timeline(&mut self, delta: f64) {
         // Ranges describe the same file. A sample taken before the move
         // cannot describe the decoder after it, even in new coordinates.
@@ -51,7 +55,7 @@ where
     C: ClientEffectSink,
 {
     pub fn local_playback_offset_seconds(&self) -> f64 {
-        self.local_playback_offset_seconds
+        self.playback_coordination.local_offset_seconds
     }
 
     /// The room coordinate used to change a local offset. An emitted seek is
@@ -80,9 +84,17 @@ where
             .unwrap_or(0.0)
     }
 
+    pub(crate) fn holding_first_frame(&self, now_seconds: f64) -> bool {
+        self.playback_coordination
+            .before_first_frame(self.local_offset_room_position_at(now_seconds))
+    }
+
     /// Convert a canonical target only at the actual player command boundary.
     pub fn player_position_for_room(&self, position_seconds: f64) -> f64 {
-        shifted_position(position_seconds, self.local_playback_offset_seconds)
+        shifted_position(
+            position_seconds,
+            self.playback_coordination.local_offset_seconds,
+        )
     }
 
     /// Apply a local synchronization offset without issuing a room seek.
@@ -97,7 +109,7 @@ where
                 "local playback offset must be finite".to_owned(),
             ));
         }
-        if offset_seconds == self.local_playback_offset_seconds {
+        if offset_seconds == self.playback_coordination.local_offset_seconds {
             return Ok(false);
         }
         // Consume preceding physical samples in their original coordinates.
@@ -150,8 +162,8 @@ where
     }
 
     pub(super) fn commit_local_offset(&mut self, offset_seconds: f64) {
-        let delta = self.local_playback_offset_seconds - offset_seconds;
-        self.local_playback_offset_seconds = offset_seconds;
+        let delta = self.playback_coordination.local_offset_seconds - offset_seconds;
+        self.playback_coordination.local_offset_seconds = offset_seconds;
         let transport = &mut self.ordered_player_events.transport;
         transport.position_seconds = SnapshotField::Unavailable;
         shift_transport_snapshot(transport, delta);
@@ -164,17 +176,20 @@ where
     }
 
     pub fn room_position_for_player(&self, position_seconds: f64) -> f64 {
-        shifted_position(position_seconds, -self.local_playback_offset_seconds)
+        shifted_position(
+            position_seconds,
+            -self.playback_coordination.local_offset_seconds,
+        )
     }
 
     pub(in crate::runtime) fn project_player_batch_to_room<'a>(
         &self,
         batch: &'a PlayerEventBatch,
     ) -> Cow<'a, PlayerEventBatch> {
-        if self.local_playback_offset_seconds == 0.0 {
+        if self.playback_coordination.local_offset_seconds == 0.0 {
             return Cow::Borrowed(batch);
         }
-        let delta = -self.local_playback_offset_seconds;
+        let delta = -self.playback_coordination.local_offset_seconds;
         let mut projected = batch.clone();
         if let Some(snapshot) = projected.authoritative_snapshot.as_mut() {
             shift_transport_snapshot(&mut snapshot.transport, delta);

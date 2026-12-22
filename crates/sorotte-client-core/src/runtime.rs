@@ -31,7 +31,6 @@ pub struct ClientRuntime<P, C> {
     session: ClientSession,
     player: P,
     control: C,
-    local_playback_offset_seconds: f64,
     pub(crate) ping_metrics: ClientPingMetrics,
     pending_player_playback_telemetry_updates: EffectOutbox<PlayerPlaybackTelemetryUpdate>,
     pending_ordered_local_file_updates: EffectOutbox<LocalFileUpdate>,

@@ -6,6 +6,7 @@ use participant_status::ParticipantStatusReportingState;
 use participant_status::*;
 mod barrier;
 mod direct;
+mod followup;
 mod local_intent;
 mod local_offset;
 mod local_seek;
@@ -147,6 +148,7 @@ pub struct PlaybackCoordinationSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 struct RoomDesiredFingerprint {
     selection_held: bool,
+    offset_held: bool,
     paused: bool,
     position_seconds: f64,
     do_seek: bool,
@@ -262,6 +264,7 @@ pub(crate) struct RuntimePlaybackCoordination {
     shared_playlist_sync_disabled: bool,
     latest_observation: Option<PlayerTransportObservation>,
     latest_position_observation: Option<LocalPositionObservation>,
+    local_offset_seconds: f64,
     awaiting_offset_position: bool,
     participant_status_evidence_times: ParticipantStatusEvidenceTimes,
     adapter_clock_offset_seconds: Option<f64>,
@@ -272,6 +275,7 @@ pub(crate) struct RuntimePlaybackCoordination {
     desired_fingerprint: Option<RoomDesiredFingerprint>,
     pending_local_pause_intent: Option<PendingLocalPauseIntent>,
     pending_local_transport_echo: Option<PendingLocalTransportEcho>,
+    pending_commands: Option<crate::session::PendingTransport>,
     unacknowledged_local_seek: Option<PendingLocalTransportEcho>,
     unacknowledged_local_seek_position_confirmed: bool,
     unacknowledged_local_seek_position: Option<LocalPositionObservation>,
@@ -402,6 +406,7 @@ impl RuntimePlaybackCoordination {
         self.desired_fingerprint = None;
         self.pending_local_pause_intent = None;
         self.pending_local_transport_echo = None;
+        self.pending_commands = None;
         self.local_seek_to_apply = None;
         self.clear_unacknowledged_local_seek();
         self.pending_remote_pause_observation = None;
@@ -541,6 +546,7 @@ impl RuntimePlaybackCoordination {
             self.desired_fingerprint = None;
             self.pending_local_pause_intent = None;
             self.pending_local_transport_echo = None;
+            self.pending_commands = None;
             self.local_seek_to_apply = None;
             self.clear_unacknowledged_local_seek();
             self.pending_remote_pause_observation = None;
@@ -667,6 +673,7 @@ impl RuntimePlaybackCoordination {
         self.participant_status_owner_clock_invalidated = false;
         self.pending_local_pause_intent = None;
         self.pending_local_transport_echo = None;
+        self.pending_commands = None;
         self.local_seek_to_apply = None;
         self.clear_unacknowledged_local_seek();
         self.pending_remote_pause_observation = None;
@@ -1522,9 +1529,10 @@ impl RuntimePlaybackCoordination {
         };
         // Direct controls are sent to the server before touching the physical
         // player. Their echo still needs to be applied locally.
+        let apply_confirmed_position = self.local_seek_correction_is_current(session);
         let canonical_local_echo = direct_target.is_none()
             && authority == RoomPlaystateAuthority::SyncplayLocalEcho
-            && !self.local_seek_correction_is_current(session);
+            && !apply_confirmed_position;
         let Some(projected) = session.current_room_playstate_at(external_now_seconds) else {
             return Vec::new();
         };
@@ -1830,6 +1838,23 @@ impl RuntimePlaybackCoordination {
             return Vec::new();
         }
 
+        // Project the decoder's first frame into room coordinates. Keep
+        // the room clock running and decide afresh on every tick, seek or
+        // offset change. A local Play echo must also release this hold.
+        let offset_held =
+            !playlist_selection_transport_hold && self.before_first_frame(position_seconds);
+        let offset_changed = self
+            .desired_fingerprint
+            .as_ref()
+            .is_some_and(|previous| previous.offset_held != offset_held);
+        if offset_held {
+            paused = true;
+            position_seconds = -self.local_offset_seconds;
+        }
+        if offset_held || offset_changed {
+            local_echo = false;
+        }
+
         // The fingerprint must describe the effective target admitted through
         // the playlist-selection fence. Recording the raw canonical position
         // here would make a Seek received during an asynchronous load appear
@@ -1838,13 +1863,14 @@ impl RuntimePlaybackCoordination {
         // could remain stranded at zero. Keep the held origin in the
         // fingerprint so releasing the fence deterministically replays the
         // newest canonical position onto the now-observed successor media.
-        let fingerprint_position_seconds = if playlist_selection_transport_hold {
+        let fingerprint_position_seconds = if playlist_selection_transport_hold || offset_held {
             position_seconds
         } else {
             raw.position.unwrap_or(position_seconds)
         };
         let fingerprint = RoomDesiredFingerprint {
             selection_held: playlist_selection_transport_hold,
+            offset_held,
             paused,
             position_seconds: fingerprint_position_seconds,
             do_seek: raw.do_seek == Some(true),
@@ -1887,6 +1913,7 @@ impl RuntimePlaybackCoordination {
             .reconnect_reconciliation
             .is_some_and(|reconciliation| reconciliation.target_revision.is_none());
         let desired_changed = first_for_generation
+            || offset_changed
             || pause_changed
             || paused_position_changed
             || explicit_seek_changed
@@ -1894,7 +1921,8 @@ impl RuntimePlaybackCoordination {
             || reconnect_forced_revision;
         if desired_changed {
             self.desired_revision = self.desired_revision.saturating_add(1).max(1);
-            let authoritative_pause_alignment = !local_echo && pause_changed && paused;
+            let authoritative_pause_alignment =
+                !local_echo && (pause_changed || apply_confirmed_position) && paused;
             // A periodic State may have replaced the one-shot doSeek frame
             // while the player was held at zero. Align once to the latest
             // room target when the physical reset releases that hold.
@@ -1907,6 +1935,7 @@ impl RuntimePlaybackCoordination {
                 || (!local_echo
                     && (first_for_generation
                         || selection_released
+                        || offset_held
                         || explicit_seek_changed
                         || barrier_became_authoritative
                         || authoritative_pause_alignment));

@@ -6,7 +6,7 @@ use crate::control::client_effect_player_error;
 #[derive(Default)]
 pub struct DirectPlayback {
     ping: ClientPingMetrics,
-    pending: Option<DirectTransport>,
+    pending: Option<PendingTransport>,
     last_receipt: Option<TransportReceipt>,
     pending_file_end: Option<PendingFileEnd>,
     remote_start_phase: Option<sorotte_protocol::PlaybackBarrierPhase>,
@@ -19,50 +19,153 @@ struct PendingFileEnd {
     endpoint_revision: u64,
 }
 
-struct DirectTransport {
-    receipt: TransportReceipt,
-    // Visible to a queued Undo, committed to session history only on admission.
-    seek_origin: Option<f64>,
+/// One mutation on the wire and at most one unsent position and pause.
+/// Both direct and polled players use the same ordering and Undo rules.
+/// Native playback also verifies its connection and decoder generation.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingTransport {
+    pub(crate) receipt: TransportReceipt,
+    pub(crate) seek_origin: Option<f64>,
     room: Option<String>,
+    membership: Option<u64>,
     playlist_epoch: Option<u64>,
+    playlist_revision: u64,
     generation: u64,
-    followup_pause: Option<bool>,
-    followup_seek: Option<f64>,
-    // A queued edit has not changed the room. Undo restores the previous
-    // queued target, or removes the edit if the first request suffices.
+    pub(crate) followup_pause: Option<bool>,
+    pub(crate) followup_seek: Option<f64>,
     previous_followup_seek: Option<f64>,
 }
 
-impl DirectTransport {
-    fn current(&self, session: &ClientSession) -> bool {
+/// The second operation can be formed only against an admitted successor.
+pub(crate) struct TransportFollowup {
+    pub(crate) clock: f64,
+    pub(crate) seek: Option<f64>,
+    pub(crate) pause: Option<bool>,
+    pub(crate) seek_origin: f64,
+}
+
+impl PendingTransport {
+    pub(crate) fn new(
+        session: &ClientSession,
+        receipt: TransportReceipt,
+        seek_origin: Option<f64>,
+    ) -> Self {
+        Self {
+            receipt,
+            seek_origin,
+            room: session.room().map(str::to_owned),
+            membership: session
+                .playback_scope()
+                .and_then(|scope| scope.membership_epoch),
+            playlist_epoch: session.current_room_playlist_canonical_epoch(),
+            playlist_revision: session.current_room_playlist_remote_revision(),
+            generation: session.playlist_playback_reset_generation(),
+            followup_pause: None,
+            followup_seek: None,
+            previous_followup_seek: None,
+        }
+    }
+
+    pub(crate) fn current(&self, session: &ClientSession) -> bool {
         self.room.as_deref() == session.room()
+            && self.membership
+                == session
+                    .playback_scope()
+                    .and_then(|scope| scope.membership_epoch)
             && self.playlist_epoch == session.current_room_playlist_canonical_epoch()
+            // Legacy list/index pairs can arrive separately with no epoch.
+            // Retire queued work as soon as an unversioned list intervenes.
+            && (self.playlist_epoch.is_some()
+                || self.playlist_revision == session.current_room_playlist_remote_revision())
             && self.generation == session.playlist_playback_reset_generation()
             && session.local_can_control() == Some(true)
+    }
+
+    pub(crate) fn waiting(&self, session: &ClientSession) -> bool {
+        self.current(session)
+            && session.current_room_transport_revision() == Some(self.receipt.base_revision)
+    }
+
+    pub(crate) fn seek_anchor(&self, clock: f64) -> f64 {
+        self.followup_seek.unwrap_or({
+            if self.receipt.is_seek {
+                self.receipt.target_position
+            } else {
+                clock
+            }
+        })
+    }
+
+    pub(crate) fn desired_pause(&self) -> bool {
+        self.followup_pause.unwrap_or(self.receipt.paused)
+    }
+
+    pub(crate) fn queue(&mut self, seek: Option<f64>, pause: Option<bool>) {
+        if let Some(paused) = pause {
+            self.followup_pause = (paused != self.receipt.paused).then_some(paused);
+        }
+        if let Some(target) = seek {
+            self.previous_followup_seek = self.followup_seek.replace(target);
+        }
+    }
+
+    pub(crate) fn undo_queued_seek(&mut self) -> bool {
+        if self.followup_seek.is_none() {
+            return false;
+        }
+        self.followup_seek = self.previous_followup_seek.take();
+        true
+    }
+
+    /// Called after verifying the server receipt. Do not commit history
+    /// or consume a queued gesture for a different occurrence or member.
+    pub(crate) fn admit(self, session: &mut ClientSession, now: f64) -> Option<TransportFollowup> {
+        if !self.current(session) || session.client_ignoring_on_the_fly() != 0 {
+            return None;
+        }
+        if let Some(origin) = self.seek_origin {
+            session.record_seek_origin(origin);
+        }
+        if self.followup_seek.is_none() && self.followup_pause.is_none() {
+            return None;
+        }
+        let clock = session
+            .current_room_playstate_at(now)
+            .and_then(|p| p.position)?;
+        Some(TransportFollowup {
+            clock,
+            seek: self.followup_seek,
+            pause: self.followup_pause,
+            seek_origin: self.previous_followup_seek.unwrap_or(clock),
+        })
+    }
+}
+
+impl ClientSession {
+    pub(crate) fn scope_queued_transport(&self, state: &mut StatePayload) {
+        if let Some(scope) = self.playback_scope()
+            && let Some(sample) = &mut state.playstate
+        {
+            sample.extra.insert(
+                sorotte_protocol::SOROTTE_QUEUED_TRANSPORT.into(),
+                serde_json::json!(scope),
+            );
+        }
     }
 }
 
 impl DirectPlayback {
-    fn current_intent(&self, session: &ClientSession) -> Option<&DirectTransport> {
-        self.pending.as_ref().filter(|pending| {
-            pending.current(session)
-                && session.current_room_transport_revision() == Some(pending.receipt.base_revision)
-        })
+    fn current_intent(&self, session: &ClientSession) -> Option<&PendingTransport> {
+        self.pending
+            .as_ref()
+            .filter(|pending| pending.waiting(session))
     }
 
     /// Rapid relative gestures build on the last requested seek. An
     /// unconfirmed pause alone does not pin the projected room clock.
     pub fn seek_anchor(&self, session: &ClientSession, projected: f64) -> f64 {
-        let Some(pending) = self.current_intent(session) else {
-            return projected;
-        };
-        if let Some(position) = pending.followup_seek {
-            position
-        } else if pending.receipt.is_seek {
-            pending.receipt.target_position
-        } else {
-            projected
-        }
+        self.current_intent(session)
+            .map_or(projected, |pending| pending.seek_anchor(projected))
     }
 
     /// Compare the intent in room time before a newly shorter copy can
@@ -80,15 +183,12 @@ impl DirectPlayback {
         } else {
             position
         };
-        if session.confirmed_playback_end() && target >= clock {
-            return clock;
-        }
         session.room_seek_target(target)
     }
 
     fn desired_pause(&self, session: &ClientSession) -> Option<bool> {
         self.current_intent(session)
-            .map(|pending| pending.followup_pause.unwrap_or(pending.receipt.paused))
+            .map(PendingTransport::desired_pause)
             .or_else(|| {
                 session
                     .current_room_playstate()
@@ -242,36 +342,19 @@ impl DirectPlayback {
         // racing the server's in-flight correction guard.
         if session.client_ignoring_on_the_fly() == 0
             && let Some(pending) = self.pending.take()
-            && pending.current(session)
             && acknowledgement.is_some_and(|r| r.admitted(session))
+            && let Some(next) = pending.admit(session, now)
         {
-            if let Some(position) = pending.seek_origin {
-                session.record_seek_origin(position);
-            }
-            if pending.followup_seek.is_none() && pending.followup_pause.is_none() {
-                return messages;
-            }
-            let clock = session
-                .current_room_playstate_at(now)
-                .and_then(|p| p.position)
-                .unwrap_or(pending.receipt.target_position);
             let mut followup = self.request(
                 session,
-                pending.followup_seek.unwrap_or(clock),
-                pending.followup_seek.is_some(),
-                pending.followup_pause,
-                pending.previous_followup_seek.unwrap_or(clock),
+                next.seek.unwrap_or(next.clock),
+                next.seek.is_some(),
+                next.pause,
+                next.seek_origin,
             );
-            if let Some(scope) = session.playback_scope() {
-                for message in &mut followup {
-                    if let ProtocolMessage::State(state) = message
-                        && let Some(sample) = &mut state.state.playstate
-                    {
-                        sample.extra.insert(
-                            sorotte_protocol::SOROTTE_QUEUED_TRANSPORT.into(),
-                            serde_json::json!(scope),
-                        );
-                    }
+            for message in &mut followup {
+                if let ProtocolMessage::State(state) = message {
+                    session.scope_queued_transport(&mut state.state);
                 }
             }
             messages.extend(followup);
@@ -291,11 +374,9 @@ impl DirectPlayback {
             return None;
         }
         if let Some(pending) = self.pending.as_mut()
-            && pending.current(session)
-            && session.current_room_transport_revision() == Some(pending.receipt.base_revision)
-            && pending.followup_seek.is_some()
+            && pending.waiting(session)
+            && pending.undo_queued_seek()
         {
-            pending.followup_seek = pending.previous_followup_seek.take();
             return Some(Vec::new());
         }
         let position = self
@@ -322,36 +403,23 @@ impl DirectPlayback {
         if !session.is_active() {
             return messages;
         }
+        // Use the accepted endpoint, never the duration of an alternate
+        // copy. A clamped skip must not replace replay or seek undo history.
+        if seek && pause.is_none() && session.redundant_end_seek(position) {
+            return messages;
+        }
         // Keep one mutation on the wire per revision. A seek and a pause
         // are independent intents. Coalesce the latest of each, then issue
         // them together against the admitted successor of this operation.
         if let Some(pending) = self.pending.as_mut()
-            && pending.current(session)
-            && session.current_room_transport_revision() == Some(pending.receipt.base_revision)
+            && pending.waiting(session)
         {
-            if let Some(paused) = pause {
-                pending.followup_pause = (paused != pending.receipt.paused).then_some(paused);
-            }
-            if seek {
-                pending.previous_followup_seek = pending.followup_seek.replace(position);
-            }
+            pending.queue(seek.then_some(position), pause);
             return messages;
         }
         self.pending = None;
         let state = session.current_room_playstate();
         let previous = state.and_then(|p| p.paused);
-        // Use the accepted endpoint, never the duration of an alternate
-        // copy. A clamped skip must not replace replay or seek undo history.
-        let ended = previous == Some(true) && session.confirmed_playback_end();
-        if ended
-            && seek
-            && pause.is_none()
-            && state
-                .and_then(|p| p.position)
-                .is_some_and(|end| position >= end)
-        {
-            return messages;
-        }
         let replay = !seek && session.play_restarts_selection(pause);
         let position = if replay { 0. } else { position };
         let change = pause.filter(|&value| Some(value) != previous);
@@ -386,16 +454,11 @@ impl DirectPlayback {
                     .is_some_and(|last| receipt.repeats_counter(last))
             {
                 self.last_receipt = Some(receipt);
-                self.pending = Some(DirectTransport {
-                    seek_origin: receipt.is_seek.then_some(clock),
+                self.pending = Some(PendingTransport::new(
+                    session,
                     receipt,
-                    room: session.room().map(str::to_owned),
-                    playlist_epoch: session.current_room_playlist_canonical_epoch(),
-                    generation: session.playlist_playback_reset_generation(),
-                    followup_pause: None,
-                    followup_seek: None,
-                    previous_followup_seek: None,
-                });
+                    receipt.is_seek.then_some(clock),
+                ));
             } else if (seek || replay) && session.current_room_transport_revision().is_none() {
                 // Legacy servers have no admission receipts.
                 session.record_seek_origin(clock);

@@ -1,0 +1,391 @@
+use super::*;
+
+fn replies(f: &mut SeekFixture, echo: StatePayload) -> Vec<StatePayload> {
+    assert!(
+        f.runtime
+            .run_state_sync_reconcile_with_inbound_state_with_ping_at(echo, false, 1.3)
+    );
+    f.runtime
+        .deliver_queued_protocol_messages()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ProtocolMessage::State(frame) => Some(frame.state),
+            _ => None,
+        })
+        .collect()
+}
+
+fn queued(frames: &[StatePayload]) -> Vec<&StatePayload> {
+    frames
+        .iter()
+        .filter(|state| {
+            state.playstate.as_ref().is_some_and(|p| {
+                p.extra
+                    .contains_key(sorotte_protocol::SOROTTE_QUEUED_TRANSPORT)
+            })
+        })
+        .collect()
+}
+
+fn accept(state: &StatePayload) -> StatePayload {
+    let sample = state.playstate.as_ref().unwrap();
+    let mut echo = pause_mutation_echo(state);
+    echo.playstate = Some(
+        echo.playstate
+            .unwrap()
+            .with_position(sample.position.unwrap())
+            .with_do_seek(sample.do_seek == Some(true)),
+    );
+    echo
+}
+
+#[test]
+fn relative_edits_and_undo_wait_for_the_admitted_seek_and_preserve_history() {
+    for undo_count in 0..=2 {
+        let mut f = SeekFixture::new();
+        f.runtime.session.record_seek_origin(4.);
+        f.seek();
+        assert!(f.runtime.run_seek_by_offset(5.).unwrap());
+        assert!(f.runtime.run_seek_by_offset(7.).unwrap());
+        for _ in 0..undo_count {
+            assert!(f.runtime.run_undo_seek().unwrap());
+        }
+        assert!(f.runtime.deliver_queued_protocol_messages().is_empty());
+        assert_eq!(
+            f.runtime.session.last_seek_position_before_manual_seek(),
+            Some(4.)
+        );
+        let echo = f.echo();
+        let frames = replies(&mut f, echo);
+        assert_eq!(
+            frames[0]
+                .ignoring_on_the_fly
+                .as_ref()
+                .and_then(|i| i.server),
+            Some(1)
+        );
+        assert_eq!(
+            f.runtime.session.last_seek_position_before_manual_seek(),
+            Some(0.)
+        );
+        let follow = queued(&frames);
+        if undo_count == 2 {
+            assert!(follow.is_empty());
+            continue;
+        }
+        assert_eq!(follow.len(), 1);
+        let p = follow[0].playstate.as_ref().unwrap();
+        assert_eq!(p.position, Some(if undo_count == 0 { 23. } else { 16. }));
+        assert_eq!(p.transport_revision().unwrap(), Some(35));
+        assert_eq!(
+            p.extra[sorotte_protocol::SOROTTE_QUEUED_TRANSPORT]["transportRevision"],
+            35
+        );
+        assert_eq!(p.paused, Some(true));
+        assert_eq!(p.do_seek, Some(true));
+        let frames = replies(&mut f, accept(follow[0]));
+        assert!(queued(&frames).is_empty());
+        assert_eq!(
+            f.runtime.session.last_seek_position_before_manual_seek(),
+            Some(if undo_count == 0 { 16. } else { 11. })
+        );
+        assert!(
+            f.runtime
+                .playback_coordination
+                .local_seek_correction_is_current(&f.runtime.session)
+        );
+    }
+}
+
+#[test]
+fn pending_seek_never_survives_a_rejection_or_lifecycle_boundary() {
+    for change in [
+        "counter",
+        "rejected",
+        "author",
+        "newer",
+        "switch",
+        "connection",
+        "media",
+        "selection",
+        "undo",
+    ] {
+        let mut f = SeekFixture::new();
+        f.runtime.session.record_seek_origin(4.);
+        f.seek();
+        assert!(f.runtime.run_seek_to_position(17.).unwrap());
+        let mut echo = f.echo();
+        match change {
+            "counter" => {
+                echo.ignoring_on_the_fly.as_mut().unwrap().client = Some(f.seek_counter + 1)
+            }
+            "rejected" => {
+                let p = echo.playstate.as_mut().unwrap();
+                p.extra.insert(
+                    sorotte_protocol::SOROTTE_ACCEPTED_SEEK.into(),
+                    serde_json::Value::Null,
+                );
+                p.extra.insert(
+                    sorotte_protocol::SOROTTE_TRANSPORT_REJECTED.into(),
+                    true.into(),
+                );
+            }
+            "author" => echo.playstate.as_mut().unwrap().set_by = Some("bob".into()),
+            "newer" => {
+                echo.playstate = Some(echo.playstate.take().unwrap().with_transport_revision(38))
+            }
+            "switch" => assert!(f.runtime.run_set_room("other").unwrap()),
+            "connection" => f
+                .runtime
+                .playback_coordination
+                .begin_protocol_connection_generation(&f.runtime.session),
+            "media" => {
+                f.runtime.prepare_playback_media(
+                    LogicalMediaId::new("other").unwrap(),
+                    MediaTransportKind::LocalFile,
+                    1.2,
+                );
+            }
+            "selection" => {
+                f.runtime
+                    .session_mut()
+                    .apply_message_json_at(
+                        r#"{"Set":{"playlistChange":{"files":["new.webm"]}}}"#,
+                        1.25,
+                    )
+                    .unwrap();
+            }
+            "undo" => assert!(f.runtime.run_undo_seek().unwrap()),
+            _ => unreachable!(),
+        }
+        let frames = replies(&mut f, echo);
+        assert!(queued(&frames).is_empty(), "{change}");
+        if matches!(change, "counter" | "rejected" | "author" | "newer") {
+            assert_eq!(
+                f.runtime.session.last_seek_position_before_manual_seek(),
+                Some(4.),
+                "{change}"
+            );
+        }
+    }
+}
+
+fn at_end() -> SeekFixture {
+    let mut f = SeekFixture::new();
+    f.runtime.session_mut().apply_message_json_at(r#"{"State":{"playstate":{"position":20,"paused":true,"doSeek":false,"setBy":"bob","sorotteTransportRevision":35,"sorottePlaylistEnded":true}}}"#,1.1).unwrap();
+    f.queue_observation(true, 19.95);
+    f
+}
+
+#[test]
+fn terminal_skips_compare_to_room_end_before_touching_undo_or_an_outstanding_rewind() {
+    let mut f = at_end();
+    f.runtime.session.record_seek_origin(7.);
+    for value in [20., 21., 100.] {
+        assert!(!f.runtime.run_seek_to_position(value).unwrap());
+        assert!(!f.runtime.run_seek_by_offset(value - 20.).unwrap());
+        assert_eq!(
+            f.runtime.session.last_seek_position_before_manual_seek(),
+            Some(7.)
+        );
+    }
+    assert!(f.runtime.deliver_queued_protocol_messages().is_empty());
+    assert!(f.runtime.run_seek_by_offset(-6.).unwrap());
+    assert!(!f.runtime.run_seek_to_position(35.).unwrap());
+    let rewind = f
+        .runtime
+        .deliver_queued_protocol_messages()
+        .into_iter()
+        .find_map(|m| match m {
+            ProtocolMessage::State(msg) => Some(msg.state),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(rewind.playstate.as_ref().unwrap().position, Some(14.));
+    assert!(queued(&replies(&mut f, accept(&rewind))).is_empty());
+    assert_eq!(
+        f.runtime.session.last_seek_position_before_manual_seek(),
+        Some(20.)
+    );
+}
+
+#[test]
+fn replay_followup_changes_position_and_pause_independently_and_waits_for_the_right_ack() {
+    for mode in [
+        "toggle", "pause", "twice", "play", "switch", "counter", "conflict",
+    ] {
+        let mut f = at_end();
+        assert!(f.runtime.run_set_paused(false).unwrap());
+        assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+        let replay = f.take_response();
+        assert_eq!(replay.playstate.as_ref().unwrap().position, Some(0.));
+        // The decoder still reports the old paused last frame.
+        f.queue_observation(true, 19.95);
+        assert!(f.runtime.run_seek_by_offset(8.).unwrap());
+        match mode {
+            "pause" => assert!(f.runtime.run_set_paused(true).unwrap()),
+            "play" => assert!(f.runtime.run_set_paused(false).unwrap()),
+            _ => assert!(f.runtime.run_toggle_pause().unwrap()),
+        }
+        if mode == "twice" {
+            assert!(f.runtime.run_toggle_pause().unwrap())
+        }
+        assert!(
+            f.runtime.deliver_queued_protocol_messages().is_empty(),
+            "{mode}"
+        );
+        let mut echo = accept(&replay);
+        match mode {
+            "switch" => assert!(f.runtime.run_set_room("other").unwrap()),
+            "counter" => echo.ignoring_on_the_fly.as_mut().unwrap().client = None,
+            "conflict" => echo.playstate.as_mut().unwrap().set_by = Some("bob".into()),
+            _ => (),
+        }
+        let frames = replies(&mut f, echo);
+        let follow = queued(&frames);
+        if matches!(mode, "switch" | "counter" | "conflict") {
+            assert!(follow.is_empty(), "{mode}");
+            continue;
+        }
+        assert_eq!(follow.len(), 1, "{mode}");
+        let p = follow[0].playstate.as_ref().unwrap();
+        assert_eq!(p.transport_revision().unwrap(), Some(36));
+        assert_eq!(p.position, Some(8.));
+        assert_eq!(p.paused, Some(matches!(mode, "toggle" | "pause")), "{mode}");
+    }
+}
+
+#[test]
+fn an_interim_clock_cannot_repeat_replay_or_erase_a_queued_pause() {
+    let mut f = at_end();
+    assert!(f.runtime.run_set_paused(false).unwrap());
+    assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+    let replay = f.take_response();
+    assert!(f.runtime.run_toggle_pause().unwrap());
+    let interim = StatePayload::new().with_playstate(
+        PlaystatePayload::new()
+            .with_position(20.)
+            .with_paused(true)
+            .with_transport_revision(35),
+    );
+    for reply in replies(&mut f, interim) {
+        assert!(reply.playstate.is_none());
+    }
+    let frames = replies(&mut f, accept(&replay));
+    let pause = queued(&frames)[0];
+    assert_eq!(pause.playstate.as_ref().unwrap().paused, Some(true));
+    assert_eq!(pause.playstate.as_ref().unwrap().do_seek, Some(false));
+    replies(&mut f, accept(pause));
+    assert!(
+        f.runtime
+            .playback_coordination
+            .local_seek_correction_is_current(&f.runtime.session)
+    );
+}
+
+#[test]
+fn toggle_after_admission_uses_play_while_the_player_still_reports_its_last_frame() {
+    let mut f = at_end();
+    assert!(f.runtime.run_set_paused(false).unwrap());
+    assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+    let replay = f.take_response();
+    replies(&mut f, accept(&replay));
+    f.queue_observation(true, 19.95);
+    assert!(f.runtime.run_toggle_pause().unwrap());
+    assert_eq!(
+        f.runtime
+            .playback_coordination
+            .active_local_pause_intent(&f.runtime.session),
+        Some(true)
+    );
+}
+
+// Explore permutations independently of mpv timing. An outstanding replay
+// starts at zero, playing, even though every input sees the final frame.
+#[test]
+fn replay_bursts_coalesce_to_one_transport_without_losing_either_axis() {
+    for mut sequence in 0..125 {
+        let mut f = at_end();
+        assert!(f.runtime.run_set_paused(false).unwrap());
+        assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+        let first = f.take_response();
+        let mut position = None;
+        let mut paused = false;
+        let id = sequence;
+        for _ in 0..3 {
+            f.queue_observation(true, 19.95);
+            match sequence % 5 {
+                0 => {
+                    paused = !paused;
+                    assert!(f.runtime.run_toggle_pause().unwrap());
+                }
+                1 | 2 => {
+                    paused = sequence % 5 == 1;
+                    assert!(f.runtime.run_set_paused(paused).unwrap());
+                }
+                3 => {
+                    position = Some(7.);
+                    assert!(f.runtime.run_seek_to_position(7.).unwrap());
+                }
+                _ => {
+                    position = Some(position.unwrap_or(0.) + 2.);
+                    assert!(f.runtime.run_seek_by_offset(2.).unwrap());
+                }
+            }
+            sequence /= 5;
+        }
+        assert!(
+            f.runtime.deliver_queued_protocol_messages().is_empty(),
+            "sequence {id}"
+        );
+        let frames = replies(&mut f, accept(&first));
+        let follow = queued(&frames);
+        assert_eq!(
+            follow.len(),
+            usize::from(paused || position.is_some()),
+            "sequence {id}"
+        );
+        if let Some(follow) = follow.first() {
+            let p = follow.playstate.as_ref().unwrap();
+            assert_eq!(p.paused, Some(paused), "sequence {id}");
+            assert_eq!(p.do_seek, Some(position.is_some()), "sequence {id}");
+            assert_eq!(p.position, Some(position.unwrap_or(0.)), "sequence {id}");
+            assert!(
+                queued(&replies(&mut f, accept(&first))).is_empty(),
+                "duplicate echo {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_offset_hold_tracks_room_time_without_creating_room_pause_or_seek() {
+    let mut f = SeekFixture::new();
+    let r = &mut f.runtime;
+    r.set_local_playback_offset_seconds(-6., 1.).unwrap();
+    r.session.apply_message_json_at(r#"{"State":{"playstate":{"position":1,"paused":false,"doSeek":true,"setBy":"bob","sorotteTransportRevision":35}}}"#,1.).unwrap();
+    for (now, held) in [(1., true), (5.9, true), (6.1, false)] {
+        assert_eq!(r.holding_first_frame(now), held);
+        r.playback_coordination
+            .update_desired_from_session(&r.session, now);
+        let target = r
+            .playback_coordination
+            .desired_fingerprint
+            .as_ref()
+            .unwrap();
+        assert_eq!(target.paused, held);
+        assert_eq!(target.offset_held, held);
+        assert_eq!(
+            r.session.current_room_playstate().unwrap().paused,
+            Some(false)
+        );
+        assert!(r.playback_coordination.pending_local_pause_intent.is_none());
+        if held {
+            assert_eq!(r.player_position_for_room(target.position_seconds), 0.);
+        }
+    }
+    r.session.apply_message_json_at(r#"{"State":{"playstate":{"position":2,"paused":true,"doSeek":true,"setBy":"bob","sorotteTransportRevision":36}}}"#,6.2).unwrap();
+    assert!(r.holding_first_frame(30.));
+    r.set_local_playback_offset_seconds(0., 30.).unwrap();
+    assert!(!r.holding_first_frame(30.));
+}

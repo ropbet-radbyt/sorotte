@@ -198,6 +198,9 @@ where
             ));
         }
         self.refresh_player_projection_before_local_transport_intent()?;
+        if let Some(paused) = self.pending_command_pause() {
+            return self.run_set_paused(!paused);
+        }
         let original_paused = self.session.model.playback.local_paused;
         let original_ready = self
             .session
@@ -254,6 +257,9 @@ where
             ));
         }
         self.refresh_player_projection_before_local_transport_intent()?;
+        if self.defer_pause_command(paused) {
+            return Ok(true);
+        }
         if paused {
             let _ = self.interrupt_playback_recovery(unix_wall_clock_time_seconds());
         }
@@ -474,7 +480,7 @@ where
             .expect("validated playlist selection must have an index");
         let terminal_position_seconds = terminal
             .or_else(|| {
-                local_end.map(|duration| (duration - self.local_playback_offset_seconds).max(0.0))
+                local_end.map(|duration| (duration - self.local_playback_offset_seconds()).max(0.0))
             })
             .filter(|position| position.is_finite() && *position >= 0.0)
             .or_else(|| {
@@ -748,44 +754,60 @@ where
     }
 
     pub fn run_seek_to_position(&mut self, target_position: f64) -> Result<bool, PlayerError> {
-        self.playback_coordination.clear_local_transport_echo();
-        self.refresh_player_projection_before_local_transport_intent()?;
-        // Cleanup is retried from subsequent observations if the adapter
-        // rejects it; a failed rate reset must not swallow the user's seek.
-        let _ = self.interrupt_playback_recovery(unix_wall_clock_time_seconds());
-        let session_snapshot = self.session.snapshot_local_action_state();
-        let target_position = self.session.room_seek_target(target_position);
-        let actions = self.session.runtime_actions_for_local_seek(target_position);
-        let causal_state = self.causal_state_for_local_seek_actions(&actions);
-        let sent = !actions.is_empty();
-        self.dispatch_local_seek_with_session_rollback(session_snapshot, &actions, causal_state)
-            .map(|_| sent)
+        self.run_room_seek(Some((target_position, false)))
     }
 
     pub fn run_seek_by_offset(&mut self, offset_seconds: f64) -> Result<bool, PlayerError> {
-        self.playback_coordination.clear_local_transport_echo();
-        self.refresh_player_projection_before_local_transport_intent()?;
-        let _ = self.interrupt_playback_recovery(unix_wall_clock_time_seconds());
-        let session_snapshot = self.session.snapshot_local_action_state();
-        let actions = self
-            .session
-            .runtime_actions_for_local_seek_offset(offset_seconds);
-        let causal_state = self.causal_state_for_local_seek_actions(&actions);
-        let sent = !actions.is_empty();
-        self.dispatch_local_seek_with_session_rollback(session_snapshot, &actions, causal_state)
-            .map(|_| sent)
+        self.run_room_seek(Some((offset_seconds, true)))
     }
 
     pub fn run_undo_seek(&mut self) -> Result<bool, PlayerError> {
+        self.run_room_seek(None)
+    }
+
+    fn run_room_seek(&mut self, request: Option<(f64, bool)>) -> Result<bool, PlayerError> {
+        if let Err(error) = self.refresh_player_projection_before_local_transport_intent() {
+            self.playback_coordination.clear_local_transport_echo();
+            return Err(error);
+        }
+        let clock = self
+            .session
+            .current_room_playstate()
+            .and_then(|p| p.position)
+            .or(self.session.model.playback.local_position)
+            .unwrap_or(0.);
+        let target = if let Some((value, relative)) = request {
+            let anchor = self.seek_command_anchor(clock);
+            let target = if relative { anchor + value } else { value };
+            if !target.is_finite() || self.session.redundant_end_seek(target) {
+                return Ok(false);
+            }
+            Some(self.session.room_seek_target(target))
+        } else {
+            None
+        };
+        if let Some(result) = self.defer_seek_command(target) {
+            return Ok(result);
+        }
+        self.dispatch_room_seek(target)
+    }
+
+    /// Commit a new wire command. A superseding dispatch must invalidate
+    /// all earlier correlation even if the player or sink then fails.
+    pub(super) fn dispatch_room_seek(&mut self, target: Option<f64>) -> Result<bool, PlayerError> {
         self.playback_coordination.clear_local_transport_echo();
-        self.refresh_player_projection_before_local_transport_intent()?;
         let _ = self.interrupt_playback_recovery(unix_wall_clock_time_seconds());
         let session_snapshot = self.session.snapshot_local_action_state();
-        let actions = self.session.runtime_actions_for_local_seek_undo();
+        let history = self.session.last_seek_position_before_manual_seek();
+        let actions = match target {
+            Some(position) => self.session.runtime_actions_for_local_seek(position),
+            None => self.session.runtime_actions_for_local_seek_undo(),
+        };
         let causal_state = self.causal_state_for_local_seek_actions(&actions);
         let sent = !actions.is_empty();
-        self.dispatch_local_seek_with_session_rollback(session_snapshot, &actions, causal_state)
-            .map(|_| sent)
+        self.dispatch_local_seek_with_session_rollback(session_snapshot, &actions, causal_state)?;
+        self.defer_seek_history(history);
+        Ok(sent)
     }
 
     pub fn run_disconnect(&mut self, now_seconds: f64) -> Result<(), PlayerError> {

@@ -71,7 +71,7 @@ mod helpers;
 mod lifecycle;
 mod participant_status;
 pub use direct::DirectPlayback;
-pub(crate) use direct::PlaylistEditIntent;
+pub(crate) use direct::{PendingTransport, PlaylistEditIntent};
 mod playback;
 mod transport;
 pub(crate) use transport::TransportReceipt;

@@ -458,6 +458,12 @@ pub trait ClientEffectSink {
         self.emit(ClientEffect::SendState(state))
     }
 
+    /// Only a sink with a reconciliation loop can deliver a command
+    /// deferred until an incoming State acknowledges its predecessor.
+    fn reconciles_transport_receipts(&self) -> bool {
+        false
+    }
+
     /// Starts a fresh transport generation. Reliable commands remain owned by
     /// the sink, while connection-scoped effects from the previous transport
     /// are discarded.
@@ -711,6 +717,10 @@ impl QueuedRuntimeControl {
 }
 
 impl ClientEffectSink for QueuedRuntimeControl {
+    fn reconciles_transport_receipts(&self) -> bool {
+        true
+    }
+
     fn begin_protocol_connection_generation(&mut self) {
         self.outbound_messages.begin_connection_generation();
     }
