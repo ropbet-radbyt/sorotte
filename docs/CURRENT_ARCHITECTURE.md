@@ -2,7 +2,7 @@
 
 Generated from [coverage/current-architecture.toml](../coverage/current-architecture.toml). Update that catalog, then run `python scripts/architecture_index.py --write`.
 
-Release 0.2.22; landed base `8a6eb01610306df52c3455e6dc47bdb0aca7139e`; fixing commit **pending**; hosted evidence **pending**. The v0.2.22 candidate adds Plex watch sync for renamed local files, including Shoko Relay virtual libraries.
+Release 0.2.23; landed base `adaa54d855fa35f752482a8023099fc8a3ba6083`; fixing commit **pending**; hosted evidence **pending**. The v0.2.23 candidate adds a browser client, mobile controls and shared playback coordination across web and desktop clients.
 
 ## Authority flow
 
