@@ -1297,24 +1297,30 @@ impl ServerRuntime {
             return true;
         }
 
-        let retained_client_rooms = self
-            .room_playlists
-            .iter()
-            .filter(|(existing_room, playlist)| {
-                !playlist.files.is_empty()
-                    && self.room_is_persistent(existing_room)
-                    && !self.room_is_permanent(existing_room)
-            })
-            .count();
-        if retained_client_rooms >= self.max_persistent_rooms {
-            return false;
+        // A room can become permanent after its creator was recorded. Keep
+        // that ownership for a later demotion, but count the same set of
+        // client-retained rooms against both limits.
+        let mut retained_client_rooms = 0;
+        let mut rooms_owned_by_identity = 0;
+        for (name, playlist) in &self.room_playlists {
+            if playlist.files.is_empty()
+                || !self.room_is_persistent(name)
+                || self.room_is_permanent(name)
+            {
+                continue;
+            }
+            retained_client_rooms += 1;
+            if self
+                .persistent_room_owner_by_room
+                .get(name)
+                .is_some_and(|owner| owner == identity)
+            {
+                rooms_owned_by_identity += 1;
+            }
         }
-        let rooms_owned_by_identity = self
-            .persistent_room_owner_by_room
-            .values()
-            .filter(|owner| owner.as_str() == identity)
-            .count();
-        if rooms_owned_by_identity >= self.max_persistent_rooms_per_identity {
+        if retained_client_rooms >= self.max_persistent_rooms
+            || rooms_owned_by_identity >= self.max_persistent_rooms_per_identity
+        {
             return false;
         }
         self.persistent_room_last_creation_by_identity

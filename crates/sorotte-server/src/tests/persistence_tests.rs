@@ -1641,6 +1641,26 @@ fn persistent_room_owner_quota_survives_restart_without_storing_raw_peer_ip() {
         vec!["c.mkv".to_owned()]
     );
 
+    // The administrator takes over retention of room-a. It should now be
+    // excluded from both the global and individual room limits.
+    restarted.set_permanent_rooms(["room-a"]);
+    restarted.set_max_persistent_rooms(2);
+    restarted
+        .handle_line_fanout("same", r#"{"Set":{"playlistChange":{"files":["b.mkv"]}}}"#)
+        .unwrap();
+    assert_eq!(restarted.room_playlist_state("room-b").files, ["b.mkv"]);
+
+    // Removing it from the permanent list restores the old ownership.
+    restarted.set_permanent_rooms(Vec::<String>::new());
+    restarted.set_max_persistent_rooms(10);
+    restarted
+        .handle_line_fanout("same", r#"{"Set":{"playlistChange":{"files":[]}}}"#)
+        .unwrap();
+    restarted
+        .handle_line_fanout("same", r#"{"Set":{"playlistChange":{"files":["b.mkv"]}}}"#)
+        .unwrap();
+    assert!(restarted.room_playlist_state("room-b").files.is_empty());
+
     drop(restarted);
     fs::remove_file(&db_path).expect("temporary sqlite db should be removable");
 }
