@@ -62,7 +62,7 @@ Supported environment overrides:
 
 ## Persistence
 
-Joins and room switches use the same room name. Sorotte trims surrounding whitespace, limits the name to 35 characters and removes any space left at the end by truncation. A blank room switch returns an error and keeps the viewer in the current room.
+Sorotte trims surrounding whitespace from room names and usernames, applies the 35-character room limit or the configured username limit, then removes any trailing whitespace left by truncation. The server checks for duplicate usernames after these steps. A blank room switch returns an error and keeps the viewer in the current room.
 
 Enable persistent rooms with SQLite:
 

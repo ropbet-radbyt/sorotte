@@ -2,10 +2,10 @@ use super::*;
 
 // Clients must be able to rejoin using the exact name the server returned.
 // Truncating between words can leave a space that a later Hello trims off.
-fn normalized_room_name(name: &str) -> String {
-    let mut room = truncate_text_to_max_chars(name.trim(), DEFAULT_MAX_ROOM_NAME_LENGTH);
-    room.truncate(room.trim_end().len());
-    room
+fn normalized_name(name: &str, max_chars: usize) -> String {
+    let mut name = truncate_text_to_max_chars(name.trim(), max_chars);
+    name.truncate(name.trim_end().len());
+    name
 }
 
 fn known_protocol_command(command: &str) -> bool {
@@ -476,9 +476,8 @@ impl ServerRuntime {
         hello: ServerHelloCommand,
         peer_ip: Option<&str>,
     ) -> Result<Vec<DirectedProtocolMessage>, ServerRuntimeError> {
-        let requested_username =
-            truncate_text_to_max_chars(hello.username.trim(), self.max_username_length);
-        let room_name = normalized_room_name(&hello.room);
+        let requested_username = normalized_name(&hello.username, self.max_username_length);
+        let room_name = normalized_name(&hello.room, DEFAULT_MAX_ROOM_NAME_LENGTH);
         let version = hello.version.trim();
         if requested_username.is_empty() || room_name.is_empty() || version.is_empty() {
             return Err(ServerRuntimeError::InvalidHello);
@@ -1185,7 +1184,7 @@ impl ServerRuntime {
         for command in &mut commands {
             match command {
                 ServerSetCommand::Room(room) => {
-                    *room = normalized_room_name(room);
+                    *room = normalized_name(room, DEFAULT_MAX_ROOM_NAME_LENGTH);
                     if room.is_empty() {
                         return Ok(vec![DirectedProtocolMessage::new(
                             client_id,

@@ -1015,6 +1015,28 @@ fn hello_username_conflict_extends_names_that_already_end_in_underscore() {
 }
 
 #[test]
+fn clipped_username_round_trips_on_reconnect_and_reserves_its_visible_name() {
+    let mut runtime = ServerRuntime::default();
+    runtime.set_max_username_length(4);
+    let hello = |username: &str| {
+        json!({"Hello":{"username":username,"room":{"name":"Lobby"},"version":"1.7.5"}}).to_string()
+    };
+    runtime
+        .handle_line("first", &hello("Ada Lovelace"))
+        .unwrap();
+    let confirmed = runtime.session("first").unwrap().username.clone();
+    runtime.handle_line("second", &hello("ada")).unwrap();
+    let other = runtime.session("second").unwrap().username.clone();
+    runtime.handle_transport_disconnect_fanout("first").unwrap();
+    runtime.handle_line("return", &hello(&confirmed)).unwrap();
+    let returned = &runtime.session("return").unwrap().username;
+    assert_eq!(
+        (confirmed.as_str(), other.as_str(), returned.as_str()),
+        ("Ada", "ada_", "Ada")
+    );
+}
+
+#[test]
 fn username_collision_suffixes_reserve_space_within_the_unicode_scalar_limit() {
     let mut runtime = ServerRuntime::default();
     runtime.set_max_username_length(4);
