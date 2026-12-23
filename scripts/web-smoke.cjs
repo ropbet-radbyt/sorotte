@@ -394,6 +394,22 @@ async function playlistFixture(url) {
         if (page === first) {
             await page.setInputFiles("#file", files.slice(0, 2));
             await current(page, "One.webm");
+            const captions = page.locator("#subtitleTrack");
+            await page.setInputFiles("#subtitleFile", { name: "example.vtt", mimeType: "text/vtt",
+                buffer: Buffer.from("WEBVTT\n\n00:00.000 --> 00:04.000\nTea &amp; <i>cake</i> &lt;3\n") });
+            await captions.locator("option:checked").filter({ hasText: "example.vtt" }).waitFor({ state: "attached" });
+            await page.setInputFiles("#subtitleFile", { name: "empty.srt", mimeType: "text/plain",
+                buffer: Buffer.from("Not a subtitle\n") });
+            await page.locator("#notice").filter({ hasText: "Choose an SRT" }).waitFor({ state: "attached" });
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            assert.deepEqual(await page.evaluate(() => {
+                const tracks = Array.from(document.querySelector("video").textTracks);
+                return {
+                    options: Array.from(document.querySelector("#subtitleTrack").options, option => option.text),
+                    tracks: tracks.map(track => track.label),
+                    visible: tracks.filter(track => track.mode === "showing").map(track => track.cues[0]?.getCueAsHTML().textContent),
+                };
+            }), { options: ["Off", "example.vtt"], tracks: ["example.vtt"], visible: ["Tea & cake <3"] });
             await row(page, 1).click();
             await current(page, "Two.webm");
             await page.click("#ahead");

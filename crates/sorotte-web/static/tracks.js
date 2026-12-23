@@ -25,12 +25,15 @@ function* externalCues(text, ass) {
         }
     }
 }
-function addCue(track, { start, end, text }) {
+function nativeCue({ start, end, text }, vtt = false) {
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= Math.max(0, start)) return;
-    // Native text fallback. Never evaluate subtitle markup.
-    text = text.replace(/\{[^}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ")
-        .replace(/<[^>]*>/g, "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
-    if (text.trim()) track.addCue(new VTTCue(Math.max(0, start), end, text.trim()));
+    // WebVTT already escapes its text for the native cue parser.
+    if (!vtt) {
+        text = text.replace(/\{[^}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ")
+            .replaceAll("&", "&amp;");
+    }
+    text = text.replace(/<[^>]*>/g, "").replaceAll("<", "&lt;").trim();
+    if (text) return new VTTCue(Math.max(0, start), end, text);
 }
 // Matroska stores the raw PGS segments without the 10-byte SUP timestamp.
 export function packetize(packets) {
@@ -234,7 +237,8 @@ export function createTracks() {
                     const key = JSON.stringify(cue);
                     if (!entry.seen.has(key)) {
                         entry.seen.add(key);
-                        addCue(entry.track, cue);
+                        const native = nativeCue(cue);
+                        if (native) entry.track.addCue(native);
                         if (cue.fields && entry.assHeader) {
                             const [, layer, ...rest] = cue.fields;
                             (entry.dialogue ??= []).push("Dialogue: " + [layer, timestamp(cue.start),
@@ -256,11 +260,19 @@ export function createTracks() {
         };
         function attachExternal(source) {
             const { label, sup, text, ass } = source;
-            const track = current.addTextTrack("subtitles", label);
-            if (!sup) {
-                track.mode = "hidden";
-                for (const cue of externalCues(text, ass)) addCue(track, cue);
-                if (!track.cues.length) throw Error();
+            // addTextTrack is irreversible and also queues a native addtrack
+            // event. Don't expose a file in the picker until a cue is usable.
+            let track;
+            if (sup) track = current.addTextTrack("subtitles", label);
+            else {
+                const vtt = /^\uFEFF?WEBVTT(?:\s|$)/.test(text);
+                for (const cue of externalCues(text, ass)) {
+                    const native = nativeCue(cue, vtt);
+                    if (!native) continue;
+                    track ??= current.addTextTrack("subtitles", label);
+                    track.addCue(native);
+                }
+                if (!track) throw Error();
             }
             track.mode = "disabled";
             append({ label, track, external: source, pgs: Boolean(sup), sup, assHeader: ass ? text : null });
