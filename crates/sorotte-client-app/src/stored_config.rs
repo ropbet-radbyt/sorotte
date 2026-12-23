@@ -329,6 +329,28 @@ mod tests {
     }
 
     #[test]
+    fn only_valid_bracketed_hosts_without_a_port_inherit_the_public_port() {
+        for (host, expected_port) in [
+            ("[2001:db8::1]", Some(8123)),
+            ("[2001:db8::1]:9010", Some(9010)),
+            ("[]", None),
+            ("[[::1]", None),
+            ("[::1", None),
+            ("[::1]:bad", None),
+        ] {
+            let snapshot = stored_client_settings_runtime_snapshot(&StoredClientSettings {
+                host: Some(host.to_owned()),
+                public_servers: Some(vec![(
+                    "Public".to_owned(),
+                    "fallback.example:8123".to_owned(),
+                )]),
+                ..StoredClientSettings::default()
+            });
+            assert_eq!(snapshot.settings.port, expected_port, "{host}");
+        }
+    }
+
+    #[test]
     fn stored_runtime_snapshot_filters_zero_port_public_server_before_fallback() {
         let settings = StoredClientSettings {
             public_servers: Some(vec![
