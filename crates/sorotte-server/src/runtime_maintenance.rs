@@ -594,12 +594,8 @@ impl ServerRuntime {
         };
         let mut outbound_messages =
             self.mark_playback_barrier_participant_disconnected(client_id, &session.room)?;
-        outbound_messages
-            .extend(self.mark_room_buffering_participant_disconnected(client_id, &session.room)?);
         outbound_messages.extend(self.detach_readiness_membership(client_id, true)?);
-        let Some(session) = self.remove_session_tracking(client_id) else {
-            return Ok(outbound_messages);
-        };
+        outbound_messages.extend(self.retire_session(client_id, &session.room, None)?);
         outbound_messages.extend(self.refresh_mixed_readiness_cohort(&session.room)?);
         self.cleanup_room_if_empty(&session.room)?;
         let left_message = user_event_message(
@@ -632,14 +628,30 @@ impl ServerRuntime {
         Ok(outbound_messages)
     }
 
-    pub(crate) fn remove_session_tracking(&mut self, client_id: &str) -> Option<ServerSession> {
-        if !self.sessions.contains_key(client_id) {
-            return None;
+    pub(crate) fn retire_session(
+        &mut self,
+        client_id: &str,
+        room: &str,
+        replacement_buffering_room: Option<&str>,
+    ) -> Result<Vec<DirectedProtocolMessage>, ServerRuntimeError> {
+        // A capable replacement in the same room still counts toward quorum.
+        // Fenced transports are already excluded and need their fence during cleanup.
+        if replacement_buffering_room == Some(room)
+            || self.playback_barrier_fenced_clients.contains(client_id)
+        {
+            let updates = self.mark_room_buffering_participant_disconnected(client_id, room)?;
+            self.remove_session_tracking(client_id);
+            return Ok(updates);
         }
-        let status_supported = self
-            .sessions
-            .get(client_id)
-            .is_some_and(|session| session.capabilities.participant_status_v1);
+        self.remove_session_tracking(client_id);
+        self.mark_room_buffering_participant_disconnected(client_id, room)
+    }
+
+    fn remove_session_tracking(&mut self, client_id: &str) {
+        let Some(session) = self.sessions.get(client_id) else {
+            return;
+        };
+        let status_supported = session.capabilities.participant_status_v1;
         let membership_epoch = self.client_room_join_order(client_id);
         emit_server_lifecycle_transition(
             "ROOM-LEAVE-001",
@@ -676,7 +688,9 @@ impl ServerRuntime {
             Disposition::Applied,
             &[("membership-epoch", membership_epoch)],
         );
-        let session = self.sessions.remove(client_id)?;
+        let Some(session) = self.sessions.remove(client_id) else {
+            return;
+        };
         self.playback_barrier_fenced_clients.remove(client_id);
         let _ = self
             .room_roster
@@ -704,7 +718,6 @@ impl ServerRuntime {
             Disposition::Applied,
             &[("membership-epoch", membership_epoch)],
         );
-        Some(session)
     }
 
     /// Retires one connection's advisory status and every cached projection

@@ -2895,6 +2895,64 @@ fn controller_and_quorum_policies_use_only_the_capable_session_cohort() {
 }
 
 #[test]
+fn buffering_quorum_after_disconnect() {
+    check_departing_buffering_quorum(None);
+}
+
+#[test]
+fn buffering_quorum_after_room_switch() {
+    check_departing_buffering_quorum(Some(r#"{"Set":{"room":{"name":"other"}}}"#));
+}
+
+#[test]
+fn buffering_quorum_after_replacement_hello() {
+    check_departing_buffering_quorum(Some(&hello("bob", "other", true)));
+}
+
+fn check_departing_buffering_quorum(replacement: Option<&str>) {
+    let room = controlled_room_name_for_test("room", "AB-123-456");
+    let mut runtime = ServerRuntime::with_room_password_salt(DEFAULT_CONTROLLED_ROOM_HASH_SALT);
+    runtime.set_time_now_override_seconds(Some(10.0));
+    for name in ["alice", "bob"] {
+        runtime
+            .handle_line(name, &hello(name, &room, true))
+            .unwrap();
+    }
+    authenticate_policy_controller(&mut runtime, "alice");
+    for line in [
+        r#"{"State":{"playstate":{"position":0.0,"paused":false,"doSeek":false}}}"#,
+        r#"{"Set":{"sorottePlaybackBarrierV1":{"bufferingPolicy":{"mediaGeneration":4,"policy":"quorum","quorumPercent":100,"debounceMs":0,"resumeHysteresisMs":0,"maxPauseMs":5000}}}}"#,
+        r#"{"State":{"sorottePlaybackBarrierV1":{"transport":{"mediaGeneration":4,"buffering":true}}}}"#,
+    ] {
+        runtime.handle_line_fanout("alice", line).unwrap();
+    }
+    assert!(!runtime.room_playback_state(&room).paused);
+    // A same-room reconnect replaces the transport without shrinking the quorum.
+    let reconnect = runtime
+        .handle_line_fanout("bob", &hello("bob", &room, true))
+        .unwrap();
+    assert!(!recipient_has_pause(&reconnect, "alice", true));
+    assert_eq!(buffering_status(&reconnect).unwrap().eligible_clients, 2);
+    let departed = match replacement {
+        Some(line) => runtime.handle_line_fanout("bob", line),
+        None => runtime.handle_transport_disconnect_fanout("bob"),
+    }
+    .unwrap();
+    let status = messages(&departed)
+        .into_iter()
+        .filter(|(recipient, _)| recipient == "alice")
+        .filter_map(|(_, message)| barrier_extension(&message))
+        .find_map(|extension| extension.buffering_status)
+        .expect("the remaining viewer receives a buffering update");
+    assert_eq!(
+        (status.eligible_clients, status.required_buffering_clients),
+        (1, 1)
+    );
+    assert!(recipient_has_pause(&departed, "alice", true));
+    assert!(runtime.room_playback_state(&room).paused);
+}
+
+#[test]
 fn disconnect_clears_participant_pressure_and_controller_disconnect_fails_open() {
     let room = controlled_room_name_for_test("room", "AB-123-456");
     let mut runtime = ServerRuntime::with_room_password_salt(DEFAULT_CONTROLLED_ROOM_HASH_SALT);

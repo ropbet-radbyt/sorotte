@@ -573,12 +573,14 @@ impl ServerRuntime {
                 &previous_session.room,
             )?);
             replacement_outbound.extend(
-                self.mark_room_buffering_participant_disconnected(
+                self.retire_session(
                     client_id,
                     &previous_session.room,
+                    capabilities
+                        .playback_barrier_v1
+                        .then_some(room_name.as_str()),
                 )?,
             );
-            self.remove_session_tracking(client_id);
             if previous_session.file.is_some() {
                 self.publish_file_update(
                     client_id,
@@ -1325,12 +1327,6 @@ impl ServerRuntime {
                         client_id,
                         &previous_room,
                     )?);
-                    outbound_messages.extend(
-                        self.mark_room_buffering_participant_disconnected(
-                            client_id,
-                            &previous_room,
-                        )?,
-                    );
                     let previous_ready =
                         if self.readiness_enabled && session.capabilities.readiness_v2 {
                             Some(false)
@@ -1376,6 +1372,13 @@ impl ServerRuntime {
                     let carried = session.file.clone();
                     self.observe_file_publication(&mut session, carried.as_ref());
                     self.sessions.insert(client_id.to_owned(), session.clone());
+                    // Evaluate the old quorum against the members still there.
+                    outbound_messages.extend(
+                        self.mark_room_buffering_participant_disconnected(
+                            client_id,
+                            &previous_room,
+                        )?,
+                    );
                     // Seeding reads the session's revision. Install the new
                     // membership first, even when both revisions happen to match.
                     self.seed_client_playback_state(
