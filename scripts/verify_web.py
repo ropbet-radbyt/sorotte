@@ -117,7 +117,18 @@ def run_suite(args, snapshot):
     def save():
         pending = run / "report.tmp"
         pending.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        pending.replace(run / "report.json")
+        destination = run / "report.json"
+        # Windows readers can briefly deny atomic replacement of the progress report.
+        # Keep the last complete report visible throughout the retry window.
+        for delay in (0.01, 0.02, 0.04, 0.08, 0.16):
+            try:
+                pending.replace(destination)
+                return
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (5, 32):
+                    raise
+                time.sleep(delay)
+        pending.replace(destination)
 
     def step(name, command, timeout=900, *, child_env=None, blocked=None):
         folder = run / name
