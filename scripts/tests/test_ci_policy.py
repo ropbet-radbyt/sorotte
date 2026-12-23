@@ -3316,27 +3316,6 @@ class CiPolicyTests(unittest.TestCase):
                         "review_by": "2027-02-17",
                     },
                     {
-                        "id": "client-runtime-config-host-let-chain-or",
-                        "expected_count": 2,
-                        "shard": "client-runtime-config",
-                        "file": (
-                            "crates/sorotte-client-app/src/"
-                            "stored_config.rs"
-                        ),
-                        "function": (
-                            "parse_host_and_optional_port_from_host_arg"
-                        ),
-                        "return_type": "-> (String, Option<u16>)",
-                        "genre": "BinaryOperator",
-                        "replacement": "||",
-                        "reason": (
-                            "cargo-mutants replaces the Rust let-chain && "
-                            "with ||, but let expressions are only valid in "
-                            "&& chains so both generated sites fail to parse"
-                        ),
-                        "review_by": "2027-02-17",
-                    },
-                    {
                         "id": "client-runtime-config-room-let-chain-or",
                         "expected_count": 2,
                         "shard": "client-runtime-config",
