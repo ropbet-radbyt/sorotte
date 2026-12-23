@@ -118,7 +118,7 @@ const library = plex?.createLibrary(sourcesChanged, () => {
 if (!plex) {
     el("serverInfo").textContent = library.status;
     el("configurePlex").disabled = true;
-    for (const button of document.querySelectorAll(".plex, #addPlex")) button.hidden = true;
+    for (const button of document.querySelectorAll(".plex")) button.hidden = true;
 }
 const folders = createFolders(sourcesChanged);
 
@@ -313,7 +313,7 @@ function setControls() {
     el("ready").setAttribute("aria-pressed", String(ready));
     el("ready").disabled = !active || features.readiness === false;
     const editing = !!pendingEdit;
-    el("addPlex").hidden = !features.sorottePlexPlaylistUris;
+    el("addPlex").hidden = !plex || !features.sorottePlexPlaylistUris;
     for (const button of document.querySelectorAll(".youtube")) {
         button.hidden = features.sharedPlaylists === false;
         button.disabled = editing || !connected() || !canControl;
@@ -767,8 +767,9 @@ function resolveCurrent(skipLocal = false) {
             loadCopy(video, { ...outcome.copy, automatic: true });
             return;
         }
-        const message = localReason + " " + (library.server && outcome.message ?
-            outcome.message : "Open a copy, add a folder or connect Plex in Media sources.");
+        const next = plex ? "Open a copy, add a folder or connect Plex in Media sources." :
+            "Open a copy or add a folder. " + library.status;
+        const message = localReason + " " + (library.server && outcome.message ? outcome.message : next);
         hint(message, true);
         if (library.server) library.present(video, { ...outcome, message });
     }

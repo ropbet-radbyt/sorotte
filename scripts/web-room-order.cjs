@@ -172,11 +172,20 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         assert.equal(await page.isDisabled("#configurePlex"), !transient);
         if (!transient) assert.match(await page.innerText("#serverInfo"), /reload/i);
         await page.click("#closeSources");
+        const host = transient ? null : await guest("LocalOnly", "Publisher");
+        if (host) await open(host, "Local");
         await page.click("#connect");
         await page.waitForSelector("#session");
+        if (host) {
+            await page.waitForSelector("#retryMatch");
+            assert.doesNotMatch(await page.innerText("#sourceHint"), /connect Plex/i);
+        }
         await open(page, "Local");
         await page.click("#toggle:enabled");
         await page.waitForFunction(() => document.querySelector("video").currentTime > 0);
+        assert.equal(await page.isVisible("#addPlex"), transient,
+            "room controls must respect Plex module availability");
+        await host?.close();
         await page.close();
     }
     console.log("An older editor cannot switch the active row or overwrite another addition");
