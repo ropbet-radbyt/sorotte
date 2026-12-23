@@ -18,11 +18,9 @@ pub fn parse_host_and_optional_port_from_host_arg(host_value: &str) -> (String, 
 // Configuration must distinguish an absent port (eligible for fallback)
 // from an explicit port that could not be parsed.
 pub(crate) fn parse_endpoint(value: &str) -> (String, Result<Option<u16>, &'static str>) {
-    let parse_port = |text: &str| {
-        text.trim()
-            .parse::<u16>()
-            .map(Some)
-            .map_err(|_| "embedded port must be between 1 and 65535")
+    let parse_port = |text: &str| match text.trim().parse::<u16>() {
+        Ok(port) => Ok(Some(port)),
+        Err(_) => Err("embedded port must be between 1 and 65535"),
     };
     if value.starts_with('[') {
         let Some((name, suffix)) = value.split_once(']') else {

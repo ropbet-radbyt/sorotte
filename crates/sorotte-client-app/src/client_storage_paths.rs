@@ -630,16 +630,13 @@ where
     }
 
     let pointer_path = sorotte_client_config_root_pointer_path(&default_storage_root);
-    if let Some(root) = read_to_string(&pointer_path)
-        .with_context(|| {
-            format!(
-                "failed reading config-root pointer {}",
-                pointer_path.display()
-            )
-        })?
-        .as_deref()
-        .and_then(parse_config_root_pointer)
-    {
+    let pointer = read_to_string(&pointer_path).with_context(|| {
+        format!(
+            "failed reading config-root pointer {}",
+            pointer_path.display()
+        )
+    })?;
+    if let Some(root) = pointer.as_deref().and_then(parse_config_root_pointer) {
         return Ok(Some(SorotteClientStoragePaths::from_root(
             root,
             default_storage_root,

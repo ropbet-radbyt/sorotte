@@ -590,11 +590,12 @@ pub(crate) fn resolve_run_config(
     let port = match overrides.port {
         OptionalCliValue::Value(port) => port,
         OptionalCliValue::PresentWithoutValue => DEFAULT_SERVER_PORT,
-        OptionalCliValue::Absent => env_trimmed("SOROTTE_SERVER_PORT")
-            .map(|value| value.parse::<u16>())
-            .transpose()
-            .context("SOROTTE_SERVER_PORT expects an integer in 0..=65535")?
-            .unwrap_or(DEFAULT_SERVER_PORT),
+        OptionalCliValue::Absent => match env_trimmed("SOROTTE_SERVER_PORT") {
+            Some(value) => value
+                .parse::<u16>()
+                .context("SOROTTE_SERVER_PORT expects an integer in 0..=65535")?,
+            None => DEFAULT_SERVER_PORT,
+        },
     };
     let room_password_salt = overrides.salt.resolve_with_env(|| {
         env_trimmed("SOROTTE_SALT")

@@ -2193,7 +2193,7 @@ pub(crate) fn parse_metadata_item(item: &Value) -> PlexResult<PlexMediaMetadata>
         .unwrap_or(PlexMediaType::Other);
     let duration_millis = item.get("duration").and_then(value_as_u64);
     let mut parts = media_parts(item)
-        .filter_map(|(part, duration)| playable_part(part, duration))
+        .filter_map(playable_part)
         .collect::<Vec<_>>();
     parts.sort_by(|left, right| {
         left.key
@@ -2236,7 +2236,7 @@ fn media_parts(item: &Value) -> impl Iterator<Item = (&Value, Option<u64>)> {
     })
 }
 
-fn playable_part(part: &Value, version_duration: Option<u64>) -> Option<PlexPlayablePart> {
+fn playable_part((part, version_duration): (&Value, Option<u64>)) -> Option<PlexPlayablePart> {
     let key = part
         .get("key")
         .and_then(value_as_string)
@@ -2774,10 +2774,10 @@ fn collect_search_results(value: &Value, output: &mut Vec<PlexMediaSearchResult>
                     .or_else(|| map.get("grandparentTitle"))
                     .and_then(Value::as_str)
                     .map_or_else(|| "Untitled".to_owned(), str::to_owned);
-                let mut file_paths = media_parts(value)
+                let paths = media_parts(value)
                     .filter_map(|(part, _)| part.get("file").and_then(value_as_string))
-                    .filter(|path| !path.trim().is_empty())
-                    .collect::<Vec<_>>();
+                    .filter(|path| !path.trim().is_empty());
+                let mut file_paths = paths.collect::<Vec<_>>();
                 file_paths.sort();
                 file_paths.dedup();
                 output.push(PlexMediaSearchResult {

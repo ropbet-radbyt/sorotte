@@ -153,7 +153,8 @@ pub(crate) fn managed_mpv_settings_decision_from_settings(
     let extra_args = settings
         .configured_player_arguments()
         .iter()
-        .map(|argument| normalize_stored_player_argument(argument))
+        .map(String::as_str)
+        .map(normalize_stored_player_argument)
         .collect::<Vec<_>>();
     let streaming = ClientConfig::resolve(settings).config.playback.streaming;
     let effective_streaming_options = streaming.effective_mpv_options(&extra_args);

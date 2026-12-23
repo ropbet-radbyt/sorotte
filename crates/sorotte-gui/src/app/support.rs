@@ -162,22 +162,25 @@ pub(super) fn shared_playlist_entry_for_media_path(path: &str) -> Option<String>
     )
 }
 
+fn quote_player_argument(argument: &str) -> String {
+    if argument.is_empty()
+        || argument
+            .chars()
+            .any(|character| character.is_whitespace() || matches!(character, '\'' | '"'))
+    {
+        // Adjacent quoted segments preserve literal quotes without treating
+        // Windows path separators as shell escapes.
+        format!("'{}'", argument.replace('\'', "'\"'\"'"))
+    } else {
+        argument.to_owned()
+    }
+}
+
 pub(super) fn player_arguments_text(arguments: &[String]) -> String {
     arguments
         .iter()
-        .map(|argument| {
-            if argument.is_empty()
-                || argument
-                    .chars()
-                    .any(|character| character.is_whitespace() || matches!(character, '\'' | '"'))
-            {
-                // Adjacent quoted segments preserve literal quotes without treating
-                // Windows path separators as shell escapes.
-                format!("'{}'", argument.replace('\'', "'\"'\"'"))
-            } else {
-                argument.clone()
-            }
-        })
+        .map(String::as_str)
+        .map(quote_player_argument)
         .collect::<Vec<_>>()
         .join(" ")
 }

@@ -134,9 +134,10 @@ impl StoredClientSettings {
     }
 
     pub fn configured_player_arguments(&self) -> &[String] {
-        self.player_path
-            .as_deref()
-            .and_then(|path| self.player_arguments_for_path(path.trim()))
+        let Some(path) = self.player_path.as_deref() else {
+            return &[];
+        };
+        self.player_arguments_for_path(path.trim())
             .unwrap_or_default()
     }
 
