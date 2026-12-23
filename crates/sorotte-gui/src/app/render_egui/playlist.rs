@@ -1,12 +1,12 @@
 use eframe::egui;
 
-use super::super::shell_state::{GuiShellAction, SorotteGuiShellAppState};
+use super::super::shell_state::{GuiPlaylistEntryId, GuiShellAction, SorotteGuiShellAppState};
 use super::super::widget_tree::GuiWidgetNode;
 use super::{GuiPanelShellOptions, GuiWidgetEguiRenderer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GuiDraggedPlaylistRow {
-    index: usize,
+    entry_id: GuiPlaylistEntryId,
 }
 
 struct PlaylistRowPaint<'a> {
@@ -364,7 +364,6 @@ impl GuiWidgetEguiRenderer {
                             ui,
                             child,
                             state,
-                            playlist_len,
                             playlist_focused,
                             &mut playlist_focus_requested,
                         );
@@ -466,7 +465,6 @@ impl GuiWidgetEguiRenderer {
         ui: &mut egui::Ui,
         node: &GuiWidgetNode,
         state: &SorotteGuiShellAppState,
-        playlist_len: usize,
         playlist_focused: bool,
         playlist_focus_requested: &mut bool,
     ) -> Option<egui::Rect> {
@@ -597,11 +595,13 @@ impl GuiWidgetEguiRenderer {
             })
             .inner;
 
-        if can_drag_reorder {
+        if can_drag_reorder && let Some(row) = state.main_window.playlist.get(index) {
             if button_response.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             }
-            button_response.dnd_set_drag_payload(GuiDraggedPlaylistRow { index });
+            button_response.dnd_set_drag_payload(GuiDraggedPlaylistRow {
+                entry_id: row.entry_id,
+            });
         }
 
         let pointer_actions = if remove_clicked {
@@ -632,7 +632,9 @@ impl GuiWidgetEguiRenderer {
         ));
 
         self.update_playlist_drop_target_slot(ui, &button_response, index);
-        self.render_playlist_drop_indicator(ui, &button_response, index, playlist_len);
+        if can_drag_reorder {
+            self.render_playlist_drop_indicator(ui, &button_response, index, state);
+        }
         Some(button_response.rect)
     }
 
@@ -659,7 +661,7 @@ impl GuiWidgetEguiRenderer {
         ui: &mut egui::Ui,
         response: &egui::Response,
         row_index: usize,
-        playlist_len: usize,
+        state: &SorotteGuiShellAppState,
     ) {
         let Some(payload) = response.dnd_hover_payload::<GuiDraggedPlaylistRow>() else {
             return;
@@ -673,8 +675,12 @@ impl GuiWidgetEguiRenderer {
         else {
             return;
         };
-        let Some(action) = Self::playlist_row_move_action(payload.index, target_slot, playlist_len)
-        else {
+        // Room updates can move or remove the grabbed entry before release.
+        let rows = &state.main_window.playlist;
+        let Some(source) = rows.iter().position(|row| row.entry_id == payload.entry_id) else {
+            return;
+        };
+        let Some(action) = Self::playlist_row_move_action(source, target_slot, rows.len()) else {
             return;
         };
 

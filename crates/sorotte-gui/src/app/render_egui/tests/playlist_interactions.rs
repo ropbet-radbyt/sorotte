@@ -1,5 +1,85 @@
 use super::*;
 
+fn drag_second_row_to_top(updated: &[&str]) -> Vec<(usize, usize)> {
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+        shared_playlist_enabled: Some(true),
+        ..StoredClientSettings::default()
+    });
+    let project = |files: &[&str]| {
+        GuiShellAction::ApplyMainWindowRuntimeSnapshot(MainWindowRuntimeSnapshot {
+            room_name: "Friday".into(),
+            shared_playlist_enabled: true,
+            can_manage_playlist: true,
+            playlist: files.iter().map(|file| (*file).to_owned()).collect(),
+            ..Default::default()
+        })
+    };
+    assert!(state.apply(project(&["A.mkv", "B.mkv", "C.mkv"])));
+    let context = egui::Context::default();
+    let frame = |state: &SorotteGuiShellAppState, events| {
+        let tree = state.main_window_widget_tree();
+        let mut renderer = GuiWidgetEguiRenderer::default();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(480.0);
+                renderer.render_playlist_list(
+                    ui,
+                    tree.find("main-window:playlist").unwrap(),
+                    state,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        renderer.actions
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let source = egui::pos2(80.0, 74.0);
+    let target = egui::pos2(80.0, 14.0);
+    frame(&state, vec![]);
+    frame(
+        &state,
+        vec![egui::Event::PointerMoved(source), button(source, true)],
+    );
+    frame(&state, vec![egui::Event::PointerMoved(target)]);
+    state.apply(project(updated));
+    frame(&state, vec![button(target, false)])
+        .into_iter()
+        .map(|action| match action {
+            GuiShellAction::MoveMainWindowPlaylistRow {
+                from_index,
+                to_index,
+            } => (from_index, to_index),
+            other => panic!("unexpected drop action: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn playlist_drag_tracks_the_grabbed_entry_across_a_reorder() {
+    assert_eq!(
+        drag_second_row_to_top(&["A.mkv", "B.mkv", "C.mkv"]),
+        [(1, 0)]
+    );
+    assert_eq!(
+        drag_second_row_to_top(&["A.mkv", "C.mkv", "B.mkv"]),
+        [(2, 0)]
+    );
+}
+
+#[test]
+fn playlist_drag_does_not_move_the_replacement_when_the_entry_disappears() {
+    assert_eq!(drag_second_row_to_top(&["A.mkv", "C.mkv"]), []);
+}
+
 #[test]
 fn gui_widget_egui_renderer_maps_playlist_drag_targets_to_row_moves() {
     assert_eq!(
