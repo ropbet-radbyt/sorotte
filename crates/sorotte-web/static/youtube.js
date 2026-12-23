@@ -22,7 +22,7 @@ export function createYouTube(videoId, events) {
     const { port1: port, port2 } = new MessageChannel();
     const send = (command, value) => port.postMessage({ command, value });
     let state = unstarted, duration = 0, time = 0, fraction = 0, rate = 1;
-    let cue = 0, seekingUntil = 0, desired = 0, visible = false;
+    let cue = null, seekingUntil = 0, desired = 0, visible = false;
     const visibility = new IntersectionObserver(([entry]) => {
         visible = entry.intersectionRatio > 0.5 && entry.boundingClientRect.width >= 200 &&
             entry.boundingClientRect.height >= 200;
@@ -37,7 +37,7 @@ export function createYouTube(videoId, events) {
         const first = !duration, previous = state;
         ({ state, duration, time, rate } = data);
         fraction = Number.isFinite(data.fraction) ? data.fraction : 0;
-        if (state !== cued && state !== unstarted) cue = 0;
+        if (state !== cued && state !== unstarted) cue = null;
         if (Math.abs(time - desired) < 0.25) seekingUntil = 0;
         if (first) {
             clearTimeout(timeout);
@@ -70,7 +70,7 @@ export function createYouTube(videoId, events) {
         get paused() { return state !== playing && state !== buffering; },
         get ended() { return state === ended; },
         get duration() { return duration; },
-        get currentTime() { return cue || time; },
+        get currentTime() { return cue ?? time; },
         set currentTime(value) {
             // seekTo starts an unstarted video. Remember the start position
             // until the room actually plays, including for a late paused join.

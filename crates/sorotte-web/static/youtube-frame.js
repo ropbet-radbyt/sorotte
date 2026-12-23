@@ -33,7 +33,8 @@ window.addEventListener("message", function initialize(event) {
         port.onmessage = ({ data: { command, value } }) => {
             switch (command) {
                 case "play":
-                    if (value > 0) player.loadVideoById({ videoId, startSeconds: value });
+                    // An explicit rewind to zero supersedes a previously blocked cue.
+                    if (Number.isFinite(value)) player.loadVideoById({ videoId, startSeconds: value });
                     else player.playVideo();
                     break;
                 case "pause": player.pauseVideo(); break;
