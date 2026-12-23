@@ -1747,6 +1747,36 @@ async function savedFolderFixture(url, context) {
     await page.locator("#folders").getByText("1 video").waitFor();
     await page.click("#addFolder");
     await page.locator("#folders li").nth(1).getByText("1 video").waitFor();
+    // An existing file handle can return a different size between lookups,
+    // for example when a download finishes without changing the filename.
+    const matches = await page.evaluate(async () => {
+        const { indexFile, localMatch } = await import("/folders.js");
+        const { roomVideo } = await import("/plex-match.js");
+        const dir = await navigator.storage.getDirectory();
+        const root = { name: "Downloads", index: new Map() };
+        const key = "plex://home/metadata/42?file=Episode.mkv&size=1200321&duration=123250";
+        const target = roomVideo({ name: "Episode", key, plex: key }, []);
+        async function resize(handle, length) {
+            const writer = await handle.createWritable();
+            await writer.truncate(length);
+            await writer.close();
+        }
+        const a = await dir.getFileHandle("A.mkv", { create: true });
+        const b = await dir.getFileHandle("B.mkv", { create: true });
+        indexFile(root.index, a);
+        indexFile(root.index, b);
+        async function match() {
+            const result = await localMatch(target, [root], undefined, () => 123250);
+            return result.ambiguous ? "ambiguous" : result.copy?.name;
+        }
+        await resize(a, target.size);
+        const first = await match();
+        await resize(b, target.size);
+        const both = await match();
+        await resize(a, 0);
+        return [first, both, await match()];
+    });
+    assert.deepEqual(matches, ["A.mkv", "ambiguous", "B.mkv"]);
     // Simulate a restored directory that needs the user's permission again.
     await page.addInitScript(() => {
         const query = FileSystemHandle.prototype.queryPermission;

@@ -62,10 +62,10 @@ async function sameSize(target, roots, signal) {
             if (next.done) return;
             const { item, order } = next.value;
             const { entry, depth } = item;
-            if (item.size != null && item.size !== target.size) continue;
             try {
+                // A file handle may refer to a completed download or replacement
+                // since the last lookup. A previous size cannot rule it out.
                 const file = entry.getFile ? await entry.getFile() : entry;
-                item.size = file.size;
                 if (file.size === target.size) hits.push({ file, order, depth });
             } catch { incomplete = true; }
         }
