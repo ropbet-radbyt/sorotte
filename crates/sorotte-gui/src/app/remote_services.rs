@@ -707,9 +707,10 @@ pub(crate) fn automatic_update_check_due(
         return true;
     };
 
+    // A clock correction can leave the saved timestamp in the future.
     now.duration_since(last_checked)
         .map(|elapsed| elapsed.as_secs() > DEFAULT_AUTOMATIC_UPDATE_CHECK_FREQUENCY_SECONDS)
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1910,7 +1911,10 @@ fn parse_utc_timestamp(value: &str) -> Option<std::time::SystemTime> {
     }
 
     let days_since_epoch = days_since_unix_epoch_from_civil(year, month as i64, day as i64);
-    if days_since_epoch < 0 {
+    if days_since_epoch < 0
+        || civil_from_days_since_unix_epoch(days_since_epoch)
+            != (year, i64::from(month), i64::from(day))
+    {
         return None;
     }
 
@@ -2630,6 +2634,29 @@ mod tests {
             .join()
             .expect("request capture thread should complete");
         assert!(request_line.contains("language=fr"));
+    }
+
+    #[test]
+    fn automatic_update_recovers_from_clock_rollback() {
+        let now = super::parse_utc_timestamp("2026-03-01 12:00:00.000").unwrap();
+        let last_checked = "2040-01-01 00:00:00.000";
+        assert!(super::automatic_update_check_due(
+            true,
+            Some(last_checked),
+            now
+        ));
+    }
+
+    #[test]
+    fn automatic_update_rejects_impossible_calendar_dates() {
+        assert!(super::parse_utc_timestamp("2024-02-29 00:00:00.000").is_some());
+        let now = super::parse_utc_timestamp("2026-03-01 12:00:00.000").unwrap();
+        let last_checked = "2026-02-29 12:00:00.000";
+        assert!(super::automatic_update_check_due(
+            true,
+            Some(last_checked),
+            now
+        ));
     }
 
     #[test]

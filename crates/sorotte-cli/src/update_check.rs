@@ -55,7 +55,10 @@ pub(super) fn parse_utc_timestamp(value: &str) -> Option<SystemTime> {
     }
 
     let days_since_epoch = days_since_unix_epoch_from_civil(year, month as i64, day as i64);
-    if days_since_epoch < 0 {
+    if days_since_epoch < 0
+        || civil_from_days_since_unix_epoch(days_since_epoch)
+            != (year, i64::from(month), i64::from(day))
+    {
         return None;
     }
 
@@ -111,9 +114,10 @@ pub(super) fn should_run_headless_automatic_update_check(
         return true;
     };
 
+    // A clock correction can leave the saved timestamp in the future.
     now.duration_since(last_checked)
         .map(|elapsed| elapsed.as_secs() > DEFAULT_AUTOMATIC_UPDATE_CHECK_FREQUENCY_SECONDS)
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 pub(super) fn persist_sorotte_cli_last_checked_for_updates_setting(
