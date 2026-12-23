@@ -207,6 +207,11 @@ impl NamedPipePeer {
     }
 
     fn read_request(&mut self) -> Value {
+        self.read_request_until_close()
+            .expect("client closed before sending a request")
+    }
+
+    fn read_request_until_close(&mut self) -> Option<Value> {
         loop {
             if let Some(newline_index) = self.read_buffer.iter().position(|byte| *byte == b'\n') {
                 let remainder = self.read_buffer.split_off(newline_index + 1);
@@ -219,7 +224,7 @@ impl NamedPipePeer {
                     raw_line,
                     value: value.clone(),
                 });
-                return value;
+                return Some(value);
             }
 
             let mut chunk = [0_u8; 8 * 1024];
@@ -235,12 +240,13 @@ impl NamedPipePeer {
                     std::ptr::null_mut(),
                 )
             };
-            assert_ne!(
-                succeeded,
-                0,
-                "test peer failed to read request: {}",
-                io::Error::last_os_error()
-            );
+            if succeeded == 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::BrokenPipe && self.read_buffer.is_empty() {
+                    return None;
+                }
+                panic!("test peer failed to read request: {error}");
+            }
             assert_ne!(bytes_read, 0, "client closed before sending a request");
             self.read_buffer
                 .extend_from_slice(&chunk[..bytes_read as usize]);
@@ -850,6 +856,27 @@ fn windows_named_pipe_disconnected_adapter_retries_an_explicit_endpoint_when_it_
             &[success_response(request_id(&request), json!("0.42.0"))],
             DeliveryMode::OneCoalescedWrite,
         );
+        // Stay connected like an idle mpv through observer setup and the
+        // initial snapshot. Closing after the version reply loses the player.
+        while let Some(request) = peer.read_request_until_close() {
+            let command = &request["command"];
+            let data = match command[0].as_str() {
+                Some("observe_property") => Value::Null,
+                Some("get_property") => match command[1].as_str() {
+                    Some("playlist") => json!([]),
+                    Some("pause" | "core-idle") => json!(true),
+                    Some("speed") => json!(1.0),
+                    Some("path" | "time-pos" | "cache-buffering-state") => Value::Null,
+                    Some("mpv-version") => panic!("unexpected second handshake"),
+                    _ => json!(false),
+                },
+                _ => panic!("unexpected attachment command: {command}"),
+            };
+            peer.write_lines(
+                &[success_response(request_id(&request), data)],
+                DeliveryMode::OneCoalescedWrite,
+            );
+        }
     });
 
     adapter.maintain_runtime_integrations();
@@ -859,8 +886,20 @@ fn windows_named_pipe_disconnected_adapter_retries_an_explicit_endpoint_when_it_
         Some(true),
         "the normal maintenance cadence should reattach the retained explicit endpoint"
     );
+    drop(adapter);
     let observations = join_peer(peer);
-    assert_eq!(observations.requests.len(), 1);
+    assert!(
+        observations
+            .requests
+            .iter()
+            .any(|request| { request.value["command"] == json!(["get_property", "playlist"]) })
+    );
+    assert!(
+        observations
+            .requests
+            .iter()
+            .any(|request| { request.value["command"][0] == "observe_property" })
+    );
 }
 
 #[test]
