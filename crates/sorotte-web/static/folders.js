@@ -40,8 +40,7 @@ async function durationMillis(file, signal) {
     }
 }
 
-// Store sizes on scan entries, not File objects for the entire library.
-// A rescan replaces the entries. Reopen the selected file to check its size.
+// Read current metadata in bounded batches and keep only matching files.
 async function sameSize(target, roots, signal) {
     // A skipped directory could contain a second file of the same size.
     if (roots.some(root => root.needsAccess || root.incomplete)) return null;
