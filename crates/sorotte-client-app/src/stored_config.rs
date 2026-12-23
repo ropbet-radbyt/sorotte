@@ -11,35 +11,43 @@ pub struct StoredClientSettingsRuntimeSnapshot {
 }
 
 pub fn parse_host_and_optional_port_from_host_arg(host_value: &str) -> (String, Option<u16>) {
-    if host_value.matches(':').count() == 1 {
-        let mut pieces = host_value.rsplitn(2, ':');
-        let maybe_port = pieces.next().unwrap_or_default();
-        let maybe_host = pieces.next().unwrap_or_default();
-        if let Ok(port) = maybe_port.parse::<u16>() {
-            return (maybe_host.to_owned(), Some(port));
+    let (host, port) = parse_endpoint(host_value);
+    (host, port.ok().flatten())
+}
+
+// Configuration must distinguish an absent port (eligible for fallback)
+// from an explicit port that could not be parsed.
+pub(crate) fn parse_endpoint(value: &str) -> (String, Result<Option<u16>, &'static str>) {
+    let parse_port = |text: &str| {
+        text.trim()
+            .parse::<u16>()
+            .map(Some)
+            .map_err(|_| "embedded port must be between 1 and 65535")
+    };
+    if value.starts_with('[') {
+        let Some((name, suffix)) = value.split_once(']') else {
+            return (value.to_owned(), Err("invalid bracketed host"));
+        };
+        if name.len() == 1 || name[1..].contains('[') {
+            return (value.to_owned(), Err("invalid bracketed host"));
         }
-        return (maybe_host.to_owned(), None);
+        let port = match suffix {
+            "" => Ok(None),
+            _ => suffix
+                .strip_prefix(':')
+                .map_or(Err("invalid bracketed host"), parse_port),
+        };
+        return (format!("{name}]"), port);
     }
-
-    if host_value.starts_with('[')
-        && let Some(end_bracket) = host_value.find(']')
-    {
-        let host = &host_value[..=end_bracket];
-        if let Some(port_text) = host_value
-            .get(end_bracket + 1..)
-            .and_then(|suffix| suffix.strip_prefix(':'))
-            && let Ok(port) = port_text.parse::<u16>()
-        {
-            return (host.to_owned(), Some(port));
-        }
-        return (host.to_owned(), None);
+    if value.contains(['[', ']']) {
+        return (value.to_owned(), Err("invalid bracketed host"));
     }
-
-    if host_value.contains(':') {
-        return (format!("[{host_value}]"), None);
+    match value.split_once(':') {
+        None => (value.to_owned(), Ok(None)),
+        Some((_, rest)) if rest.contains(':') => (format!("[{value}]"), Ok(None)),
+        Some(("", _)) => (String::new(), Err("host must not be empty")),
+        Some((host, port)) => (host.to_owned(), parse_port(port)),
     }
-
-    (host_value.to_owned(), None)
 }
 
 fn normalize_controlled_room_password(password: &str) -> Option<String> {
@@ -115,6 +123,13 @@ pub fn stored_client_settings_runtime_snapshot(
         .map(|username| username.trim().to_owned())
         .filter(|username| !username.is_empty());
 
+    let embedded_port = resolved
+        .host
+        .as_deref()
+        .map_or(Ok(None), |host| parse_endpoint(host).1);
+    if resolved.port.is_none() {
+        resolved.port = embedded_port.ok().flatten();
+    }
     if (resolved.host.is_none() || resolved.port.is_none())
         && let Some(address) = config_resolution
             .config
@@ -130,7 +145,7 @@ pub fn stored_client_settings_runtime_snapshot(
                 resolved.host = Some(fallback_host.to_owned());
             }
         }
-        if resolved.port.is_none() {
+        if resolved.port.is_none() && embedded_port.is_ok() {
             resolved.port = fallback_port;
         }
     }

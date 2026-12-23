@@ -12,7 +12,7 @@ use sorotte_secret::{RedactedCommandArgs, SecretValue};
 
 use crate::{
     language::normalized_runtime_language_tag,
-    stored_config::{normalize_controlled_room_input, parse_host_and_optional_port_from_host_arg},
+    stored_config::{normalize_controlled_room_input, parse_endpoint},
     stored_settings::{AutoplayThresholdOverride, StoredClientSettings},
 };
 
@@ -1481,17 +1481,20 @@ fn resolve_endpoint(
     issues: &mut Vec<ClientConfigIssue>,
 ) -> ResolvedEndpoint {
     let field = field.into();
-    let (host, embedded_port) = parse_host_and_optional_port_from_host_arg(address);
-    let (port, is_valid) = match embedded_port.map(ServerPort::new) {
-        Some(Ok(port)) => (Some(port), true),
-        Some(Err(message)) => {
-            issues.push(ClientConfigIssue::new(
-                field,
-                format!("embedded port {message}"),
-            ));
+    let (host, embedded_port) = parse_endpoint(address);
+    let validated = match embedded_port {
+        Ok(Some(port)) => ServerPort::new(port)
+            .map(Some)
+            .map_err(|message| format!("embedded port {message}")),
+        Ok(None) => Ok(None),
+        Err(message) => Err(message.to_owned()),
+    };
+    let (port, is_valid) = match validated {
+        Ok(port) => (port, true),
+        Err(message) => {
+            issues.push(ClientConfigIssue::new(field, message));
             (None, false)
         }
-        None => (None, true),
     };
     ResolvedEndpoint {
         host,
@@ -2286,6 +2289,36 @@ mod tests {
             )]
         );
         assert!(resolution.into_result().is_err());
+    }
+
+    #[test]
+    fn malformed_saved_endpoints_cannot_replace_a_valid_public_server() {
+        for invalid in [
+            "media.example:65536",
+            "media.example:",
+            "[::1]:oops",
+            "[::1]9000",
+            ":8888",
+            "[]:8888",
+            "[::1",
+        ] {
+            let resolution = ClientConfig::resolve(&StoredClientSettings {
+                public_servers: Some(vec![
+                    ("Invalid".into(), invalid.into()),
+                    ("Working".into(), "[::1]:8222".into()),
+                ]),
+                ..StoredClientSettings::default()
+            });
+            assert_eq!(
+                resolution.config.connection.host.as_deref(),
+                Some("[::1]"),
+                "{invalid}"
+            );
+            assert_eq!(resolution.config.connection.port.get(), 8222);
+            assert_eq!(resolution.config.connection.public_servers.len(), 1);
+            assert_eq!(resolution.issues.len(), 1);
+            assert_eq!(resolution.issues[0].field, "public_servers[0].address");
+        }
     }
 
     #[test]

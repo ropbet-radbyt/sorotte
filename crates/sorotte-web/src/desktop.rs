@@ -197,6 +197,17 @@ mod tests {
 
     #[test]
     fn only_the_pinned_desktop_endpoint_is_selectable() {
+        for invalid in [
+            "media.example:65536",
+            "media.example:",
+            "[::1]:oops",
+            "[::1]9000",
+        ] {
+            let saved = parse_sorotte_ini_stored_client_settings(&format!(
+                "[server_data]\nhost={invalid}\n"
+            ));
+            assert!(DesktopServer::from_settings(saved).is_err(), "{invalid}");
+        }
         let settings = parse_sorotte_ini_stored_client_settings(
             "[server_data]\nhost=media.example:8999\npassword=test\ntlsPolicy=PreferTls\n[client_settings]\nname=Private\nroom=Private\n",
         );
