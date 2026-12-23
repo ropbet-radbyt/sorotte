@@ -1656,12 +1656,21 @@ async function run() {
             assert.equal(await long.innerText("#roomTitle"), base + "b");
             await long.close();
             const host = await join("Host", base, 1200);
+            await host.fill("#message", "/offset 0.125");
+            await host.press("#message", "Enter");
+            await host.locator("#notice").getByText(/Personal offset 0.125/).waitFor();
             await host.click("#settingsButton");
+            assert.equal(await host.inputValue("#offset"), "0.125");
+            assert(await host.locator("#preferences").evaluate(form => form.checkValidity()),
+                "a chat offset must leave unrelated settings editable");
             assert.equal(await host.isChecked("#history"), false);
             await host.fill("#seekStep", "23");
             await host.fill("#forwardAt", "6");
             await host.click("#preferences .primary");
             assert.equal(await host.innerText("#ahead"), "+23s");
+            await host.click("#settingsButton");
+            assert.equal(await host.inputValue("#offset"), "0.125");
+            await host.click("#closeSettings");
             await host.click("#roomsButton");
             await host.fill("#controllerPassword", "AB-123-456");
             await host.click("#controlSubmit");
