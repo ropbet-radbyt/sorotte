@@ -1620,6 +1620,30 @@ async function savedFolderFixture(url, context) {
         "one offline subfolder must not hide the readable videos");
     await page.getByRole("button", { name: "Rescan" }).click();
     await page.locator("#folders").getByText("3 videos · Saved", { exact: true }).waitFor();
+    await page.click("#closeSources");
+    await page.fill("#name", "Folder viewer");
+    await page.fill("#room", "Folder recovery");
+    await page.click("#connect");
+    await page.click("#openImport");
+    await page.setInputFiles("#listFile", { name: "episodes.txt", mimeType: "text/plain",
+        buffer: Buffer.from("Two.webm\n") });
+    await page.click("#closeList");
+    await page.locator("#notice").filter({ hasText: "could not play" }).waitFor();
+    assert(await page.isVisible("#retryMatch"), "failed automatic copy must offer another lookup");
+    // Repair the same file in place. A retry must fetch a fresh File.
+    await page.evaluate(async data => {
+        const root = await navigator.storage.getDirectory();
+        const shows = await root.getDirectoryHandle("Shows");
+        const file = await shows.getFileHandle("Two.webm");
+        const writer = await file.createWritable();
+        await writer.write(Uint8Array.from(atob(data), c => c.charCodeAt(0)));
+        await writer.close();
+    }, fs.readFileSync(video, "base64"));
+    await page.click("#retryMatch");
+    await page.waitForSelector("#toggle:enabled");
+    assert.equal(await page.innerText("#title"), "Two.webm");
+    await page.click("#leave");
+    await page.click("#manageSources");
     await page.getByRole("button", { name: "Remove" }).click();
     await page.locator("#folders li").waitFor({ state: "detached" });
     await page.reload();
@@ -1753,7 +1777,7 @@ async function desktopServerFixture(tcp) {
 }
 
 async function run() {
-    if (!live && !["folders", "plex-login", "auth", "youtube-web"].includes(scenario)) {
+    if (!live && !["plex-login", "auth", "youtube-web"].includes(scenario)) {
         execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i",
             "testsrc2=size=320x180:rate=20", "-t", "50", "-c:v", "libvpx", "-deadline", "realtime",
             "-g", "20", "-an", video], { windowsHide: true });

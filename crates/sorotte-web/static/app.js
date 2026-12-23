@@ -503,7 +503,9 @@ function mediaEvents() {
                     "Plex found the video, but this browser could not play the original file. Check server access or try a compatible version.";
             }
             clearMedia(message);
-            if (media.folder && library.server) resolveCurrent(true);
+            // Finish the failed lookup even without Plex so the reader can
+            // retry the folder after the file is repaired or replaced.
+            if (media.folder) resolveCurrent(true);
         },
         warn: note, toggle: () => toggle(),
     };
