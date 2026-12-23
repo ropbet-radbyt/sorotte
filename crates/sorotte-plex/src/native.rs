@@ -1714,6 +1714,7 @@ where
         let Some(event) = event else {
             self.report_stop_if_needed(now)?;
             self.status.state = PlexSyncState::Ready;
+            self.status.last_error = None;
             return Ok(());
         };
         let playlist_uri = plex_playlist_uri_for_file(&event.file)
@@ -2229,11 +2230,14 @@ pub fn cache_key_for_file(file: &LocalFileUpdate) -> Option<String> {
             return Some(format!("path:{normalized}"));
         }
     }
-    let name = normalized_title_stem(&file.name);
+    // Search titles discard episode markers and non-ASCII characters.
+    // Cache by the actual filename, using a fresh namespace so old title
+    // matches cannot silently carry over to another file.
+    let name = normalize_file_name(&file.name);
     if name.is_empty() {
         return None;
     }
-    Some(format!("name:{name}"))
+    Some(format!("filename:{name}"))
 }
 
 pub fn server_scoped_cache_key_for_file(
