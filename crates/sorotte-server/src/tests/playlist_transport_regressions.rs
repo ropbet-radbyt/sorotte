@@ -187,6 +187,36 @@ fn assert_valid_successor_selection(runtime: &mut ServerRuntime) {
 }
 
 #[test]
+fn an_overlong_room_switch_does_not_strand_playback_in_a_truncated_room() {
+    let mut server = playing_playlist(true);
+    let mut client = playlist_client(true);
+    let limit = client.session().room_name_limit();
+    let valid = "映".repeat(limit);
+    for destination in [format!("{valid}X"), valid.clone()] {
+        let requested = client.run_set_room(&destination).unwrap();
+        for line in queued_client_lines(&mut client) {
+            for reply in exchange(&mut server, "alice", &line) {
+                if reply.client_id == "alice" {
+                    client
+                        .session_mut()
+                        .apply_message_json_at(&reply.line, 100.)
+                        .unwrap();
+                }
+            }
+        }
+        assert!(
+            !client.session().room_switch_pending(),
+            "still waiting for {destination} after all server replies"
+        );
+        let accepted = destination == valid;
+        let expected = if accepted { valid.as_str() } else { "room" };
+        assert_eq!(requested, accepted);
+        assert_eq!(client.session().connection_target_room(), Some(expected));
+        assert_eq!(server.sessions["alice"].room, expected);
+    }
+}
+
+#[test]
 fn reordering_the_active_row_preserves_room_transport() {
     for paused in [false, true] {
         let mut runtime = playing_playlist(true);
