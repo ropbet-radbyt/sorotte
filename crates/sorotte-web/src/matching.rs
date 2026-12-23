@@ -112,7 +112,12 @@ pub fn target(item: Option<Entry>, peers: Vec<Media>) -> Value {
         name
     };
     let mut size = parsed.as_ref().and_then(|p| p.size_bytes).unwrap_or(0);
-    let mut duration = parsed.as_ref().and_then(|p| p.duration_millis).unwrap_or(0);
+    let listed_duration = parsed
+        .as_ref()
+        .and_then(|p| p.duration_millis)
+        .filter(|&ms| ms > 0);
+    let mut shortest = listed_duration.unwrap_or(u64::MAX);
+    let mut longest = listed_duration.unwrap_or(0);
     let mut conflict = false;
     for peer in files
         .into_iter()
@@ -126,13 +131,14 @@ pub fn target(item: Option<Entry>, peers: Vec<Media>) -> Value {
             }
         }
         if let Some(ms) = peer.duration.and_then(seconds_to_millis).filter(|v| *v > 0) {
-            if duration == 0 {
-                duration = ms;
-            } else if !size_match_duration(Some(ms), duration) {
-                conflict = true;
-            }
+            shortest = shortest.min(ms);
+            longest = longest.max(ms);
         }
     }
+    // A middle value can agree with both extremes even when the two
+    // extremes disagree. Check the entire range regardless of roster order.
+    conflict |= longest > 0 && !size_match_duration(Some(shortest), longest);
+    let duration = listed_duration.unwrap_or(longest);
     let reference = parsed.map(|p| Reference {
         machine: p.machine_identifier,
         key: p.rating_key,

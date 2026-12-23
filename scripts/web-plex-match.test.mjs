@@ -46,6 +46,21 @@ test("conflicting peer hints and incomplete searches require a choice", async ()
     assert.equal((await findCopy(target, results([part(2, file.name, 123250, 444)]))).match, undefined);
 });
 
+test("the order of three peers cannot hide a duration conflict from local or Plex matching", async () => {
+    const root = { index: new Map(), name: "Local" };
+    indexFile(root.index, file);
+    const row = part(1, file.name);
+    const peers = [file, { ...file, duration: 122.5 }, { ...file, duration: 124 }];
+    for (const first of peers) {
+        const video = roomVideo(null, [first, ...peers.filter(peer => peer !== first)]);
+        assert.equal((await localMatch(video, [root])).copy, undefined);
+        assert.equal((await findCopy(video, results([row]))).match, undefined);
+        assert.equal(video.conflict, true);
+    }
+    const close = roomVideo(null, [file, { ...file, duration: 124.25 }]);
+    assert.equal((await localMatch(close, [root])).copy.file, file);
+});
+
 test("virtual filenames need a unique size and matching duration", async () => {
     const renamed = part(1, "Renamed.mkv", 124250);
     const different = part(2, "Other.mkv", 124251);
