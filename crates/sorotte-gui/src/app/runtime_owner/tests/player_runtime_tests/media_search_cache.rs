@@ -79,19 +79,60 @@ fn explicit_relative_target_outweighs_current_player_basename_locality() {
     );
 }
 
+#[derive(Default)]
+struct RecordingPlayer(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+impl PlayerAdapter for RecordingPlayer {
+    fn name(&self) -> &'static str {
+        "playlist-recorder"
+    }
+    fn open_file(&mut self, path: &str) -> Result<(), sorotte_player_api::PlayerError> {
+        self.0.lock().unwrap().push(path.to_owned());
+        Ok(())
+    }
+}
+
+#[test]
+fn playlist_url_switch_opens_the_distinct_resource() {
+    let mut results = Vec::new();
+    for suffix in ["aBc", "AbC/"] {
+        let current = "https://media.example.test/watch/AbC";
+        let target = format!("https://media.example.test/watch/{suffix}");
+        let (mut owner, transport) = GuiPersistedConfigRuntimeOwner::with_config_path(None)
+            .with_recording_chat_session_runtime("alice", "room1")
+            .unwrap();
+        let player = RecordingPlayer::default();
+        let opened = player.0.clone();
+        owner.player = Some(GuiOwnedPlayer::Custom(Box::new(player)));
+        owner.player_local_file =
+            Some(sorotte_player_api::LocalFileUpdate::new(current).with_path(current));
+        let handle = GuiQueuedRuntimeBridgeHandle::default();
+        let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+            username: Some("alice".to_owned()),
+            room: Some("room1".to_owned()),
+            shared_playlist_enabled: Some(true),
+            trusted_domains: Some(vec!["media.example.test".to_owned()]),
+            ..StoredClientSettings::default()
+        });
+        pump_and_apply_runtime_owner_actions(&mut owner, &handle, &mut state);
+        transport.push_inbound_protocol_lines([
+            r#"{"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.5","features":{"chat":true,"sharedPlaylists":true}}}"#.to_owned(),
+            serde_json::json!({"Set":{"playlistChange":{"files":[target],"user":"bob"}}}).to_string(),
+            r#"{"Set":{"playlistIndex":{"index":0,"user":"bob"}}}"#.to_owned(),
+        ]);
+        pump_and_apply_runtime_owner_actions(&mut owner, &handle, &mut state);
+        results.push(opened.lock().unwrap().clone());
+    }
+    assert_eq!(
+        results,
+        [
+            vec!["https://media.example.test/watch/aBc"],
+            vec!["https://media.example.test/watch/AbC/"]
+        ]
+    );
+}
+
 #[test]
 fn relative_playlist_selection_dispatches_exact_requested_season() {
-    #[derive(Default)]
-    struct RecordingPlayer(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-    impl PlayerAdapter for RecordingPlayer {
-        fn name(&self) -> &'static str {
-            "relative-path-recorder"
-        }
-        fn open_file(&mut self, path: &str) -> Result<(), sorotte_player_api::PlayerError> {
-            self.0.lock().unwrap().push(path.to_owned());
-            Ok(())
-        }
-    }
     let fixture = tempfile::tempdir().unwrap();
     let library = fixture.path().join("Library");
     let current_dir = library.join("Season1");
