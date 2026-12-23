@@ -274,6 +274,17 @@ activate	public-servers:command:connect
 assert-pending	connect-public-server
 cancel-pending
 assert-pending	none
+# Editing the target after browsing a public server must survive a save.
+enter-text	settings.connection.host	false	home.example
+enter-text	settings.connection.port	false	9010
+activate	config-command:save
+assert-pending	save-configuration
+complete-pending
+assert-value	settings.connection.host	home.example
+assert-value	settings.connection.port	9010
+activate	public-servers:row:0
+assert-value	settings.connection.host	syncplay.pl
+assert-value	settings.connection.port	8999
 # An intentionally empty public-server list must remain explicit across a
 # complete save and reload instead of reverting to an uninitialized cache.
 activate	public-servers:command:remove

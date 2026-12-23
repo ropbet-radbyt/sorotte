@@ -40,6 +40,81 @@ fn staged_update(candidate: UpdateCandidate) -> StagedUpdate {
 }
 
 #[test]
+fn gui_state_does_not_promote_an_automatic_highlight_to_a_connection() {
+    use super::{SorotteGuiShellAppState, StoredClientSettings};
+    for (host, port) in [
+        (Some("home.example"), Some(8999)),
+        (Some("public.example"), Some(9010)),
+        (None, None),
+    ] {
+        let settings = StoredClientSettings {
+            host: host.map(str::to_owned),
+            port,
+            public_servers: Some(vec![("Public".into(), "public.example:9001".into())]),
+            ..Default::default()
+        };
+        let state = SorotteGuiShellAppState::from_stored_settings(&settings);
+        assert_eq!(state.selected_public_server_index(), Some(0));
+        let persisted = GuiPersistedUiState::from_shell_state(&state);
+        assert_eq!(persisted.selected_public_server_address, None);
+        let mut reopened = SorotteGuiShellAppState::from_stored_settings(&settings);
+        reopened.apply_persisted_ui_state(&persisted);
+        let target = reopened.configuration.to_stored_settings();
+        assert_eq!((target.host.as_deref(), target.port), (host, port));
+    }
+}
+
+#[test]
+fn gui_state_restores_a_public_selection_only_while_it_matches_the_saved_target() {
+    use super::{SorotteGuiShellAppState, StoredClientSettings};
+    use crate::app::shell_state::{
+        GuiSavedConfigurationRuntimeSnapshot, GuiShellAction, SettingId,
+    };
+
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+        public_servers: Some(vec![("Public".into(), "public.example:9001".into())]),
+        ..Default::default()
+    });
+    assert!(state.apply(GuiShellAction::SelectPublicServer(0)));
+    assert_eq!(
+        GuiPersistedUiState::from_shell_state(&state)
+            .selected_public_server_address
+            .as_deref(),
+        Some("public.example:9001")
+    );
+    for (id, value) in [
+        (SettingId::ConnectionHost, "home.example"),
+        (SettingId::ConnectionPort, "8999"),
+    ] {
+        assert!(state.apply(GuiShellAction::EditConfigurationText {
+            id,
+            value: value.to_owned().into(),
+        }));
+    }
+    let saved = state.configuration.to_stored_settings();
+    assert!(
+        state.apply(GuiShellAction::ApplyGuiSavedConfigurationRuntimeSnapshot(
+            GuiSavedConfigurationRuntimeSnapshot {
+                settings: saved.clone()
+            }
+        ))
+    );
+    let persisted = GuiPersistedUiState::from_shell_state(&state);
+    let root = tempfile::tempdir().unwrap();
+    persist_gui_ui_state_at_root(root.path(), &persisted).unwrap();
+    let persisted = load_gui_ui_state_from_root(root.path())
+        .unwrap()
+        .unwrap_or_default();
+    let mut reopened = SorotteGuiShellAppState::from_stored_settings(&saved);
+    reopened.apply_persisted_ui_state(&persisted);
+    let target = reopened.configuration.to_stored_settings();
+    assert_eq!(
+        (target.host, target.port),
+        (Some("home.example".into()), Some(8999))
+    );
+}
+
+#[test]
 fn gui_persisted_ui_state_roundtrips_at_root() {
     let root = test_temp_root("persisted-ui-roundtrip");
     let expected = GuiPersistedUiState {
