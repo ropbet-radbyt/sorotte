@@ -201,6 +201,7 @@ export function createTracks() {
         controller = new AbortController();
         const { signal } = controller;
         const options = [];
+        let subtitleChoice = 0;
         // Reopening this copy replaces the element and all its TextTracks.
         // Only carry source data on the open media, never on a playlist row.
         const captions = copy.captions ??= { files: [] };
@@ -247,6 +248,7 @@ export function createTracks() {
             }
         }
         subtitles.onchange = () => {
+            ++subtitleChoice;
             select();
             captions.active = selected?.source;
             captions.off = !selected;
@@ -320,6 +322,7 @@ export function createTracks() {
             const owner = picker;
             picker = null;
             if (!file || signal.aborted || (owner && owner !== signal)) return;
+            const choice = ++subtitleChoice;
             try {
                 const bitmap = /\.sup$/i.test(file.name);
                 if (file.size > (bitmap ? 64 : 8) * 1024 * 1024) throw Error();
@@ -333,12 +336,17 @@ export function createTracks() {
                 if (signal.aborted) return;
                 attachExternal(source);
                 captions.files.push(source);
+                // Keep a slow file available in the menu, but respect any
+                // newer file selection or explicit switch to Off.
+                if (choice !== subtitleChoice) return;
                 captions.active = source;
                 captions.off = false;
                 subtitles.value = String(options.length);
                 select();
             } catch {
-                if (!signal.aborted) el("notice").textContent = "Choose an SRT, VTT, ASS or SSA file up to 8 MB, or a SUP file up to 64 MB.";
+                if (!signal.aborted && choice === subtitleChoice) {
+                    el("notice").textContent = "Choose an SRT, VTT, ASS or SSA file up to 8 MB, or a SUP file up to 64 MB.";
+                }
             }
         };
     }

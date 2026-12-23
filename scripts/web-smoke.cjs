@@ -429,6 +429,32 @@ async function playlistFixture(url) {
                     visible: tracks.filter(track => track.mode === "showing").map(track => track.cues[0]?.getCueAsHTML().textContent),
                 };
             }), { options: ["Off", "example.vtt"], tracks: ["example.vtt"], visible: ["Tea & cake <3"] });
+            // Finish an older file read after the viewer has chosen a second track.
+            const active = await page.evaluate(async () => {
+                const input = document.querySelector("#subtitleFile");
+                const choose = (name, delay) => {
+                    const files = new DataTransfer();
+                    const file = new File(["1\n00:00:00,000 --> 00:00:04,000\n" + name], name);
+                    if (delay) file.text = () => delay.then(() => File.prototype.text.call(file));
+                    files.items.add(file);
+                    input.files = files.files;
+                    return input.onchange({ target: input });
+                };
+                let release;
+                const slow = choose("first.srt", new Promise(resolve => { release = resolve; }));
+                await choose("second.srt");
+                release();
+                await slow;
+                const menu = document.querySelector("#subtitleTrack");
+                const latest = menu.selectedOptions[0].text;
+                const pending = choose("third.srt", new Promise(resolve => { release = resolve; }));
+                menu.value = "";
+                menu.dispatchEvent(new Event("change"));
+                release();
+                await pending;
+                return [latest, menu.selectedOptions[0].text];
+            });
+            assert.deepEqual(active, ["second.srt", "Off"], "a slow read must not override the last subtitle choice");
             await row(page, 1).click();
             await current(page, "Two.webm");
             await page.click("#ahead");
