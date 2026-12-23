@@ -755,6 +755,14 @@ impl Browser {
                 json!(true)
             }
             Request::Chat { text } => {
+                // Check the decoded message for both text and slash commands
+                // before the legacy session truncates it for the wire.
+                let limit = session.chat_config().max_chat_message_length;
+                if text.chars().count() > limit {
+                    return Some(json!({
+                        "error": format!("Use a message of at most {limit} characters.")
+                    }));
+                }
                 let actions = session.runtime_actions_for_outbound_chat_message(text);
                 json!(session.direct_commands(&actions).first())
             }

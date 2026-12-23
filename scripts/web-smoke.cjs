@@ -1680,6 +1680,13 @@ async function run() {
             await long.press("#message", "Enter");
             await long.locator("#notice").getByText(/150 characters/).waitFor();
             assert.equal(await long.inputValue("#message"), tooLong);
+            for (const alias of ["/chat", "/ch"]) {
+                const draft = alias + " " + tooLong;
+                await long.fill("#message", draft);
+                await long.press("#message", "Enter");
+                assert.equal(await long.inputValue("#message"), draft, "preserve an overlong chat command");
+                await long.locator("#notice").getByText(/150 characters/).waitFor();
+            }
             await long.click("#roomsButton");
             await long.fill("#controllerPassword", "AB-123-456");
             await long.click("#controlSubmit");

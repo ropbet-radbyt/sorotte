@@ -1308,7 +1308,10 @@ function command(text) {
     const action = call("command", {text, editing: Boolean(pendingEdit), now: performance.now() / 1000});
     if (action.waiting) return note(waitingForEdit);
     if (action.undoSeek) return requestPlayback({ undo: true });
-    if (action.error) return note(action.error);
+    if (action.error) {
+        note(action.error);
+        return false;
+    }
     if (action.help) {
         chat({ username: "Commands · only you", message: "/play, /pause, /seek 1:30, /seek +10, /undo, /offset 2, /toggle, /list, /room NAME, /playlist, /select 2, /next, /delete 2, /undoplaylist, /shuffleremainingplaylist, /shuffleentireplaylist, /queue YOUTUBE_LINK. Start with // to send a slash." });
         return;
@@ -1339,12 +1342,10 @@ el("chat").onsubmit = event => {
         if (text.startsWith("/") && !text.startsWith("//")) {
             if (command(text.slice(1)) === false) return;
         } else {
-            // HTML maxlength counts UTF-16 units. The server counts Unicode
-            // scalars in the message after unescaping a leading slash.
             const message = text.startsWith("//") ? text.slice(1) : text;
-            const limit = features.maxChatMessageLength || 150;
-            if ([...message].length > limit) return note("Use a message of at most " + limit + " characters.");
-            send(call("chat", { text: message }));
+            const reply = call("chat", { text: message });
+            if (reply?.error) return note(reply.error);
+            send(reply);
         }
         el("message").value = "";
     }

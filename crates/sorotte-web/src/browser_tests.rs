@@ -203,6 +203,14 @@ fn room_actions_keep_server_authority_and_reject_duplicate_or_unsafe_entries() {
     assert_eq!(cmd("help")["help"], true);
     assert_eq!(cmd("select 2")["reply"]["Set"]["playlistIndex"]["index"], 1);
     assert_eq!(cmd("chat Hi")["reply"]["Chat"], "Hi");
+    for alias in ["ch", "chat"] {
+        // The legacy Hello in join() omits maxChatMessageLength.
+        let full = "🎞".repeat(50);
+        assert_eq!(cmd(&format!("{alias} {full}"))["reply"]["Chat"], full);
+        let too_long = cmd(&format!("{alias} {full}!"));
+        assert!(too_long["reply"].is_null(), "{too_long}");
+        assert!(too_long["error"].as_str().unwrap().contains("50"));
+    }
     assert_eq!(cmd("offset 2")["offset"], 2.);
     assert_eq!(cmd("undo")["undoSeek"], true);
     assert_eq!(
