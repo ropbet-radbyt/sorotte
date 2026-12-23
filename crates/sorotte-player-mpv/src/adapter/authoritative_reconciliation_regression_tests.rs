@@ -141,6 +141,7 @@ struct InterleavedAuthorityTransport {
     core_idle_response: bool,
     pause_event_after_response: Option<bool>,
     verified_transition_before_playlist_response: bool,
+    joining_during_load: bool,
     no_position: bool,
     next_playlist: Option<Value>,
     read_playlist: bool,
@@ -190,6 +191,15 @@ impl MpvJsonIpcTransport for InterleavedAuthorityTransport {
         let request: Value = serde_json::from_str(line.trim()).expect("valid IPC request");
         let request_id = request["request_id"].as_u64().expect("request id");
         let property = request["command"][1].as_str().expect("get-property name");
+        if self.joining_during_load && !self.read_playlist && property == MPV_PROPERTY_PLAYLIST {
+            self.pending_lines
+                .push_back("{\"event\":\"file-loaded\"}\n".into());
+        }
+        if self.joining_during_load && property == MPV_PROPERTY_PAUSE {
+            self.pending_lines
+                .push_back("{\"event\":\"playback-restart\"}\n".into());
+            self.joining_during_load = false;
+        }
         if property == MPV_PROPERTY_PLAYLIST && self.verified_transition_before_playlist_response {
             self.pending_lines.push_back(format!(
                 "{}\n",
@@ -324,6 +334,21 @@ fn attachment_to_an_open_paused_file_publishes_once_without_a_replayed_event() {
     assert_eq!(files[0].name, "current.mkv");
     assert_eq!(files[0].duration_seconds, Some(90.));
     assert_eq!(delivery.load_outcomes().count(), 1);
+}
+
+#[test]
+fn attachment_during_file_load_keeps_the_announcement_after_playback_restart() {
+    let mut adapter = MpvAdapter::with_test_transport(InterleavedAuthorityTransport {
+        joining_during_load: true,
+        pause_response: true,
+        core_idle_response: true,
+        ..Default::default()
+    });
+    adapter.observed_state.duration_seconds = Some(90.);
+    adapter.reconcile_initial_playback();
+    let delivery = collect_pending_player_delivery(&mut adapter);
+    assert_eq!(delivery.load_outcomes().count(), 1);
+    assert_eq!(delivery.local_files().count(), 1);
 }
 
 #[test]

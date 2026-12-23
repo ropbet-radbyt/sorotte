@@ -144,7 +144,9 @@ impl MpvAdapter {
         else {
             return;
         };
-        if self.active_file_loaded
+        // A playback-restart can mark transport ready even when file-loaded
+        // arrived before playlist identity and never completed this attempt.
+        if attempt.physical_file_loaded()
             || self.latest_start_file_observation.is_some()
             || self.pending_load_request().is_some()
             || attempt.command_id.is_some()
@@ -168,7 +170,10 @@ impl MpvAdapter {
         };
         if self.active_load_attempt_id == Some(attempt_id)
             && self.latest_start_file_observation.is_none()
-            && !self.active_file_loaded
+            && self
+                .player_lifecycle
+                .active_attempt()
+                .is_some_and(|active| active.id == attempt_id && !active.physical_file_loaded())
             && self.observed_state.path.as_ref() == Some(&path)
             && entries.iter().any(|entry| {
                 entry["id"].as_i64() == Some(entry_id)
