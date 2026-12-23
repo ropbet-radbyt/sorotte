@@ -9,12 +9,6 @@ impl GuiRuntimeState {
     ) -> Option<GuiSavedSessionConnectTarget> {
         configuration_model::saved_session_connect_target(&self.settings.draft)
     }
-    pub(in crate::app) fn connect_blocked_by_player_setup_issue(&self) -> bool {
-        configuration_model::connect_blocked_by_player_setup_issue(
-            &self.settings.draft,
-            &self.player.setup_issue,
-        )
-    }
     pub(in crate::app) fn submitted_saved_server_connect_settings(
         &self,
         intent: GuiSavedServerConnectIntent,

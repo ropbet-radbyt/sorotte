@@ -61,8 +61,11 @@ impl GuiPersistedConfigRuntimeOwner {
         let _ = self.maybe_sync_media_match_wire_decisions(handle, &mut projected_state);
         if !self.startup_saved_connect_attempted {
             self.startup_saved_connect_attempted = true;
+            // A draft may already have changed before the first runtime pump.
+            // Only auto-connect while the form still represents the saved profile.
             if projected_state.session.pending_operation.is_none()
                 && !self.session_active()
+                && !projected_state.has_unsaved_configuration_changes()
                 && projected_state.saved_session_connect_target().is_some()
             {
                 self.complete_saved_server_connect_runtime(handle, &mut projected_state, false);
