@@ -89,7 +89,7 @@ allowed_operating_systems = ["linux", "macos", "windows"]
 
 [[ignored_test]]
 id = "IGN-CLI-001"
-source = "crates/sorotte-cli/src/tests/mpv_smoke/explicit_ipc_borderline.rs"
+source = "crates/sorotte-cli/src/tests/mpv_smoke/explicit_ipc_desync_fastforward.rs"
 test = "connected_client_session_real_mpv_explicit_ipc_smoke_borderline_fastforward_without_server_rtt_does_not_seek_real_player"
 source_reason = "requires local standalone mpv binary and media asset"
 tier = "manual"
