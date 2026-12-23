@@ -30,7 +30,7 @@ function servers(resources) {
 
 export function createLibrary(changed, stop) {
     let discovered = [], client, active, poll;
-    let choose, target;
+    let choose, target, browsing = false;
     const dialog = el("library");
     const clear = () => el("results").replaceChildren();
     const selected = () => el("servers").value ? discovered[Number(el("servers").value)] : null;
@@ -246,6 +246,7 @@ export function createLibrary(changed, stop) {
     }
 
     function offer() {
+        browsing = false;
         clear();
         if (!selected()) setStatus(login.machine ? "Your previous server is unavailable. Choose a server." : "Choose a server to use for matching.");
         else if (!choose) setStatus("Connected. Sorotte will look here when a local copy is unavailable.");
@@ -297,7 +298,7 @@ export function createLibrary(changed, stop) {
     }
 
     function present(video, outcome) {
-        if (!dialog.open || !target) return;
+        if (!dialog.open || !target || browsing) return;
         if (outcome.copy) return dialog.close();
         clear();
         if (video.key !== target.key) {
@@ -332,6 +333,9 @@ export function createLibrary(changed, stop) {
         if (!el("servers").value) return setStatus("Choose a server to search.");
         const server = discovered[Number(el("servers").value)];
         if (!server || (kind !== "search" && !validKey(key))) return;
+        // The room can finish its lookup independently. Once the viewer
+        // starts browsing, only their search should update this dialog.
+        browsing = true;
         const signal = begin();
         clear();
         setStatus("Loading…");

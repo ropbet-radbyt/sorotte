@@ -569,7 +569,7 @@ async function playlistFixture(url) {
 
 async function localPlexFixture(url, tcp, legacy = false, crossServer = false, history = false) {
     const timeline = [];
-    let holdStop;
+    let holdStop, holdMatch;
     const roomName = legacy ? "Legacy" : "Local";
     const link = url + "/#room=" + roomName;
     const name = legacy ? "Episode 02 [1080p].webm" : "Episode 02 [1080p].mkv";
@@ -603,6 +603,9 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
                 clientIdentifier: "library", accessToken: "server-secret", connections: [{ uri: server }] }]);
         }
         if (u.origin === server && req.headers()["x-plex-token"] === "server-secret") {
+            if (u.pathname === "/hubs/search") return respond({ MediaContainer: { Metadata: [
+                { title: "Manual search result", ratingKey: "42", type: "movie" },
+            ] } });
             if (history && u.pathname === "/:/timeline") {
                 timeline.push(u.searchParams.get("state"));
                 if (holdStop && timeline.at(-1) === "stopped") await holdStop;
@@ -616,7 +619,10 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
                 let rows = [];
                 if (u.pathname.includes("/2/") && u.searchParams.get("type") === "4") {
                     if (file === name && scenario === "direct") rows = [item(22, name)];
-                    if (file === name && scenario === "ambiguous") rows = [item(22, name), item(23, name)];
+                    if (file === name && scenario === "ambiguous") {
+                        if (holdMatch) await holdMatch;
+                        rows = [item(22, name), item(23, name)];
+                    }
                     if (size === String(bytes.length) && scenario === "renamed") rows = [item(22, "S01E02 [987].webm")];
                 }
                 return respond({ MediaContainer: { totalSize: rows.length, size: rows.length, Metadata: rows } });
@@ -1110,7 +1116,24 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await guest.click("#unlink");
             await guest.click("#closePlex");
             await guest.getByRole("button", { name: "Find on Plex" }).click();
-            await guest.click("#linkPlex");
+            let release;
+            holdMatch = new Promise(resolve => { release = resolve; });
+            try {
+                const started = lookups.length;
+                await guest.click("#linkPlex");
+                await until("automatic Plex lookup", () => lookups.slice(started).some(row => row.file === name && row.type === "4"));
+                await guest.fill("#query", "Manual");
+                await guest.press("#query", "Enter");
+                await guest.getByText("Manual search result").waitFor();
+            } finally {
+                release();
+                holdMatch = null;
+            }
+            await guest.waitForFunction(() => document.querySelector("#sourceHint").textContent.includes("Choose the matching version"));
+            assert.deepEqual(await guest.locator("#results button").allTextContents(), ["Manual search result"],
+                "a late automatic lookup replaced a manual Plex search");
+            await guest.click("#closePlex");
+            await guest.getByRole("button", { name: "Find on Plex" }).click();
             await guest.locator("#results button").nth(1).waitFor();
             assert(await guest.locator("#video").isHidden());
             await guest.getByRole("button", { name: /Episode 22/ }).click();
