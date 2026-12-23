@@ -1129,7 +1129,12 @@ async function plexFixture(url, tcp) {
                 if (req.headers()["x-plex-token"] === "server-secret") {
                     if (u.pathname === "/hubs/search") return respond({ MediaContainer: { Hub: [
                         { Metadata: [{ title: "A movie", ratingKey: "321", type: "movie" },
-                            { title: "The sequel", ratingKey: "456", type: "movie" }] }] } });
+                            { title: "Long season", ratingKey: "455", type: "season" }] }] } });
+                    if (u.pathname === "/library/metadata/455/children") return respond({ MediaContainer: {
+                        Metadata: Array.from({ length: 101 }, (_, index) => ({
+                            title: "Episode " + (index + 1), type: "episode", ratingKey: index === 100 ? "456" : String(1000 + index),
+                        })),
+                    } });
                     if (u.pathname === "/library/metadata/321") return respond({ MediaContainer: { Metadata: [
                         { Media: [{ Part: [{ file: "/private/Example.webm", key: "/library/parts/2/stream.webm", size }] }] }] } });
                     if (u.pathname === "/library/metadata/456") return respond({ MediaContainer: { Metadata: [
@@ -1164,9 +1169,24 @@ async function plexFixture(url, tcp) {
         await until("append preserves Plex identifier", () => shared.files.length === 2);
         assert.deepEqual(shared.sorottePlexPlaylistUris, [reference, null]);
         await page.click("#addPlex");
-        await page.fill("#query", "sequel");
+        await page.fill("#query", "season");
         await page.press("#query", "Enter");
-        await page.getByText("The sequel").click();
+        await page.getByText("Long season").click();
+        const results = page.locator("#results");
+        await results.getByText("Episode 100", { exact: true }).waitFor();
+        const last = results.getByText("Episode 101", { exact: true });
+        const next = results.getByText("Next page", { exact: true });
+        assert.equal(await last.count(), 0);
+        assert.equal(await next.count(), 1, "Plex returned 101 episodes but the final episode is unreachable");
+        await next.click();
+        await last.waitFor();
+        assert.match(await page.innerText("#plexStatus"), /Page 2 of 2/);
+        assert.equal(await next.count(), 0);
+        await results.getByText("Previous page", { exact: true }).click();
+        await results.getByText("Episode 1", { exact: true }).waitFor();
+        await next.click();
+        await last.click();
+        assert.equal(requests.filter(path => path === "/library/metadata/455/children").length, 1);
         await until("append Plex to mixed playlist", () => shared.files.length === 3);
         assert.equal(shared.sorottePlexPlaylistUris[0], reference);
         assert.match(shared.sorottePlexPlaylistUris[2], /^plex:\/\/unitserver\/metadata\/456\?/);

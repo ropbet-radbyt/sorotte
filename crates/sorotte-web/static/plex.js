@@ -308,6 +308,26 @@ export function createLibrary(changed, stop) {
         }
     }
 
+    // Browse the complete response without building an entire long season's
+    // worth of buttons or asking the server for the same list again.
+    function showTitles(videos, start = 0) {
+        const pageSize = 100;
+        const end = Math.min(start + pageSize, videos.length);
+        const turnPage = offset => {
+            showTitles(videos, offset);
+            el("results").firstElementChild.focus();
+        };
+        clear();
+        if (start) result("Previous page", () => turnPage(start - pageSize));
+        for (const item of videos.slice(start, end)) {
+            const label = [item.grandparentTitle, item.parentTitle, item.title, item.year].filter(Boolean).join(" · ");
+            result(label, () => browse(["show", "season"].includes(item.type) ? "children" : "item", item.ratingKey));
+        }
+        if (end < videos.length) result("Next page", () => turnPage(end));
+        const page = videos.length > pageSize ? `Page ${1 + start / pageSize} of ${Math.ceil(videos.length / pageSize)}. ` : "";
+        setStatus(videos.length ? page + "Choose a title. Playback uses the original file." : "No matching titles.");
+    }
+
     async function browse(kind, key) {
         if (!el("servers").value) return setStatus("Choose a server to search.");
         const server = discovered[Number(el("servers").value)];
@@ -336,11 +356,7 @@ export function createLibrary(changed, stop) {
                 const rows = container.Metadata || (container.Hub || []).flatMap(hub => hub.Metadata || []);
                 const videos = rows.filter(item => validKey(item.ratingKey) &&
                     ["episode", "movie", "show", "season"].includes(item.type));
-                for (const item of videos.slice(0, 100)) {
-                    const label = [item.grandparentTitle, item.parentTitle, item.title, item.year].filter(Boolean).join(" · ");
-                    result(label, () => browse(["show", "season"].includes(item.type) ? "children" : "item", item.ratingKey));
-                }
-                setStatus(videos.length ? "Choose a title. Playback uses the original file." : "No matching titles.");
+                showTitles(videos);
                 return;
             } catch { if (signal.aborted) return; }
         }
