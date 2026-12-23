@@ -1552,9 +1552,23 @@ async function savedFolderFixture(url, context) {
         const root = await navigator.storage.getDirectory();
         const shows = await root.getDirectoryHandle("Shows");
         await shows.getFileHandle("Two.webm", { create: true });
+        const unavailable = await shows.getDirectoryHandle("Offline", { create: true });
+        await unavailable.getFileHandle("Three.webm", { create: true });
+        const values = FileSystemDirectoryHandle.prototype.values;
+        FileSystemDirectoryHandle.prototype.values = function () {
+            if (this.name === "Offline") {
+                FileSystemDirectoryHandle.prototype.values = values;
+                throw new DOMException("Unavailable", "NotReadableError");
+            }
+            return values.call(this);
+        };
     });
     await page.getByRole("button", { name: "Rescan" }).click();
-    await page.locator("#folders").getByText("2 videos").waitFor();
+    await page.getByRole("button", { name: "Rescan" }).waitFor();
+    assert.match(await folders.first().innerText(), /2 videos.*incomplete/i,
+        "one offline subfolder must not hide the readable videos");
+    await page.getByRole("button", { name: "Rescan" }).click();
+    await page.locator("#folders").getByText("3 videos · Saved", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Remove" }).click();
     await page.locator("#folders li").waitFor({ state: "detached" });
     await page.reload();

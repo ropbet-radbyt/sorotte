@@ -183,6 +183,8 @@ The local video and folder index stay on the viewer's machine. The tab sends the
 
 Drop a folder into **Media sources** or use **Choose folder**. Sorotte scans subfolders and opens matching videos locally. Scanning never adds files to the playlist. Each row shows **Saved** or **This tab**. To use a folder until the tab reloads or closes, turn off **Remember folders in this browser** before adding it.
 
+If a subfolder is unreadable, Sorotte marks the scan incomplete and keeps the videos it could read. You can still match filenames. To match renamed files by size and duration, restore access and rescan or remove the unavailable folder.
+
 Where supported, Sorotte saves a read-only folder reference in IndexedDB. The browser decides whether it needs permission again. Use **Allow access** to reconnect a folder, **Rescan** after adding files or **Remove** to forget the folder. A browser without reusable folder references can still scan a dropped folder. The alternative picker may ask to “Upload” the entire folder. Confirming gives the page access to those files. Sorotte keeps the scan on this device.
 
 Brave drops last for this tab only. To remember a folder in desktop Brave, paste `brave://flags/#file-system-access-api` into the address bar, set **File System Access API** to **Enabled** and relaunch Brave. This [optional Brave flag](https://github.com/brave/brave-browser/issues/18979) lets sites ask for file access across the browser. Return to **Media sources**, check **Remember folders in this browser** and use **Choose folder**.

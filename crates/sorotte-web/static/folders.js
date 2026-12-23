@@ -43,6 +43,8 @@ async function durationMillis(file, signal) {
 // Store sizes on scan entries, not File objects for the entire library.
 // A rescan replaces the entries. Reopen the selected file to check its size.
 async function sameSize(target, roots, signal) {
+    // A skipped directory could contain a second file of the same size.
+    if (roots.some(root => root.needsAccess || root.incomplete)) return null;
     const hits = [];
     function* entries() {
         for (const [order, root] of roots.entries()) {
@@ -210,6 +212,7 @@ export function createFolders(changed) {
 
     async function scan(root, prompt = false) {
         root.busy = true;
+        root.incomplete = false;
         root.status = "Scanning…";
         root.index.clear();
         render();
@@ -217,8 +220,10 @@ export function createFolders(changed) {
         async function walk(dir, depth = 1) {
             for await (const entry of dir.values()) {
                 if (root.removing) return;
-                if (entry.kind === "directory") await walk(entry, depth + 1);
-                else if (video.test(entry.name)) {
+                if (entry.kind === "directory") {
+                    try { await walk(entry, depth + 1); }
+                    catch { root.incomplete = true; }
+                } else if (video.test(entry.name)) {
                     indexFile(root.index, entry, depth);
                     count++;
                 }
@@ -234,8 +239,10 @@ export function createFolders(changed) {
             else {
                 await walk(handle);
                 root.status = count + (count === 1 ? " video" : " videos");
+                if (root.incomplete) root.status += " · Scan incomplete. Check subfolder access and rescan.";
             }
         } catch {
+            root.incomplete = true;
             root.index.clear();
             root.status = "Couldn’t read this folder. Check access and retry.";
         } finally {

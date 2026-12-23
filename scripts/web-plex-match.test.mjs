@@ -120,6 +120,15 @@ test("renamed local Plex candidates require unique size and corroborating durati
 test("cancelled and incomplete local scans cannot pick a renamed file", async () => {
     const root = { name: "TV", index: new Map() };
     indexFile(root.index, { ...file, name: "Original.mkv" });
+    const locked = { name: "Archive", index: new Map(), needsAccess: true };
+    const skipped = await localMatch(selection, [root, locked], undefined, () => 123250);
+    assert.equal(skipped.copy, undefined, "a folder awaiting permission can hide another same-size copy");
+    root.incomplete = true;
+    assert.equal((await localMatch(selection, [root], undefined, () => 123250)).copy, undefined);
+    const exact = { name: "Shows", index: new Map(), incomplete: true };
+    indexFile(exact.index, file);
+    assert.equal((await localMatch(selection, [exact])).copy.file, file);
+    root.incomplete = false;
     indexFile(root.index, { name: "Missing.mkv", getFile() { throw Error("Moved"); } });
     const partial = await localMatch(selection, [root], undefined, () => 123250);
     assert.equal(partial.copy, undefined);
