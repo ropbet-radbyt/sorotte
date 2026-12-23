@@ -285,6 +285,49 @@ fn appending_an_unselected_row_preserves_room_transport() {
 }
 
 #[test]
+fn oversized_replacement_cannot_select_a_different_row_in_the_old_playlist() {
+    for lifecycle in [false, true] {
+        let mut runtime = playing_playlist(lifecycle);
+        let mut client = playlist_client(lifecycle);
+        let files = (0..=DEFAULT_PLAYLIST_MAX_ITEMS)
+            .map(|index| format!("{index}.mkv"))
+            .collect();
+        let sent = client.run_replace_playlist(files, Some(0)).unwrap();
+        let lines = queued_client_lines(&mut client);
+        for line in &lines {
+            exchange(&mut runtime, "alice", line);
+        }
+        assert_eq!(runtime.room_playlist_state("room").index, Some(1));
+        assert_eq!(runtime.room_playback_state("room").position, 120.0);
+        assert!(!runtime.room_playback_state("room").paused);
+        assert_eq!(
+            client.session().current_room_playlist().unwrap().index,
+            Some(1)
+        );
+        assert!(!sent && lines.is_empty());
+    }
+}
+
+#[test]
+fn queueing_past_the_character_limit_leaves_the_local_selection_alone() {
+    for lifecycle in [false, true] {
+        let mut client = playlist_client(lifecycle);
+        // Three 5-character filenames leave 9,985 characters available.
+        let sent = client
+            .run_queue_playlist_item("映".repeat(9986), true)
+            .unwrap();
+        let playlist = client.session().current_room_playlist().unwrap();
+        assert_eq!((playlist.files.len(), playlist.index), (3, Some(1)));
+        assert!(!sent && queued_client_lines(&mut client).is_empty());
+        assert!(
+            client
+                .run_queue_playlist_item("映".repeat(9985), true)
+                .unwrap()
+        );
+    }
+}
+
+#[test]
 fn queueing_without_selection_preserves_room_transport() {
     let mut runtime = playing_playlist(true);
     let mut client = playlist_client(true);

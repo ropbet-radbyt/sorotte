@@ -249,6 +249,11 @@ impl ClientSession {
             return self.runtime_actions_for_local_playlist_replace(files, target);
         }
 
+        // Legacy servers process the edit and index independently. A rejected
+        // edit could otherwise select a row from the previous playlist.
+        if !sorotte_protocol::playlist_fits_limits(&files) {
+            return Vec::new();
+        }
         let target_index = if select_after_queue {
             files.len().saturating_sub(1)
         } else {
@@ -323,7 +328,9 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
-        if files.iter().any(|file| file.is_empty()) {
+        if !sorotte_protocol::playlist_fits_limits(&files)
+            || files.iter().any(|file| file.is_empty())
+        {
             return Vec::new();
         }
 
