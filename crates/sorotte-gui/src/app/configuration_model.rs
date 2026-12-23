@@ -257,8 +257,7 @@ impl GuiConfigurationContext<'_> {
         }
 
         for row in &self.public_servers.servers {
-            let (host, _) = parse_host_and_optional_port_from_host_arg(&row.address);
-            if host.trim().is_empty() {
+            if PublicServerConfig::parse_address(&row.address).is_none() {
                 issues.push(GuiValidationIssue::external(
                     "Public Servers",
                     "Address",
@@ -669,12 +668,14 @@ pub(super) fn apply_public_server_selection(
     let Some(row) = servers.servers.get(index) else {
         return Err("No public server exists at the requested index.");
     };
-    let (host, port) = parse_host_and_optional_port_from_host_arg(&row.address);
+    let endpoint = PublicServerConfig::parse_address(&row.address);
+    // A malformed saved row must remain selectable for editing or removal.
     set_selected_public_server_index(servers, Some(index));
+    let (host, port) = endpoint.ok_or("Public-server address is not valid.")?;
     let _ = configuration.apply_text_value(SettingId::ConnectionHost, &host);
     let _ = configuration.apply_text_value(
         SettingId::ConnectionPort,
-        &port.map_or_else(String::new, |value| value.to_string()),
+        &port.map_or_else(String::new, |value| value.get().to_string()),
     );
     Ok(())
 }
@@ -684,8 +685,8 @@ pub(super) fn normalize_public_servers(servers: Vec<(String, String)>) -> Vec<(S
         .filter_map(|(label, address)| {
             let label = normalized_editable_text(&label)?;
             let address = normalized_editable_text(&address)?;
-            let (host, _) = parse_host_and_optional_port_from_host_arg(&address);
-            (!host.trim().is_empty()).then_some((label, address))
+            PublicServerConfig::parse_address(&address)?;
+            Some((label, address))
         })
         .collect()
 }

@@ -1,7 +1,5 @@
-use sorotte_client_app::app_boundary::state::parse_host_and_optional_port_from_host_arg;
-
 use sorotte_client_app::app_boundary::state::{
-    StoredClientSettings, stored_client_settings_runtime_snapshot,
+    PublicServerConfig, StoredClientSettings, stored_client_settings_runtime_snapshot,
 };
 
 use super::runtime_owner::GuiPersistedConfigRuntimeOwner;
@@ -374,8 +372,7 @@ impl SorotteGuiShellAppState {
                 "Custom public-server label and address must both be non-empty.",
             );
         };
-        let (host, _) = parse_host_and_optional_port_from_host_arg(&address);
-        if host.trim().is_empty() {
+        if PublicServerConfig::parse_address(&address).is_none() {
             return self.record_action_error("Custom public-server address is not valid.");
         }
 

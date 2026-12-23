@@ -23,8 +23,8 @@ use sorotte_client_app::app_boundary::application::{
     ClientApplication, ClientApplicationSettings, ClientCommand, ClientEvent,
 };
 use sorotte_client_app::app_boundary::state::{
-    AutoplayThresholdOverride, RoomName, StoredClientSettingsRuntimeSnapshot,
-    StreamingQualityDowngradeSuggestion, Username, parse_host_and_optional_port_from_host_arg,
+    AutoplayThresholdOverride, PublicServerConfig, RoomName, StoredClientSettingsRuntimeSnapshot,
+    StreamingQualityDowngradeSuggestion, Username,
 };
 use sorotte_client_core::{
     AUTOPLAY_TICK_INTERVAL_SECONDS, ChatNotification, ClientEffect, ClientMediaMatchPeerFileState,

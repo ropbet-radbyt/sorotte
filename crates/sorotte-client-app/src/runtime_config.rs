@@ -697,6 +697,15 @@ pub struct PublicServerConfig {
     pub address: String,
 }
 
+impl PublicServerConfig {
+    /// Validate a server row before projecting it into separate host and port fields.
+    pub fn parse_address(address: &str) -> Option<(String, Option<ServerPort>)> {
+        let (host, port) = validated_endpoint(address.trim());
+        let port = port.ok()?;
+        (!host.trim().is_empty()).then_some((host, port))
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum TlsPolicy {
     RequireTls,
@@ -1475,12 +1484,7 @@ struct ResolvedPublicServers {
     first_endpoint: Option<ResolvedEndpoint>,
 }
 
-fn resolve_endpoint(
-    field: impl Into<String>,
-    address: &str,
-    issues: &mut Vec<ClientConfigIssue>,
-) -> ResolvedEndpoint {
-    let field = field.into();
+fn validated_endpoint(address: &str) -> (String, Result<Option<ServerPort>, String>) {
     let (host, embedded_port) = parse_endpoint(address);
     let validated = match embedded_port {
         Ok(Some(port)) => ServerPort::new(port)
@@ -1489,6 +1493,15 @@ fn resolve_endpoint(
         Ok(None) => Ok(None),
         Err(message) => Err(message.to_owned()),
     };
+    (host, validated)
+}
+
+fn resolve_endpoint(
+    field: impl Into<String>,
+    address: &str,
+    issues: &mut Vec<ClientConfigIssue>,
+) -> ResolvedEndpoint {
+    let (host, validated) = validated_endpoint(address);
     let (port, is_valid) = match validated {
         Ok(port) => (port, true),
         Err(message) => {

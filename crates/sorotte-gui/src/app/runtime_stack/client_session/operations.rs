@@ -1529,8 +1529,7 @@ impl GuiClientSession {
                     .to_owned(),
             );
         };
-        let (host, _) = parse_host_and_optional_port_from_host_arg(&address);
-        if host.trim().is_empty() {
+        if PublicServerConfig::parse_address(&address).is_none() {
             return Err(
                 "Client-core session runtime cannot connect because the selected public-server address is invalid."
                     .to_owned(),
