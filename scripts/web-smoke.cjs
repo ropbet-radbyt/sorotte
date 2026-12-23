@@ -1826,13 +1826,18 @@ async function roomFixture(url, web, tcp) {
     await bob.fill("#message", "Hello <b>room</b>");
     await bob.press("#message", "Enter");
     await alice.getByText("Hello <b>room</b>").waitFor();
-    await alice.click("#toggle");
+    await alice.evaluate(() => document.activeElement.blur());
+    await alice.keyboard.down("Space");
     const time = page => page.evaluate(() => document.querySelector("video").currentTime);
     const paused = page => page.evaluate(() => document.querySelector("video").paused);
     await until("browser play", async () => (await time(bob)) > 0.3);
+    // A key repeat can arrive after the first toggle has reached both tabs.
+    await alice.keyboard.down("Space");
+    await alice.keyboard.up("Space");
     await bob.click("#ahead");
     await until("browser seek", async () => (await time(alice)) > 10);
-    await alice.click("#toggle");
+    assert.equal(room.paused, false, "holding Space should play once without pausing again");
+    await alice.keyboard.press("Space");
     await until("browser pause", async () => await paused(alice) && await paused(bob));
     assert(Math.abs(await time(alice) - await time(bob)) < 0.5);
     console.log("Guest invite, roster, readiness, chat, browser play, seek and pause passed.");

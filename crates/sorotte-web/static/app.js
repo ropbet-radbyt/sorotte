@@ -1494,8 +1494,9 @@ document.addEventListener("keydown", event => {
         scrubState = "active";
         return;
     }
-    if (event.key === " ") toggle();
-    else skip(event.key === "ArrowLeft" ? -seekStep() : seekStep());
+    if (event.key === " ") {
+        if (!event.repeat) toggle();
+    } else skip(event.key === "ArrowLeft" ? -seekStep() : seekStep());
     event.preventDefault();
 });
 
