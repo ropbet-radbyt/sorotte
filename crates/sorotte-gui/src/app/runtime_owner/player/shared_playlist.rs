@@ -116,16 +116,15 @@ impl GuiPersistedConfigRuntimeOwner {
         };
         let contents = std::fs::read_to_string(path)
             .map_err(|error| format!("Shared playlist import failed reading '{path}': {error}"))?;
-        let m3u = format != SharedPlaylistImportFormat::Text;
-        let detect_hls = m3u || sorotte_client_core::has_extended_m3u_header(&contents);
-        let Some(lines) = sorotte_client_core::playlist_import_lines(&contents, m3u, detect_hls)
-        else {
-            if !m3u {
+        let m3u = format != SharedPlaylistImportFormat::Text
+            || sorotte_client_core::has_extended_m3u_header(&contents);
+        let Some(lines) = sorotte_client_core::playlist_import_lines(&contents, m3u, m3u) else {
+            if format == SharedPlaylistImportFormat::Text {
                 return Err("This text file contains a streaming manifest. Open it as an M3U or M3U8 video instead.".to_owned());
             }
             return Ok(None);
         };
-        let playlist_items = if format == SharedPlaylistImportFormat::Text {
+        let playlist_items = if !m3u {
             lines
                 .into_iter()
                 .map(SharedPlaylistImportItem::RawSharedEntry)

@@ -98,6 +98,21 @@ fn startup_playlist_reads_media_rows_without_m3u_directives() {
 }
 
 #[test]
+fn startup_playlist_reads_cr_delimited_extended_text_playlist() {
+    let path = std::env::temp_dir().join(format!("sorotte-cr-{}.txt", std::process::id()));
+    std::fs::write(&path, "#EXTM3U\r#EXTINF:20,Intro\rIntro.mp4\rOutro.mp4\r").unwrap();
+    let lines = protocol_lines_for_startup_playlist_load_from_file(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let ProtocolMessage::Set(change) = decode_message_line(&lines[0]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        change.set.playlist_change.unwrap().files,
+        ["Intro.mp4", "Outro.mp4"]
+    );
+}
+
+#[test]
 fn startup_playlist_never_queues_stream_segments() {
     let mut sent = Vec::new();
     for extension in ["m3u8", "m3u", "txt"] {

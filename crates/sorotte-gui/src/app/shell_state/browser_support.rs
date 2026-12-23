@@ -123,6 +123,12 @@ pub(in crate::app) fn save_playlist_entries_to_path(
         .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u") || ext.eq_ignore_ascii_case("m3u8"));
     let mut contents = String::new();
     for (index, entry) in entries.iter().enumerate() {
+        if entry.contains(['\r', '\n']) {
+            return Err(format!(
+                "Cannot save playlist entry {}. Remove the line break or replace this entry before saving.",
+                index + 1
+            ));
+        }
         if index != 0 {
             contents.push('\n');
         }

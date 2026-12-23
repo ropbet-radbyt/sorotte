@@ -228,6 +228,8 @@ Room names are normal Syncplay room names. Controlled-room suffix parsing and co
 
 Shared playlist support includes connect-time playlist load in the CLI and GUI playlist import/edit/open/shuffle/undo workflows. URL playlist entries can be restricted with trusted-domain settings.
 
+Text playlists use one entry per line. A file starting with `#EXTM3U` uses M3U rules even when its extension is `.txt`. The desktop app resolves relative paths in these playlists from the playlist folder. If a shared entry contains a line break, saving stops before writing the file and tells you which entry to edit.
+
 ## Diagnostics
 
 Useful CLI diagnostics:
