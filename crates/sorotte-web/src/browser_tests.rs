@@ -165,6 +165,31 @@ fn completion_requires_the_original_selection_and_is_consumed_once() {
 }
 
 #[test]
+fn text_import_rejects_hls_manifests_before_publishing_segments() {
+    join();
+    playlist();
+    for m3u in [false, true] {
+        let result = call(json!({
+            "op":"import", "m3u":m3u, "next":false,
+            "text":"\u{feff}#EXTM3U\r\n#EXT-X-TARGETDURATION:10\r\n#EXTINF:10,\r\npart-01.ts\r\n#EXT-X-ENDLIST"
+        }));
+        assert_eq!(
+            result,
+            json!({"error":"Streaming manifests cannot be imported."})
+        );
+    }
+    let ordinary =
+        call(json!({"op":"import","m3u":false,"next":false,"text":"#EXT-X-1.mkv\nmovie.ts"}));
+    let rows = ordinary["message"][0]["Set"]["playlistChange"]["files"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        &rows[rows.len() - 2..],
+        &[json!("#EXT-X-1.mkv"), json!("movie.ts")]
+    );
+}
+
+#[test]
 fn room_actions_keep_server_authority_and_reject_duplicate_or_unsafe_entries() {
     join();
     playlist();

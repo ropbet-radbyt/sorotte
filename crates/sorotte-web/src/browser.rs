@@ -608,6 +608,15 @@ impl Browser {
             }
             Request::Shuffle { all } => json!(self.runtime.direct_shuffle(all)),
             Request::Import { text, m3u, next } => {
+                // A browser download can give a streaming manifest a .txt
+                // extension. Recognize the header before sharing any entries.
+                let m3u = m3u
+                    || text
+                        .trim_start_matches('\u{feff}')
+                        .trim_start()
+                        .lines()
+                        .next()
+                        == Some("#EXTM3U");
                 let Some(lines) = sorotte_client_core::playlist_import_lines(&text, m3u, m3u)
                 else {
                     return Some(json!({"error":"Streaming manifests cannot be imported."}));
