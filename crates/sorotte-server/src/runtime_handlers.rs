@@ -597,7 +597,12 @@ impl ServerRuntime {
             }
             replacement_outbound
                 .extend(self.refresh_mixed_readiness_cohort(&previous_session.room)?);
-            self.cleanup_room_if_empty(&previous_session.room)?;
+            // Replacing a membership in place is not a last-viewer departure.
+            if previous_session.room != room_name
+                || !self.room_should_be_retained_when_empty(&room_name)
+            {
+                self.cleanup_room_if_empty(&previous_session.room)?;
+            }
         }
         if let Some(peer_ip) = peer_ip.filter(|peer_ip| !peer_ip.is_empty()) {
             self.client_peer_ips

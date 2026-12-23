@@ -80,6 +80,10 @@ Load permanent room names from a file:
 
 Each permanent-room file line is treated as a room name.
 
+When the last viewer leaves a permanent room or a persistent room with a
+playlist, playback pauses at the departure position. Returning viewers can
+resume there even if the server has stayed running.
+
 Enable stats snapshots:
 
 ```powershell

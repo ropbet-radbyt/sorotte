@@ -1243,7 +1243,9 @@ impl ServerRuntime {
     }
 
     pub(crate) fn room_should_be_retained_when_empty(&self, room_name: &str) -> bool {
-        self.room_is_persistent(room_name) && !self.room_playlist_state(room_name).files.is_empty()
+        self.room_is_permanent(room_name)
+            || (self.room_is_persistent(room_name)
+                && !self.room_playlist_state(room_name).files.is_empty())
     }
 
     pub(crate) fn persistent_room_creation_identity(&self, client_id: &str) -> String {
@@ -1542,13 +1544,18 @@ impl ServerRuntime {
         if !self.clients_in_room(room_name).is_empty() {
             return Ok(());
         }
-        if self.room_is_permanent(room_name) {
-            self.persist_room_if_needed(room_name)?;
-            return Ok(());
-        }
         if self.room_should_be_retained_when_empty(room_name) {
-            self.persist_room_if_needed(room_name)?;
-            return Ok(());
+            // Keep the same resume position in memory as a database reload.
+            // Only time spent with a viewer in the room counts as playback.
+            let now = self.current_time_seconds();
+            let state = self.room_playback_state_mut(room_name);
+            if !state.paused {
+                state.position = state.position_at(now);
+                state.updated_at_seconds = now;
+                state.paused = true;
+                self.advance_transport_authority_revision(room_name);
+            }
+            return self.persist_room_at_if_needed(room_name, now);
         }
         self.remove_room_runtime_state(room_name);
         self.delete_persisted_room_if_needed(room_name)?;

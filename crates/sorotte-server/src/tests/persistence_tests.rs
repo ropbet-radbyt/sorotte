@@ -118,6 +118,80 @@ fn decode_single_list_rooms(
 }
 
 #[test]
+fn retained_rooms_pause_after_the_final_viewer_switches_rooms() {
+    check_last_departure(false);
+}
+
+#[test]
+fn retained_rooms_pause_after_the_final_viewer_disconnects() {
+    check_last_departure(true);
+}
+
+fn check_last_departure(permanent: bool) {
+    let mut runtime = ServerRuntime::with_persistent_rooms_enabled(!permanent);
+    runtime.set_time_now_override_seconds(Some(100.0));
+    if permanent {
+        runtime.set_permanent_rooms(["movie"]);
+    }
+    for name in ["alice", "bob"] {
+        let hello = json!({"Hello":{"username":name,"room":{"name":"movie"},"version":"9.9.9"}});
+        let lines = runtime
+            .handle_line_fanout(name, &hello.to_string())
+            .unwrap();
+        acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&lines));
+    }
+    for line in [
+        r#"{"Set":{"playlistChange":{"files":["episode.mkv"]}}}"#,
+        r#"{"Set":{"playlistIndex":{"index":0}}}"#,
+        r#"{"State":{"playstate":{"position":42.0,"paused":false,"doSeek":true}}}"#,
+    ] {
+        let lines = runtime.handle_line_fanout("alice", line).unwrap();
+        acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&lines));
+    }
+    runtime.handle_transport_disconnect_fanout("bob").unwrap();
+    assert!(!runtime.room_playback_state("movie").paused);
+    // A replacement Hello on the same connection does not vacate the room.
+    runtime
+        .handle_line_fanout(
+            "alice",
+            r#"{"Hello":{"username":"alice","room":{"name":"movie"},"version":"9.9.9"}}"#,
+        )
+        .unwrap();
+    assert!(!runtime.room_playback_state("movie").paused);
+    runtime.set_time_now_override_seconds(Some(105.0));
+    if permanent {
+        runtime.handle_transport_disconnect_fanout("alice").unwrap();
+    } else {
+        runtime
+            .handle_line_fanout("alice", r#"{"Set":{"room":{"name":"lobby"}}}"#)
+            .unwrap();
+    }
+    runtime.set_time_now_override_seconds(Some(3705.0));
+    let join = runtime
+        .handle_line_fanout(
+            "returning",
+            r#"{"Hello":{"username":"carol","room":{"name":"movie"},"version":"9.9.9"}}"#,
+        )
+        .unwrap();
+    acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&join));
+    let tick = runtime
+        .advance_time_and_collect_fanout(super::SERVER_STATE_INTERVAL_SECONDS)
+        .unwrap();
+    let state = decode_directed_lines(&tick)
+        .into_iter()
+        .find_map(|(recipient, message)| match message {
+            ProtocolMessage::State(payload) if recipient == "returning" => payload.state.playstate,
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        (state.position, state.paused),
+        (Some(47.0), Some(true)),
+        "permanent={permanent}"
+    );
+}
+
+#[test]
 fn persistent_room_retains_playlist_index_and_position_after_empty_transition() {
     let mut runtime = ServerRuntime::with_persistent_rooms_enabled(true);
     runtime.set_time_now_override_seconds(Some(0.0));
