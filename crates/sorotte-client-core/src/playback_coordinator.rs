@@ -3203,7 +3203,18 @@ impl PlaybackCoordinator {
             self.metrics.steady_state_skew_seconds = Some(local_position - room_position);
         }
 
-        if !episode_snapshot.decision_made {
+        // The first advancing frame can be aligned, yet a later room clock
+        // can move ahead before stability is confirmed. Revisit that no-op
+        // without restarting an active correction or its budget.
+        let lag_after_alignment = lag > self.config.negligible_lag_seconds
+            && matches!(
+                self.config.recovery_policy,
+                RecoveryPolicy::Balanced | RecoveryPolicy::StayClosest
+            )
+            && !episode_snapshot.degraded
+            && !episode_snapshot.seek_active
+            && !episode_snapshot.catchup_active;
+        if !episode_snapshot.decision_made || lag_after_alignment {
             let mut decision_made = true;
             // After fetching a room seek, a few seconds of lag can take minutes
             // to close at 1.05x. Spend the existing alignment seek only when

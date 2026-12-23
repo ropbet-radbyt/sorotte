@@ -2148,6 +2148,40 @@ fn repeated_samples_of_a_stalled_frame_still_restart_recovery_stability() {
 }
 
 #[test]
+fn recovery_reconsiders_lag_that_appears_before_playback_stabilizes() {
+    for policy in [RecoveryPolicy::Balanced, RecoveryPolicy::StayClosest] {
+        let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+        coordinator.config.recovery_policy = policy;
+        coordinator.update_desired_room_state(desired(generation, 1, false, 0.0));
+        coordinator.observe(
+            playing(generation, 0.0, 0.0)
+                .with_phase(PlayerTransportPhase::Rebuffering)
+                .with_cache_pause(true),
+        );
+        coordinator.observe(playing(generation, 1.0, 1.0));
+        coordinator.observe(playing(generation, 2.0, 2.0));
+        assert!(coordinator.ordinary_correction_blocked());
+        // The first decision needed no correction. Playback has not yet
+        // completed its stability window when the room clock moves ahead.
+        coordinator.update_desired_room_state(desired(generation, 2, false, 5.0));
+        for second in 3..=8 {
+            let now = f64::from(second);
+            coordinator.observe(playing(generation, now, now));
+        }
+        let episode = coordinator.recovery_episode().unwrap();
+        let metrics = coordinator.metrics();
+        if policy == RecoveryPolicy::Balanced {
+            assert_eq!(metrics.gentle_catchup_count, 1);
+            assert!(episode.catchup_deadline_seconds.is_some());
+            assert_eq!(metrics.hard_seek_count, 0);
+        } else {
+            assert_eq!(metrics.hard_seek_count, 1);
+            assert_eq!(metrics.gentle_catchup_count, 0);
+        }
+    }
+}
+
+#[test]
 fn recovery_replayed_observations_do_not_restart_playback_stability() {
     let mut coordinator = PlaybackCoordinator::new(PlaybackCoordinatorConfig {
         stability_interval_seconds: 1.0,

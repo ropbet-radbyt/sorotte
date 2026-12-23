@@ -70,6 +70,10 @@ Recovery is one generation-scoped episode:
 4. choose at most one recovery strategy for the episode;
 5. require continuous observed advancement and convergence for the configured stability interval before closing it.
 
+The player can report a frame twice when a property change coincides with a periodic read. For the stability check, identical positions within 50 ms of the first report count as one sample. A position that stays unchanged beyond that window restarts the check.
+
+If playback starts in sync and falls behind before it stabilizes, `balanced` and `stay-closest` can still start recovery. A new room timestamp cannot restart an active correction or replenish its seek budget.
+
 With the default `balanced` policy:
 
 - lag up to 1 second continues without correction;
