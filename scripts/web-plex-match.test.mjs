@@ -597,15 +597,26 @@ test("Plex conversion obtains a decision, confines tokens to that server and sto
         destroy() { this.destroyed = true; }
     }
     globalThis.window = Object.assign(new EventTarget(), { Hls });
-    globalThis.document = { createElement: () => ({}), head: { append: script => script.onload() } };
+    let loads = 0;
+    globalThis.document = { createElement: () => ({ remove() {} }), head: { append: script => {
+        if (++loads === 1) script.onerror();
+        else script.onload();
+    } } };
     globalThis.fetch = async (input, options) => {
         sent.push({ url: new URL(input), options });
         return Response.json({ MediaContainer: { generalDecisionCode: 1001 } });
     };
-    const stop = transcode({}, {
+    const convert = () => transcode({}, {
         plex: { key: "42" }, client: "device", mediaIndex: 1, quality: "720",
         url: "https://test.plex.direct/library/parts/2/episode?X-Plex-Token=private",
     }, () => { failures++; });
+    const first = convert();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(failures, 1);
+    first();
+    sent.length = failures = 0;
+    const stop = convert();
+    assert.equal(loads, 2, "a later Plex session must retry the HLS script");
     assert.equal(sent.length, 1);
     assert(sent[0].url.pathname.endsWith("/decision"));
     assert.equal(sent[0].options.redirect, "error");

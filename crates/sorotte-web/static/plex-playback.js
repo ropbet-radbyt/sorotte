@@ -1,7 +1,7 @@
 // Keep the physical stream and account-specific progress out of the room.
-import { call } from "./core.js";
+import { call, mediaScript } from "./core.js";
 const base = "/video/:/transcode/universal/";
-let hls;
+const loadHls = mediaScript("/hls.js");
 
 function identity(media) {
     return {
@@ -32,13 +32,6 @@ export function transcode(video, media, fail) {
     const args = streamOptions(media, session);
     const root = source.origin + base;
     let engine, closed = false;
-    hls ??= new Promise((resolve, reject) => {
-        const script = document.createElement("script");
-        script.src = "/hls.js";
-        script.onload = resolve;
-        script.onerror = reject;
-        document.head.append(script);
-    });
     // Request a playback decision for this exact version and session.
     // Starting HLS without it can reuse a previous Direct Play decision.
     const decision = new URL(root + "decision?" + args);
@@ -49,7 +42,7 @@ export function transcode(video, media, fail) {
         const result = (await response.json()).MediaContainer;
         if (Number(result?.generalDecisionCode) >= 2000) throw Error("Plex rejected this version");
     });
-    Promise.all([hls, prepare]).then(() => {
+    Promise.all([loadHls(), prepare]).then(() => {
         if (closed) return;
         if (!window.Hls?.isSupported()) throw Error("HLS unavailable");
         engine = new window.Hls({

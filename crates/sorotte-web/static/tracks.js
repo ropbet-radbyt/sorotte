@@ -1,4 +1,5 @@
 import { matroska } from "./matroska.js";
+import { mediaScript } from "./core.js";
 
 const el = id => document.getElementById(id);
 function remember(key, value) {
@@ -103,7 +104,7 @@ function bitmap(video, entry) {
     };
 }
 
-let libass;
+const loadLibass = mediaScript("/subtitles-octopus.js");
 
 function timestamp(time) {
     const cs = Math.max(0, Math.round(time * 100));
@@ -151,14 +152,7 @@ function styled(video, entry) {
         entry.track.mode = "showing";
         el("notice").textContent = "Styled subtitles are unavailable. Showing plain text.";
     }
-    libass ??= new Promise((resolve, reject) => {
-        const script = document.createElement("script");
-        script.src = "/subtitles-octopus.js";
-        script.onload = resolve;
-        script.onerror = reject;
-        document.head.append(script);
-    });
-    Promise.all([libass, entry.fonts?.()]).then(([, fonts]) => {
+    Promise.all([loadLibass(), entry.fonts?.()]).then(([, fonts]) => {
         if (closed) return;
         for (const font of fonts || []) urls.push(URL.createObjectURL(new Blob([font])));
         renderer = new window.SubtitlesOctopus({

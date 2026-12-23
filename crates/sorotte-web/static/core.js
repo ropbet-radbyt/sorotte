@@ -3,6 +3,25 @@
 let wasm;
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 
+// Share one load across concurrent users of a media library. A failed
+// request should only affect this attempt, not later files in the tab.
+export function mediaScript(src, initialize) {
+    let pending;
+    return () => pending ??= new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = src;
+        script.onload = resolve;
+        script.onerror = error => {
+            script.remove();
+            reject(error);
+        };
+        document.head.append(script);
+    }).then(initialize).catch(error => {
+        pending = null;
+        throw error;
+    });
+}
+
 export async function loadCore(bytes) {
     if (wasm) return wasm;
     const imports = { sorotte: {

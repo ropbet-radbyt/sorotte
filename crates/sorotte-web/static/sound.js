@@ -1,14 +1,9 @@
 import { createTracks } from "./tracks.js";
+import { mediaScript } from "./core.js";
 
 // The video remains the clock for every alternate audio track.
-const script = src => new Promise((resolve, reject) => {
-    const tag = document.createElement("script");
-    tag.src = src;
-    tag.onload = resolve;
-    tag.onerror = reject;
-    document.head.append(tag);
-});
-let demuxer, decoder;
+const loadDemuxer = mediaScript("/mediabunny.js");
+const loadDecoder = mediaScript("/ac3.js", () => window.MediabunnyAc3.registerAc3Decoder());
 
 function native(video, codec) {
     return video.canPlayType('audio/mp4; codecs="' + codec + '"') !== "";
@@ -101,7 +96,7 @@ export function createSound(report) {
     }
 
     async function prepare(current, copy) {
-        await (demuxer ??= script("/mediabunny.js"));
+        await loadDemuxer();
         if (video !== current) return;
         const mb = window.Mediabunny;
         mb.Logging.level = mb.LogLevel.Silent;
@@ -132,7 +127,7 @@ export function createSound(report) {
             try {
                 if (codec === "ac3" || codec === "eac3") {
                     globalThis[Symbol.for("@mediabunny/ac3:workerUrl")] = "/ac3.worker.js";
-                    await (decoder ??= script("/ac3.js").then(() => window.MediabunnyAc3.registerAc3Decoder()));
+                    await loadDecoder();
                 }
                 if (!await track.canDecode()) throw Error();
                 if (selection === token) decode(track, codec);

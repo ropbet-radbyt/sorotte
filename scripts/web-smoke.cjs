@@ -1270,6 +1270,30 @@ function makeAudio(codec = "eac3", avc = false) {
         "-ac", "2", codec === "ac3" ? ac3 : mkv], { windowsHide: true });
 }
 
+async function retryAudioFixture(url) {
+    const failed = [];
+    for (const asset of ["mediabunny.js", "ac3.js"]) {
+        const page = await newPage();
+        page.setDefaultTimeout(7000);
+        let requests = 0;
+        await page.route("**/" + asset, route => ++requests === 1 ? route.abort() : route.continue());
+        await page.goto(url);
+        for (const attempt of [1, 2]) {
+            await page.fill("#room", "Audio-" + asset + attempt);
+            await page.click("#connect");
+            await page.waitForSelector("#session");
+            await page.setInputFiles("#file", mkv);
+            await page.waitForFunction(() => document.querySelector("#audioStatus").textContent);
+            const status = await page.innerText("#audioStatus");
+            if (attempt === 1) assert.match(status, /browser audio/i);
+            else if (requests !== 2 || !status.includes("E-AC-3")) failed.push({ asset, requests, status });
+            await page.click("#leave");
+        }
+        await page.close();
+    }
+    assert.deepEqual(failed, [], "a failed audio script must not silence the next file");
+}
+
 async function trackFixture(url) {
     const file = path.join(output, "tracks.mkv");
     const sub = path.join(output, "private-captions.srt");
@@ -1301,7 +1325,13 @@ async function trackFixture(url) {
     assert.equal(await showing(), 0);
     const ass = path.join(output, "private-captions.ass");
     execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-i", sub, ass], { windowsHide: true });
+    await page.route("**/subtitles-octopus.js", route => route.abort(), { times: 1 });
     await page.setInputFiles("#subtitleFile", ass);
+    await page.waitForFunction(() => document.querySelector("#notice").textContent.includes("plain text"));
+    assert.equal(await showing(), 1);
+    const retry = await page.inputValue("#subtitleTrack");
+    await page.selectOption("#subtitleTrack", "");
+    await page.selectOption("#subtitleTrack", retry);
     await page.waitForSelector(".libassjs-canvas-parent canvas", { state:"attached" });
     await page.click("#toggle:enabled");
     const hasStyledCaption = () => {
@@ -1807,7 +1837,7 @@ async function run() {
             makeAudio("ac3");
             await audioFixture(url, "AC-3");
         },
-        audio: async () => { await audioFixture(url); await trackFixture(url); },
+        audio: async () => { await audioFixture(url); await trackFixture(url); await retryAudioFixture(url); },
         history: () => localPlexFixture(url, tcp, false, false, true),
         "local-plex": () => localPlexFixture(url, tcp),
         "cross-plex": () => localPlexFixture(url, tcp, false, true),
