@@ -135,7 +135,7 @@ class PlaybackLifecycleSystemTests(unittest.TestCase):
             )
         )
 
-    def test_scheduled_write_failure_is_bound_to_the_exact_large_frame_lease(self) -> None:
+    def test_scheduled_write_failure_is_bound_to_the_held_seek_lease(self) -> None:
         records = [
             {
                 "transition": "TX-DELIVERY-001",
@@ -147,23 +147,16 @@ class PlaybackLifecycleSystemTests(unittest.TestCase):
             },
             {
                 "transition": "TX-DELIVERY-001",
-                "identities": {
-                    "frame-receipt": 41,
-                    "frame-bytes": system.WRITE_FAILURE_FRAME_PAYLOAD_BYTES + 100,
-                },
-            },
-            {
-                "transition": "TX-FAIL-001",
-                "identities": {"frame-receipt": 42},
+                "identities": {"frame-receipt": 41, "frame-bytes": 120},
             },
         ]
-
-        delivery = system.bounded_playback_frame_delivery(
-            records,
-            after=0,
-            minimum_frame_bytes=system.WRITE_FAILURE_FRAME_PAYLOAD_BYTES,
-        )
-        self.assertEqual(delivery["identities"]["frame-receipt"], 41)
+        self.assertEqual(system.held_playback_frame_receipt(records, after=0), 41)
+        self.assertIsNone(system.held_playback_frame_receipt(records[:2], after=0))
+        self.assertIsNone(system.held_playback_frame_receipt(records, after=3))
+        records.append({
+            "transition": "TX-FAIL-001",
+            "identities": {"frame-receipt": 42},
+        })
         self.assertIsNone(
             system.exact_leased_frame_failure(
                 records,
@@ -198,9 +191,7 @@ class PlaybackLifecycleSystemTests(unittest.TestCase):
                 frame_receipt=41,
             )
 
-    def test_fault_frame_is_bounded_and_only_the_follower_gets_a_write_barrier(self) -> None:
-        self.assertGreaterEqual(system.WRITE_FAILURE_FRAME_PAYLOAD_BYTES, 256 * 1024)
-        self.assertLess(system.WRITE_FAILURE_FRAME_PAYLOAD_BYTES, 512 * 1024 - 16 * 1024)
+    def test_only_the_follower_gets_the_targeted_seek_barrier(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             harness = system.PlaybackLifecycleHarness(
@@ -227,7 +218,7 @@ class PlaybackLifecycleSystemTests(unittest.TestCase):
         self.assertNotIn("SOROTTE_LIFECYCLE_WRITE_BARRIER", controller)
         self.assertEqual(
             follower["SOROTTE_LIFECYCLE_WRITE_BARRIER"],
-            system.LIFECYCLE_WRITE_BARRIER_MODE,
+            "leased-seek-frame:4.25",
         )
 
     def test_lifecycle_write_barrier_markers_are_derived_from_follower_evidence(self) -> None:

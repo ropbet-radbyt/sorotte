@@ -23,7 +23,7 @@ pub(crate) use sorotte_client_app::app_boundary::transport::framing::{
 
 const LIFECYCLE_WRITE_BARRIER_ENV: &str = "SOROTTE_LIFECYCLE_WRITE_BARRIER";
 const LIFECYCLE_WRITE_BARRIER_MODE: &str = "leased-oversized-frame";
-const LIFECYCLE_WRITE_BARRIER_MIN_FRAME_BYTES: usize = 256 * 1024;
+const LIFECYCLE_SEEK_BARRIER_PREFIX: &str = "leased-seek-frame:";
 const LIFECYCLE_WRITE_BARRIER_TIMEOUT: Duration = Duration::from_secs(15);
 const LIFECYCLE_WRITE_BARRIER_READY_SUFFIX: &str = ".leased-frame-ready";
 const LIFECYCLE_WRITE_BARRIER_RELEASE_SUFFIX: &str = ".leased-frame-release";
@@ -50,7 +50,7 @@ fn parse_lifecycle_write_barrier(
     evidence_enabled: bool,
     configured: Option<&str>,
     evidence_path: Option<&Path>,
-    frame_bytes: usize,
+    line: &str,
 ) -> anyhow::Result<Option<LifecycleWriteBarrier>> {
     let Some(configured) = configured.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
@@ -60,18 +60,30 @@ fn parse_lifecycle_write_barrier(
             "{LIFECYCLE_WRITE_BARRIER_ENV} requires lifecycle evidence to be enabled"
         ));
     }
-    if configured != LIFECYCLE_WRITE_BARRIER_MODE {
-        return Err(anyhow::anyhow!(
-            "{LIFECYCLE_WRITE_BARRIER_ENV} must be {LIFECYCLE_WRITE_BARRIER_MODE:?}"
-        ));
-    }
     let evidence_path = evidence_path.ok_or_else(|| {
         anyhow::anyhow!(
             "{LIFECYCLE_WRITE_BARRIER_ENV} requires {}",
             sorotte_lifecycle_evidence::EVIDENCE_PATH_ENV
         )
     })?;
-    if frame_bytes < LIFECYCLE_WRITE_BARRIER_MIN_FRAME_BYTES {
+    let selected = if configured == LIFECYCLE_WRITE_BARRIER_MODE {
+        line.len().saturating_add(2) >= 256 * 1024
+    } else if let Some(seconds) = configured.strip_prefix(LIFECYCLE_SEEK_BARRIER_PREFIX) {
+        let target = seconds.parse::<f64>()?;
+        anyhow::ensure!(target.is_finite() && target >= 0.0, "invalid barrier seek");
+        match sorotte_protocol::decode_message_line(line)? {
+            sorotte_protocol::ProtocolMessage::State(message) => message
+                .state
+                .playstate
+                .is_some_and(|state| state.do_seek == Some(true) && state.position == Some(target)),
+            _ => false,
+        }
+    } else {
+        anyhow::bail!(
+            "{LIFECYCLE_WRITE_BARRIER_ENV} must be {LIFECYCLE_WRITE_BARRIER_MODE:?} or {LIFECYCLE_SEEK_BARRIER_PREFIX}<seconds>"
+        );
+    };
+    if !selected {
         return Ok(None);
     }
     Ok(Some(LifecycleWriteBarrier {
@@ -86,9 +98,7 @@ fn parse_lifecycle_write_barrier(
     }))
 }
 
-fn lifecycle_write_barrier_for_frame(
-    frame_bytes: usize,
-) -> anyhow::Result<Option<LifecycleWriteBarrier>> {
+fn lifecycle_write_barrier_for_frame(line: &str) -> anyhow::Result<Option<LifecycleWriteBarrier>> {
     let configured = std::env::var(LIFECYCLE_WRITE_BARRIER_ENV).ok();
     let evidence_path =
         std::env::var_os(sorotte_lifecycle_evidence::EVIDENCE_PATH_ENV).map(PathBuf::from);
@@ -96,12 +106,12 @@ fn lifecycle_write_barrier_for_frame(
         sorotte_lifecycle_evidence::global_enabled(),
         configured.as_deref(),
         evidence_path.as_deref(),
-        frame_bytes,
+        line,
     )
 }
 
-async fn await_lifecycle_write_barrier(frame_bytes: usize) -> anyhow::Result<()> {
-    let Some(barrier) = lifecycle_write_barrier_for_frame(frame_bytes)? else {
+async fn await_lifecycle_write_barrier(line: &str) -> anyhow::Result<()> {
+    let Some(barrier) = lifecycle_write_barrier_for_frame(line)? else {
         return Ok(());
     };
     await_configured_lifecycle_write_barrier(barrier).await
@@ -164,7 +174,7 @@ where
 {
     while let Some(pending) = runtime.pending_protocol_line()? {
         let write = async {
-            await_lifecycle_write_barrier(pending.line().len().saturating_add(2)).await?;
+            await_lifecycle_write_barrier(pending.line()).await?;
             write_protocol_line(writer, pending.line()).await
         };
         tokio::pin!(write);
@@ -323,10 +333,27 @@ mod tests {
     }
 
     #[test]
+    fn seek_write_barrier_only_blocks_the_requested_causal_state() {
+        let barrier = |line| {
+            parse_lifecycle_write_barrier(
+                true,
+                Some("leased-seek-frame:4.25"),
+                Some(Path::new("evidence/client-follower.jsonl")),
+                line,
+            )
+            .expect("seek barrier configuration")
+        };
+        assert!(barrier(r#"{"List":null}"#).is_none());
+        assert!(barrier(r#"{"State":{"playstate":{"position":4.25}}}"#).is_none());
+        assert!(barrier(r#"{"State":{"playstate":{"position":7,"doSeek":true}}}"#).is_none());
+        assert!(barrier(r#"{"State":{"playstate":{"position":4.25,"doSeek":true}}}"#).is_some());
+    }
+
+    #[test]
     fn lifecycle_write_barrier_is_evidence_gated_bounded_and_path_derived() {
         let evidence_path = Path::new("evidence/client-follower.jsonl");
         assert_eq!(
-            parse_lifecycle_write_barrier(false, None, None, usize::MAX)
+            parse_lifecycle_write_barrier(false, None, None, "")
                 .expect("an absent barrier must be inert"),
             None
         );
@@ -335,40 +362,30 @@ mod tests {
                 false,
                 Some(LIFECYCLE_WRITE_BARRIER_MODE),
                 Some(evidence_path),
-                usize::MAX,
+                "",
             )
             .expect_err("ordinary clients must reject the verification-only barrier")
             .to_string()
             .contains("requires lifecycle evidence")
         );
         assert!(
-            parse_lifecycle_write_barrier(
-                true,
-                Some("unknown-mode"),
-                Some(evidence_path),
-                usize::MAX,
-            )
-            .expect_err("unknown barrier modes must fail closed")
-            .to_string()
-            .contains(LIFECYCLE_WRITE_BARRIER_MODE)
+            parse_lifecycle_write_barrier(true, Some("unknown-mode"), Some(evidence_path), "",)
+                .expect_err("unknown barrier modes must fail closed")
+                .to_string()
+                .contains(LIFECYCLE_WRITE_BARRIER_MODE)
         );
         assert!(
-            parse_lifecycle_write_barrier(
-                true,
-                Some(LIFECYCLE_WRITE_BARRIER_MODE),
-                None,
-                usize::MAX,
-            )
-            .expect_err("the marker path must derive from lifecycle evidence")
-            .to_string()
-            .contains(sorotte_lifecycle_evidence::EVIDENCE_PATH_ENV)
+            parse_lifecycle_write_barrier(true, Some(LIFECYCLE_WRITE_BARRIER_MODE), None, "",)
+                .expect_err("the marker path must derive from lifecycle evidence")
+                .to_string()
+                .contains(sorotte_lifecycle_evidence::EVIDENCE_PATH_ENV)
         );
         assert_eq!(
             parse_lifecycle_write_barrier(
                 true,
                 Some(LIFECYCLE_WRITE_BARRIER_MODE),
                 Some(evidence_path),
-                262_143,
+                &"x".repeat(262_141),
             )
             .expect("ordinary frames must bypass the barrier"),
             None
@@ -378,7 +395,7 @@ mod tests {
             true,
             Some(LIFECYCLE_WRITE_BARRIER_MODE),
             Some(evidence_path),
-            262_144,
+            &"x".repeat(262_142),
         )
         .expect("valid barrier configuration")
         .expect("the threshold frame must be gated");
@@ -467,15 +484,16 @@ mod tests {
                 .unwrap()
             );
             eprintln!("barrier fixture: evidence initialized");
+            let line = "x".repeat(262_142);
             assert!(
-                lifecycle_write_barrier_for_frame(262_143)
+                lifecycle_write_barrier_for_frame(&line[1..])
                     .unwrap()
                     .is_none()
             );
-            let barrier = lifecycle_write_barrier_for_frame(262_144)
+            let barrier = lifecycle_write_barrier_for_frame(&line)
                 .unwrap()
                 .expect("the configured threshold must produce the barrier");
-            let waiting = tokio::spawn(await_lifecycle_write_barrier(262_144));
+            let waiting = tokio::spawn(async move { await_lifecycle_write_barrier(&line).await });
             tokio::time::timeout(Duration::from_secs(2), async {
                 while !barrier.ready_path.is_file() {
                     assert!(
