@@ -1,7 +1,6 @@
 import { call } from "./core.js";
 import { createPlayer, formatTime } from "./player.js";
 import { progress, forgetProgress } from "./plex-playback.js";
-import { createLibrary } from "./plex.js";
 import { roomVideo } from "./plex-match.js";
 import { createFolders } from "./folders.js";
 
@@ -95,13 +94,24 @@ const roomLogs = new Map();
 const youtubeTitles = new Map();
 let reconnects = 0;
 let lookup, tracking, haveRoster = false, preparing = false;
-const library = createLibrary(sourcesChanged, () => {
+// A failed module fetch is cached for this document. Retry once with
+// a distinct URL, then leave local playback and remote controls available.
+const plex = await import("./plex.js").catch(() => import("./plex.js?retry")).catch(() => null);
+const library = plex?.createLibrary(sourcesChanged, () => {
     endProgress();
     forgetProgress();
     for (const [key, copy] of copies) if (copy.plex) copies.delete(key);
     if (player?.selection?.plex) retireMedia("Disconnected from Plex.");
     sourcesChanged();
-});
+}) ?? {
+    status: "Plex could not load. Reload the page to try again.",
+    open() { note(this.status); },
+};
+if (!plex) {
+    el("serverInfo").textContent = library.status;
+    el("configurePlex").disabled = true;
+    for (const button of document.querySelectorAll(".plex, #addPlex")) button.hidden = true;
+}
 const folders = createFolders(sourcesChanged);
 
 let editSequence = 0, selectionGeneration = 0, switching;
@@ -813,7 +823,7 @@ function describeSelection() {
     el("choose").textContent = fileOnly || playlist.length ? "Open local copy" : "Open videos";
     el("empty").querySelector(".plex").textContent = current?.plex ? "Open with Plex" : current ? "Find on Plex" : "Browse Plex";
     el("sourceHint").textContent = fileOnly || playlist.length
-        ? "Open your copy or find it on Plex. Adjust what you share in Settings."
+        ? (plex ? "Open your copy or find it on Plex." : "Open your copy.") + " Adjust what you share in Settings."
         : "Everyone plays their own copy. Add videos to share their names in the room playlist.";
 }
 

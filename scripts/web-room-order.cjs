@@ -155,6 +155,30 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         await page.close();
     }
 
+    console.log("Losing the Plex browser module cannot stop local playback");
+    for (const transient of [false, true]) {
+        const page = await newPage();
+        page.on("pageerror", error => errors.push(error.message));
+        let requests = 0;
+        await page.route(url => url.pathname === "/plex.js", route => {
+            requests++;
+            return transient && requests > 1 ? route.continue() : route.abort();
+        });
+        await page.goto(url + "/#room=LocalOnly");
+        await page.waitForSelector("#connect:enabled, #retryStartup:visible");
+        assert(await page.isEnabled("#connect"), "local join blocked: " + await page.innerText("#joinError"));
+        assert.equal(requests, 2, "retry a failed import once");
+        await page.click("#manageSources");
+        assert.equal(await page.isDisabled("#configurePlex"), !transient);
+        if (!transient) assert.match(await page.innerText("#serverInfo"), /reload/i);
+        await page.click("#closeSources");
+        await page.click("#connect");
+        await page.waitForSelector("#session");
+        await open(page, "Local");
+        await page.click("#toggle:enabled");
+        await page.waitForFunction(() => document.querySelector("video").currentTime > 0);
+        await page.close();
+    }
     console.log("An older editor cannot switch the active row or overwrite another addition");
     {
         const host = await guest("Edit base", "Host");
