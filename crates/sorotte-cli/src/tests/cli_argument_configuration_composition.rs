@@ -54,6 +54,44 @@ fn unknown_attached_values_are_secret_safe_in_diagnostics() {
 }
 
 #[test]
+fn required_startup_values_accept_attached_arguments_and_reject_omissions() {
+    for flag in [
+        "--config-path",
+        "--config-root",
+        "--player-path",
+        "--language",
+        "--load-playlist-from-file",
+    ] {
+        let supplied = "path with spaces=x";
+        let separate = parse_syncplay_client_arg_overrides([flag, supplied]);
+        let attached = parse_syncplay_client_arg_overrides([format!("{flag}={supplied}")]);
+        assert!(
+            separate.unknown_options.is_empty() && separate == attached,
+            "{flag}"
+        );
+        let empty = format!("{flag}=");
+        for values in [
+            vec![flag],
+            vec![flag, "--no-store"],
+            vec![flag, ""],
+            vec![&empty],
+        ] {
+            let bad = parse_syncplay_client_arg_overrides(&values);
+            assert!(
+                bad.unknown_options
+                    .iter()
+                    .any(|issue| issue.matches_rejected_token(flag)),
+                "{values:?}"
+            );
+            assert_eq!(bad.no_store, values.contains(&"--no-store"));
+        }
+    }
+    let after = parse_syncplay_client_arg_overrides(["--", "--language=fr"]);
+    assert_eq!(after.player_args, ["--language=fr"]);
+    assert!(after.language.is_none());
+}
+
+#[test]
 fn attached_cli_configuration_values_cross_the_real_parser_boundary() {
     let overrides = parse_syncplay_client_arg_overrides([
         "--host=cli.example:4321",
