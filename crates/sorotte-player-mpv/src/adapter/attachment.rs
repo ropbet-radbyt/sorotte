@@ -21,6 +21,17 @@ impl MpvAdapter {
     pub(super) fn initialize_json_ipc_attachment(
         &mut self,
         endpoint: PathBuf,
+        client: MpvJsonIpcClient,
+    ) -> Result<(), PlayerError> {
+        self.install_json_ipc_client(endpoint, client)?;
+        self.ensure_observers_registered_if_attached();
+        self.reconcile_initial_playback();
+        Ok(())
+    }
+
+    pub(super) fn install_json_ipc_client(
+        &mut self,
+        endpoint: PathBuf,
         mut client: MpvJsonIpcClient,
     ) -> Result<(), PlayerError> {
         let replacing_attachment = self.ipc_client.is_some();
@@ -111,11 +122,6 @@ impl MpvAdapter {
         self.transport_observers_registered = false;
         self.reset_network_media_options_attachment_state();
         self.syncplay_osd_placement_restore = None;
-        #[cfg(not(test))]
-        {
-            self.ensure_observers_registered_if_attached();
-            self.reconcile_lifecycle_from_authority();
-        }
         emit_player_lifecycle_transition(
             "PLAYER-ATTACH-001",
             "player-attachment",
@@ -124,6 +130,55 @@ impl MpvAdapter {
             &[("attachment-epoch", self.lifecycle_epoch().get())],
         );
         Ok(())
+    }
+
+    pub(super) fn reconcile_initial_playback(&mut self) {
+        self.reconcile_lifecycle_from_authority();
+        // An already open player does not replay start-file or file-loaded
+        // to a new IPC connection. Only adopt the existing playback on this
+        // first snapshot. A load seen starting here still needs its own event.
+        let Some(attempt) = self.player_lifecycle.active_attempt() else {
+            return;
+        };
+        let (Some(entry_id), Some(path)) = (attempt.playlist_entry_id, self.current_path.clone())
+        else {
+            return;
+        };
+        if self.active_file_loaded
+            || self.latest_start_file_observation.is_some()
+            || self.pending_load_request().is_some()
+            || attempt.command_id.is_some()
+            || self.active_load_attempt_id != Some(attempt.id)
+            || !self
+                .observed_state
+                .position_seconds
+                .is_some_and(f64::is_finite)
+            || !Self::media_target_matches(&attempt.requested_target, &path)
+        {
+            return;
+        }
+        // Bracket the time-pos read with playlist identities. Neither a
+        // queued entry nor a replacement reusing the same path is sufficient.
+        let attempt_id = attempt.id;
+        let epoch = self.lifecycle_epoch();
+        let Ok(Some(Value::Array(entries))) =
+            self.read_authoritative_property_at_response_boundary(epoch, MPV_PROPERTY_PLAYLIST)
+        else {
+            return;
+        };
+        if self.active_load_attempt_id == Some(attempt_id)
+            && self.latest_start_file_observation.is_none()
+            && !self.active_file_loaded
+            && self.observed_state.path.as_ref() == Some(&path)
+            && entries.iter().any(|entry| {
+                entry["id"].as_i64() == Some(entry_id)
+                    && entry["playing"] == true
+                    && entry["current"] == true
+                    && entry["filename"].as_str() == Some(&path)
+            })
+        {
+            self.handle_file_loaded_observation(Some(path));
+        }
     }
 
     pub(super) fn reset_player_state_for_new_attachment(&mut self) {
