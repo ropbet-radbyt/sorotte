@@ -305,13 +305,14 @@ pub fn parse_sorotte_client_install_locator_config_root(
     contents: &str,
     install_root: &Path,
 ) -> Option<PathBuf> {
-    for line in contents.lines() {
+    // The storage picker writes [settings]. A legacy key elsewhere in the
+    // same file must not override that choice on the next launch.
+    let mut in_settings = false;
+    let mut legacy = None;
+    for line in contents.trim_start_matches('\u{feff}').lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with('#')
-            || trimmed.starts_with(';')
-            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
-        {
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_settings = trimmed.eq_ignore_ascii_case("[settings]");
             continue;
         }
         let Some((key, value)) = trimmed.split_once('=') else {
@@ -324,12 +325,13 @@ pub fn parse_sorotte_client_install_locator_config_root(
         let Some(value) = trim_non_empty(unquote_locator_value(value)) else {
             continue;
         };
-        return Some(normalize_path(
-            PathBuf::from(value),
-            Some(install_root.to_path_buf()),
-        ));
+        let root = normalize_path(PathBuf::from(value), Some(install_root.to_path_buf()));
+        if in_settings {
+            return Some(root);
+        }
+        legacy.get_or_insert(root);
     }
-    None
+    legacy
 }
 
 pub fn sorotte_client_install_locator_contents(install_root: &Path, storage_root: &Path) -> String {
@@ -441,6 +443,10 @@ pub fn ensure_sorotte_client_install_locator(
     })
 }
 
+fn parse_config_root_pointer(contents: &str) -> Option<PathBuf> {
+    trim_non_empty(contents.trim_start_matches('\u{feff}').lines().next()?).map(PathBuf::from)
+}
+
 pub fn load_sorotte_client_config_root_pointer_from_path(
     pointer_path: &Path,
 ) -> anyhow::Result<Option<PathBuf>> {
@@ -451,9 +457,7 @@ pub fn load_sorotte_client_config_root_pointer_from_path(
                 pointer_path.display()
             )
         })?;
-    Ok(contents.and_then(|contents| {
-        trim_non_empty(contents.lines().next().unwrap_or_default()).map(PathBuf::from)
-    }))
+    Ok(contents.as_deref().and_then(parse_config_root_pointer))
 }
 
 pub fn persist_sorotte_client_config_root_pointer(
@@ -633,8 +637,8 @@ where
                 pointer_path.display()
             )
         })?
-        .and_then(|contents| trim_non_empty(contents.lines().next().unwrap_or_default()))
-        .map(PathBuf::from)
+        .as_deref()
+        .and_then(parse_config_root_pointer)
     {
         return Ok(Some(SorotteClientStoragePaths::from_root(
             root,
@@ -1032,6 +1036,77 @@ mod tests {
 
         assert_eq!(paths.source, SorotteClientStorageSource::EnvConfigRoot);
         assert_eq!(paths.config_path, PathBuf::from("/env-root/sorotte.ini"));
+    }
+
+    #[test]
+    fn storage_root_change_survives_a_legacy_locator_before_settings() {
+        let fixture = LocatorFixture::new("legacy-root");
+        let install = &fixture.0;
+        let locator = sorotte_client_install_locator_path(install);
+        std::fs::write(
+            &locator,
+            "settingsRoot = old\n[client_settings]\nname = Alice\n",
+        )
+        .unwrap();
+        let reopen = || {
+            try_resolve_sorotte_client_storage_paths_from_lookup_with_install_root(
+                &lookup(base_env()),
+                || None,
+                || Some(install.clone()),
+                Path::is_file,
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .storage_root
+        };
+        assert_eq!(reopen(), install.join("old"));
+        for selected in ["new", "another"] {
+            persist_sorotte_client_install_locator(install, &install.join(selected)).unwrap();
+            assert_eq!(reopen(), install.join(selected));
+            assert!(
+                std::fs::read_to_string(&locator)
+                    .unwrap()
+                    .contains("name = Alice")
+            );
+        }
+    }
+
+    #[test]
+    fn storage_root_locator_accepts_a_utf8_signature_before_the_first_key() {
+        let fixture = LocatorFixture::new("signed-locator");
+        assert_eq!(
+            parse_sorotte_client_install_locator_config_root(
+                "\u{feff}configRoot = \"my data\"\r\n",
+                &fixture.0,
+            ),
+            Some(fixture.0.join("my data"))
+        );
+    }
+
+    #[test]
+    fn storage_root_pointer_ignores_the_utf8_signature_on_both_read_paths() {
+        let fixture = LocatorFixture::new("signed-pointer");
+        let pointer = sorotte_client_config_root_pointer_path(&fixture.0);
+        let target = fixture.0.join("my settings");
+        std::fs::write(&pointer, format!("\u{feff}{}\r\n", target.display())).unwrap();
+        let direct = load_sorotte_client_config_root_pointer_from_path(&pointer).unwrap();
+        let startup = resolve_sorotte_client_storage_paths_with_reader(
+            &lookup(base_env()),
+            || Some(fixture.0.clone()),
+            || None,
+            |_| true,
+            |_| read_sorotte_ini_contents_consistently_at_path(&pointer),
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (direct, startup.storage_root),
+            (Some(target.clone()), target)
+        );
     }
 
     #[test]

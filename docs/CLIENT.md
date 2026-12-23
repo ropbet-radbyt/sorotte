@@ -61,6 +61,8 @@ If install-folder `sorotte.ini` already exists, Sorotte leaves it untouched at s
 5. legacy GUI-saved custom root pointer in the platform default Sorotte folder
 6. platform default appdata root
 
+In the install-folder locator, a nonempty `configRoot` in `[settings]` takes precedence over legacy root entries outside that section. Older files with only a legacy entry still work.
+
 `SOROTTE_CLIENT_CONFIG_PATH` is a full-file override and points directly at `sorotte.ini` or another config file. `SOROTTE_CLIENT_CONFIG_ROOT` is a folder override and Sorotte uses `<dir>\sorotte.ini`.
 
 In the GUI, open `Interface & System` -> `Storage Location`. `Browse` selects a root and leaves the normal `Save` button available; saving writes the current configuration into the selected root, updates install-folder `sorotte.ini`, copies known Sorotte state/cache/tool files from the old root on a best-effort basis, and leaves the old folder untouched. `Use Default` selects the platform default root and saving writes that root into install-folder `sorotte.ini`. Persistent GUI changes are disabled while a CLI or environment override is active, because that external override wins on the next launch.
