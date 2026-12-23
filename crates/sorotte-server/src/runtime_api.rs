@@ -177,9 +177,15 @@ impl ServerRuntime {
             self.stats_next_snapshot_at_seconds = None;
             return Ok(());
         };
-        // Reconfiguration is an explicit startup/control-plane boundary: finish
-        // the old worker before opening or loading a replacement database.
-        drop(self.stats_persistence.take());
+        // Drain prior writes, but keep the old worker and schedule if the
+        // new database cannot be opened or its worker fails to start.
+        if self
+            .stats_persistence
+            .as_ref()
+            .is_some_and(|service| !service.flush())
+        {
+            return Err(ServerRuntimeError::PersistenceWorkerUnavailable("stats"));
+        }
         let store = StatsPersistenceStore::open(&db_path)?;
         self.stats_persistence = Some(StatsPersistenceService::start(
             store,

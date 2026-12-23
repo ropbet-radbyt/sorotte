@@ -449,6 +449,40 @@ fn stats_snapshot_after_a_gap_does_not_backdate_new_clients() {
 }
 
 #[test]
+fn failed_stats_database_change_keeps_the_current_store_and_schedule() {
+    let original = temporary_sqlite_path("stats-original");
+    let replacement = temporary_sqlite_path("stats-replacement");
+    let mut runtime = ServerRuntime::new();
+    runtime.set_time_now_override_seconds(Some(0.0));
+    runtime.set_stats_snapshot_start_delay_seconds(0.0);
+    runtime.set_stats_snapshot_interval_seconds(1.0);
+    runtime.set_stats_db_path(Some(original.clone())).unwrap();
+    runtime
+        .handle_line(
+            "client",
+            r#"{"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.0"}}"#,
+        )
+        .unwrap();
+    runtime.advance_time_and_collect_fanout(0.5).unwrap();
+    runtime
+        .set_stats_db_path(Some(original.join("invalid.sqlite3")))
+        .expect_err("the original database file cannot be a directory");
+    runtime.advance_time_and_collect_fanout(0.5).unwrap();
+    runtime
+        .set_stats_db_path(Some(replacement.clone()))
+        .unwrap();
+    runtime.advance_time_and_collect_fanout(1.0).unwrap();
+    runtime.flush_persistence().unwrap();
+    drop(runtime);
+    let first = load_stats_snapshot_rows(&original);
+    let second = load_stats_snapshot_rows(&replacement);
+    fs::remove_file(original).unwrap();
+    fs::remove_file(replacement).unwrap();
+    assert_eq!(first, vec![(1, "1.7.0".to_owned())]);
+    assert_eq!(second, vec![(2, "1.7.0".to_owned())]);
+}
+
+#[test]
 fn server_app_with_stats_db_path_wires_runtime_override() {
     let db_path = temporary_sqlite_path("server-app-stats");
     let _ = fs::remove_file(&db_path);
