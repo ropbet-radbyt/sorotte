@@ -1794,7 +1794,7 @@ where
             return Ok(());
         };
 
-        let report = timeline_report_for_event(&event, &item);
+        let report = timeline_report_with_previous(&event, &item, self.latest_report.as_ref());
         self.latest_report = Some(report.clone());
         if let Some(signature) =
             report.pending_receipt(self.last_report_signature.as_ref(), timeline_clock(now))
@@ -2302,16 +2302,28 @@ pub fn timeline_report_for_event(
     event: &PlexWatchEvent,
     item: &PlexMatchedItem,
 ) -> PlexTimelineReport {
+    timeline_report_with_previous(event, item, None)
+}
+
+fn timeline_report_with_previous(
+    event: &PlexWatchEvent,
+    item: &PlexMatchedItem,
+    previous: Option<&PlexTimelineReport>,
+) -> PlexTimelineReport {
+    // Pause and position can arrive independently. A missing sample is
+    // neither a resume nor a seek back to the start.
+    let previous = previous.filter(|report| report.rating_key == item.rating_key);
     PlexTimelineReport {
         rating_key: item.rating_key.clone(),
-        state: if event.paused.unwrap_or(false) {
-            PlexTimelineState::Paused
-        } else {
-            PlexTimelineState::Playing
+        state: match event.paused {
+            Some(true) => PlexTimelineState::Paused,
+            Some(false) => PlexTimelineState::Playing,
+            None => previous.map_or(PlexTimelineState::Playing, |report| report.state),
         },
         time_millis: event
             .position_seconds
             .and_then(seconds_to_millis)
+            .or_else(|| previous.map(|report| report.time_millis))
             .unwrap_or(0),
         duration_millis: event
             .duration_seconds

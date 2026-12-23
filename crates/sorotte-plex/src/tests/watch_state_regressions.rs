@@ -140,6 +140,37 @@ fn metadata_enrichment_and_later_absence_keep_the_current_item_and_report_thrott
 }
 
 #[test]
+fn partial_player_samples_preserve_plex_position_and_pause_until_a_real_seek() {
+    let file = movie_file();
+    let transport = FakeTransport::default();
+    select_fixture_movie(&transport, &file, "movie");
+    let mut engine = configured_engine(transport.clone());
+    let at = |second| SystemTime::UNIX_EPOCH + Duration::from_secs(second);
+    let sample = PlexWatchEvent::new(file);
+    engine.tick(Some(sample.clone().with_position_seconds(125.5)), at(1));
+    engine.tick(Some(sample.clone().with_paused(true)), at(2));
+    engine.tick(Some(sample.clone()), at(3));
+    engine.tick(Some(sample.clone().with_position_seconds(0.0)), at(4));
+    engine.tick(Some(sample.with_paused(false)), at(5));
+    engine.tick(None, at(6));
+    assert_eq!(
+        transport
+            .reports
+            .borrow()
+            .iter()
+            .map(|r| (r.state, r.time_millis))
+            .collect::<Vec<_>>(),
+        [
+            (PlexTimelineState::Playing, 125_500),
+            (PlexTimelineState::Paused, 125_500),
+            (PlexTimelineState::Paused, 0),
+            (PlexTimelineState::Playing, 0),
+            (PlexTimelineState::Stopped, 0),
+        ],
+    );
+}
+
+#[test]
 fn final_stop_retries_the_latest_observation_after_periodic_and_terminal_send_failures() {
     let file = movie_file();
     let transport = FakeTransport::default();
