@@ -144,6 +144,30 @@ test("exact case precedes configured folder order, and equal ranks are ambiguous
     assert(!root.index.has("private.txt"));
 });
 
+test("a folder finds an NFC filename on a decomposed filesystem", async () => {
+    const root = { name: "Shared", index: new Map() };
+    const stored = { ...file, name: "Cafe\u0301.mkv" };
+    indexFile(root.index, stored);
+    const video = roomVideo(null, [{ ...file, name: "Café.mkv" }]);
+    const { copy } = await localMatch(video, [root]);
+    assert.equal(copy?.file, stored);
+    assert.equal(copy.name, stored.name, "keep the actual filename for opening the selected copy");
+});
+
+test("Unicode case matching keeps exact spelling ahead of folder order", async () => {
+    const root = { name: "Local", index: new Map() };
+    const other = { name: "Other", index: new Map() };
+    const stored = { ...file, name: "ÉTÉ.mkv" };
+    const exact = { ...file, name: "été.mkv" };
+    const video = roomVideo(null, [exact]);
+    indexFile(root.index, stored);
+    assert.equal((await localMatch(video, [root])).copy?.file, stored);
+    indexFile(other.index, exact);
+    assert.equal((await localMatch(video, [root, other])).copy?.file, exact);
+    indexFile(root.index, { ...stored, name: "ÉtÉ.mkv" });
+    assert.equal((await localMatch(video, [root])).ambiguous, true);
+});
+
 test("Plex metadata keys are server-specific and the matching version can be last", async () => {
     const wrong = part(42, "Another version.mkv"), right = part(42, file.name);
     const direct = async route => {

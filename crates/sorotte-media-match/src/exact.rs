@@ -33,8 +33,8 @@ fn media_match_inventory_exact_target(target: &str) -> Option<ExactTarget> {
         || target_path.is_absolute()
         || target_path.components().count() > 1;
     Some(ExactTarget {
-        folded_key: key.to_ascii_lowercase(),
-        folded_file_name: file_name.to_ascii_lowercase(),
+        folded_key: key.to_lowercase(),
+        folded_file_name: file_name.to_lowercase(),
         key,
         file_name,
         has_path_context,
@@ -116,8 +116,8 @@ impl<T> ExactMatches<T> {
         } else {
             name.to_owned()
         };
-        let folded_path = path.to_ascii_lowercase();
-        let folded_file_name = file_name.to_ascii_lowercase();
+        let folded_path = path.to_lowercase();
+        let folded_file_name = file_name.to_lowercase();
         let ranks = self
             .targets
             .iter()
@@ -169,6 +169,23 @@ mod tests {
         hits.consider("tv/season/show.mkv", 2, 3, || Some(2));
         let hit = hits.finish().unwrap();
         assert_eq!((hit.candidate, hit.count), (2, 1));
+    }
+
+    #[test]
+    fn unicode_case_variants_are_fallbacks_for_names_and_relative_paths() {
+        for alias in ["été.mkv", "série/été.mkv"] {
+            let mut hits = ExactMatches::new([alias]);
+            hits.consider("media/SÉRIE/ÉTÉ.mkv", 0, 2, || Some(1));
+            let hit = hits.finish().expect("case variant should be a fallback");
+            assert!(!hit.exact_case);
+
+            let mut hits = ExactMatches::new([alias]);
+            hits.consider("media/SÉRIE/ÉTÉ.mkv", 0, 2, || Some(1));
+            hits.consider("media/série/été.mkv", 1, 2, || Some(2));
+            let hit = hits.finish().unwrap();
+            assert!(hit.exact_case);
+            assert_eq!(hit.candidate, 2);
+        }
     }
 
     #[test]

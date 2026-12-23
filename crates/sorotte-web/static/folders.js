@@ -76,7 +76,10 @@ async function sameSize(target, roots, signal) {
 export async function localMatch(target, roots, signal, probe = durationMillis) {
     const copies = [], files = [];
     let unreadable = false;
-    const names = new Set((target.aliases?.length ? target.aliases : [target.name]).map(fold));
+    // Use the same Unicode form for ranking as for the folder index. Keep
+    // the original name and File object for playback and display.
+    const aliases = (target.aliases?.length ? target.aliases : [target.name]).map(name => name.normalize("NFC"));
+    const names = new Set(aliases.map(fold));
     for (const [order, root] of roots.entries()) {
         for (const key of names) {
             for (const { entry, depth } of root.index.get(key) || []) {
@@ -84,12 +87,12 @@ export async function localMatch(target, roots, signal, probe = durationMillis) 
                 try { file = entry.getFile ? await entry.getFile() : entry; }
                 catch { unreadable = true; continue; }
                 const { name, size } = file;
-                files.push({ name, size, root: order, depth });
+                files.push({ name: name.normalize("NFC"), size, root: order, depth });
                 copies.push({ file, name, size, folder: root.name });
             }
         }
     }
-    const match = call("local", { target, files });
+    const match = call("local", { target: { ...target, aliases }, files });
     if (match.index != null) return { copy: copies[match.index] };
     if (match.ambiguous || target.conflict) return match;
     const miss = unreadable ? { message: "A matching file couldn’t be opened. Rescan its folder." } :
