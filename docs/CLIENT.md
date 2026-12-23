@@ -187,6 +187,8 @@ Useful options:
 
 Explicit-IPC mode applies a practical subset of startup player options directly to the attached `mpv` instance, including pause, start position, speed, volume, mute, subtitle visibility, fullscreen/window flags, and generic `--name=value` / `--profile` attach commands.
 
+If a filename such as `episode.mkv` is missing from the current directory, the CLI checks configured media folders in order. Within each folder it checks the top level first. A recursive search prefers an exact spelling and then the shortest directory depth. If several copies tie, the CLI warns and leaves the filename unresolved. Supply a path to choose the episode.
+
 ## Plex watch history for renamed files
 
 When you play a local file with Plex watch sync enabled, Sorotte tries the path and filename first. If those fail, it asks your selected Plex server for files with the same byte count. This works with Shoko Relay virtual libraries even when Plex sees a name like `S01E10 [17251].mkv`. You do not need a Shoko account or a separate connection to Shoko.

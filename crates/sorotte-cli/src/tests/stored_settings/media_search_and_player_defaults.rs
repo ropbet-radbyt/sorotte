@@ -1,5 +1,56 @@
 use super::*;
 
+fn startup_search_fixture(folders: &[&str], query: &str) -> (Option<String>, Vec<String>) {
+    let root = std::env::temp_dir().join(format!(
+        "sorotte-startup-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    for folder in folders {
+        let directory = root.join(folder);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("Épisode.MKV"), b"clip").unwrap();
+    }
+    let resolution = resolve_startup_file_with_media_search_fallback(
+        Some(query),
+        Some(&StoredClientSettings {
+            media_search_directories: Some(vec![root.to_string_lossy().into_owned()]),
+            ..Default::default()
+        }),
+    );
+    let hit = resolution
+        .file
+        .as_deref()
+        .and_then(|file| std::path::Path::new(file).strip_prefix(&root).ok())
+        .map(|file| file.parent().unwrap().to_string_lossy().into_owned());
+    std::fs::remove_dir_all(&root).unwrap();
+    (hit, resolution.warning_lines)
+}
+
+#[test]
+fn cli_startup_search_recognizes_a_case_variant_inside_a_subfolder() {
+    let (hit, _) = startup_search_fixture(&["Season"], "épisode.mkv");
+    assert_eq!(hit.as_deref(), Some("Season"));
+}
+
+#[test]
+fn cli_startup_search_prefers_a_nearer_copy_in_either_directory_order() {
+    for (near, deep) in [("A", "B/Archive"), ("B", "A/Archive")] {
+        let (hit, _) = startup_search_fixture(&[near, deep], "Épisode.MKV");
+        assert_eq!(hit.as_deref(), Some(near));
+    }
+}
+
+#[test]
+fn cli_startup_search_does_not_pick_an_arbitrary_episode_from_two_seasons() {
+    let (hit, warnings) = startup_search_fixture(&["Season1", "Season2"], "Épisode.MKV");
+    assert_eq!(hit, None);
+    assert!(warnings.iter().any(|line| line.contains("ambiguous")));
+}
+
 #[test]
 fn resolve_startup_file_with_media_search_fallback_resolves_recursive_media_match() {
     let unique_suffix = SystemTime::now()

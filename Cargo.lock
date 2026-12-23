@@ -3943,6 +3943,7 @@ dependencies = [
  "sorotte-client-app",
  "sorotte-client-core",
  "sorotte-lifecycle-evidence",
+ "sorotte-media-match",
  "sorotte-player-api",
  "sorotte-player-mpv",
  "sorotte-protocol",
