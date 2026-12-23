@@ -248,7 +248,7 @@ export function createTracks() {
         }
         subtitles.onchange = () => {
             select();
-            captions.active = selected?.external;
+            captions.active = selected?.source;
             captions.off = !selected;
             if (!selected || selected.language) remember("subtitleLanguage", selected?.language || "");
         };
@@ -269,21 +269,32 @@ export function createTracks() {
                 if (!track) throw Error();
             }
             track.mode = "disabled";
-            append({ label, track, external: source, pgs: Boolean(sup), sup, assHeader: ass ? text : null });
+            append({ label, track, source, pgs: Boolean(sup), sup, assHeader: ass ? text : null });
             if (captions.active === source) {
                 subtitles.value = String(options.length);
                 select();
             }
         }
         for (const source of captions.files) attachExternal(source);
-        const addNative = track => {
-            if (!["captions", "subtitles"].includes(track.kind) || options.some(entry => entry.track === track)) return;
-            track.mode = "disabled";
-            append({ label: track.label || track.language || "Subtitles", language: track.language, track });
-            if (track.language && track.language === preference("subtitleLanguage") && !selected && !captions.off) {
+        function addEmbedded(entry, source) {
+            entry.source = source;
+            entry.track.mode = "disabled";
+            append(entry);
+            if (selected || captions.off) return;
+            const matches = captions.active ? captions.active === source :
+                entry.language && entry.language === preference("subtitleLanguage");
+            if (matches) {
                 subtitles.value = String(options.length);
                 select();
             }
+        }
+        // Native, indexed and external tracks can arrive in different
+        // orders on replay. The combined menu index is not a track ID.
+        let nativeIndex = 0;
+        const addNative = track => {
+            if (!["captions", "subtitles"].includes(track.kind) || options.some(entry => entry.track === track)) return;
+            addEmbedded({ label: track.label || track.language || "Subtitles", language: track.language, track },
+                track.id ? "native:" + track.id : "ordinal:" + ++nativeIndex);
         };
         for (const track of current.textTracks) addNative(track);
         current.textTracks.addEventListener("addtrack", e => addNative(e.track), { signal });
@@ -294,12 +305,7 @@ export function createTracks() {
                 if (signal.aborted) return;
                 for (const entry of entries) {
                     entry.track = current.addTextTrack("subtitles", entry.label, entry.language);
-                    entry.track.mode = "disabled";
-                    append(entry);
-                    if (entry.language && entry.language === preference("subtitleLanguage") && !selected && !captions.off) {
-                        subtitles.value = String(options.length);
-                        select();
-                    }
+                    addEmbedded(entry, "mkv:" + entry.id);
                 }
             }).catch(() => { /* External and native tracks remain available. */ });
         }
@@ -338,16 +344,18 @@ export function createTracks() {
     }
     return {
         open, close,
-        audio(entries, initial, choose) {
+        audio(copy, entries, initial, choose) {
             if (!video) return;
             defaultAudio = initial;
             audio.replaceChildren(...entries.map((entry, index) =>
                 new Option(entry.label || "Track " + (index + 1), String(index))));
             const language = preference("audioLanguage");
             const preferred = entries.findIndex(entry => language && entry.language === language);
-            audio.selectedIndex = preferred >= 0 ? preferred : initial;
+            const fallback = preferred >= 0 ? preferred : initial;
+            audio.selectedIndex = entries[copy.audioIndex] ? copy.audioIndex : fallback;
             audio.disabled = entries.length < 2;
             audio.onchange = () => {
+                copy.audioIndex = audio.selectedIndex;
                 remember("audioLanguage", entries[audio.selectedIndex].language || "");
                 choose(audio.selectedIndex);
             };

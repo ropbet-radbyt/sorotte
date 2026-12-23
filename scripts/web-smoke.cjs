@@ -1300,9 +1300,11 @@ async function trackFixture(url) {
     fs.writeFileSync(sub, "1\n00:00:00,000 --> 00:00:04,000\nPrivate subtitles\n");
     execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-i", video, "-f", "lavfi",
         "-i", "sine=frequency=440:sample_rate=48000", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
-        "-i", sub, "-t", "8", "-map","0:v", "-map","1:a","-map","2:a","-map","3:s",
+        "-i", sub, "-t", "8", "-map","0:v", "-map","1:a","-map","2:a","-map","1:a","-map","3:s","-map","3:s",
         "-c:v","copy","-c:a","eac3","-ac","2","-metadata:s:a:0","language=jpn","-metadata:s:a:1","language=eng",
-        "-metadata:s:s:0","language=eng","-c:s","srt",file], { windowsHide: true });
+        "-metadata:s:a:2","language=eng","-metadata:s:a:2","title=Commentary",
+        "-metadata:s:s:0","language=eng","-metadata:s:s:1","language=eng","-metadata:s:s:1","title=SDH",
+        "-c:s","srt",file], { windowsHide: true });
     const page = await newPage(), sent = [];
     await watchAudio(page);
     page.setDefaultTimeout(7000);
@@ -1318,6 +1320,18 @@ async function trackFixture(url) {
     const showing = () => page.evaluate(() => Array.from(document.querySelector("video").textTracks)
         .filter(t => t.mode === "showing" && t.cues?.[0]?.text === "Private subtitles").length);
     await until("embedded MKV captions", async () => await showing() === 1);
+    await page.selectOption("#audioTrack", "2");
+    await page.selectOption("#subtitleTrack", "2");
+    const original = await page.locator("video").elementHandle();
+    await page.fill("#message", "/select 1");
+    await page.press("#message", "Enter");
+    await original.waitForElementState("hidden");
+    await page.waitForSelector("#audioTrack:enabled");
+    await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length === 3);
+    assert.deepEqual([await page.inputValue("#audioTrack"), await page.inputValue("#subtitleTrack")],
+        ["2", "2"], "restarting the same video keeps commentary and SDH over other English tracks");
+    await until("replayed MKV captions", async () => await showing() === 1);
+    await page.selectOption("#audioTrack", "1");
     await page.setInputFiles("#subtitleFile", sub);
     await page.waitForFunction(() => document.querySelector("#subtitleTrack").selectedOptions[0].textContent.endsWith(".srt"));
     assert.equal(await showing(), 1);
@@ -1391,6 +1405,13 @@ async function trackFixture(url) {
     });
     await page.selectOption("#subtitleTrack", "");
     assert.equal(await page.locator("canvas.pgs").count(), 0);
+    await page.selectOption("#audioTrack", "2");
+    await page.selectOption("#subtitleTrack", "2");
+    await page.setInputFiles("#file", { name: "Another.mkv", mimeType: "video/x-matroska", buffer: fs.readFileSync(file) });
+    await page.waitForSelector("#audioTrack:enabled");
+    await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length === 3);
+    assert.deepEqual([await page.inputValue("#audioTrack"), await page.inputValue("#subtitleTrack")],
+        ["1", "1"], "another copy inherits only the preferred languages");
     assert(!/private-captions|Private subtitles/.test(sent.join("")));
     await page.close();
     console.log("Alternate audio, embedded and private external subtitles passed.");

@@ -119,7 +119,7 @@ export function createSound(report) {
         }));
         if (video !== current || active !== input || !audio.length) return;
         const initial = Math.max(0, audio.indexOf(primary));
-        tracks.audio(entries, initial, async index => {
+        tracks.audio(copy, entries, initial, async index => {
             const token = ++selection;
             nativeSound();
             const { track, codec, fallback } = entries[index];
