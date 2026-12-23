@@ -950,18 +950,28 @@ function choosePanel(panel) {
 }
 for (const button of panels.children) button.onclick = () => choosePanel(button.dataset.panel);
 compact.addEventListener("change", () => choosePanel(panels.parentNode.dataset.panel));
-document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && (!compact.matches || panels.parentNode.dataset.panel === "messages")) updateUnread(0);
-});
-function chat(message) {
-    if (message.username !== identity.name && (document.hidden || (compact.matches && panels.parentNode.dataset.panel !== "messages"))) updateUnread(unread + 1);
+function chatVisible() {
+    return !document.hidden && (!compact.matches || panels.parentNode.dataset.panel === "messages");
+}
+function atChatEnd(log) {
+    return log.scrollHeight - log.clientHeight - log.scrollTop <= 1;
+}
+function markChatRead() {
+    if (unread && chatVisible() && atChatEnd(el("log"))) updateUnread(0);
+}
+document.addEventListener("visibilitychange", markChatRead);
+el("log").addEventListener("scroll", markChatRead);
+function chat(message, local = false) {
     const log = el("log");
+    const own = local || message.username === identity.name;
+    const follow = own || atChatEnd(log);
+    if (!own && (!chatVisible() || !follow)) updateUnread(unread + 1);
     el("hint")?.remove();
     const entry = document.createElement("p");
     entry.append(textNode("strong", message.username), textNode("span", message.message));
     log.append(entry);
     if (log.childElementCount > 150) log.firstElementChild.remove();
-    log.scrollTop = log.scrollHeight;
+    if (follow) log.scrollTop = log.scrollHeight;
 }
 
 function handle(message) {
@@ -1345,7 +1355,7 @@ function command(text) {
         return false;
     }
     if (action.help) {
-        chat({ username: "Commands · only you", message: "/play, /pause, /seek 1:30, /seek +10, /undo, /offset 2, /toggle, /list, /room NAME, /playlist, /select 2, /next, /delete 2, /undoplaylist, /shuffleremainingplaylist, /shuffleentireplaylist, /queue YOUTUBE_LINK. Start with // to send a slash." });
+        chat({ username: "Commands · only you", message: "/play, /pause, /seek 1:30, /seek +10, /undo, /offset 2, /toggle, /list, /room NAME, /playlist, /select 2, /next, /delete 2, /undoplaylist, /shuffleremainingplaylist, /shuffleentireplaylist, /queue YOUTUBE_LINK. Start with // to send a slash." }, true);
         return;
     }
     if (action.panel) choosePanel(action.panel);

@@ -236,6 +236,25 @@ async function mobileFixture(url) {
     await phone.fill("#message", "/help");
     await phone.tap("#chat button");
     await phone.getByText("Commands · only you").waitFor();
+    for (let i = 0; i < 4; i++) {
+        await phone.fill("#message", "/help");
+        await phone.tap("#chat button");
+    }
+    const log = phone.locator("#log");
+    const bottomGap = () => log.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+    assert(await log.evaluate(node => node.scrollTop > 0), "history needs to overflow");
+    await log.evaluate(node => { node.scrollTop = 0; });
+    await host.fill("#message", "Reply while reading");
+    await host.press("#message", "Enter");
+    await phone.getByText("Reply while reading").waitFor({ state: "attached" });
+    assert.equal(await log.evaluate(node => node.scrollTop), 0, "incoming message displaced the reader");
+    assert.equal(await phone.textContent("#unread"), "1");
+    await log.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await phone.waitForSelector("#unread:empty", { state: "attached" });
+    await host.fill("#message", "Reply at the end");
+    await host.press("#message", "Enter");
+    await phone.getByText("Reply at the end").waitFor({ state: "attached" });
+    assert(await bottomGap() <= 1, "chat should follow new messages at the end");
     await phone.tap("button[data-panel=members]");
     await phone.waitForSelector("#people li:nth-child(2)");
     await phone.tap("button[data-panel=queue]");
