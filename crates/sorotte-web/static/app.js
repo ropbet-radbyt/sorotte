@@ -901,7 +901,9 @@ function showEditor() {
         rows.append(row);
     }
 }
+let editorSession = 0;
 el("manageList").onclick = () => {
+    editorSession++;
     el("editMessage").textContent = "";
     showEditor();
     el("listDialog").showModal();
@@ -912,27 +914,33 @@ el("undoList").onclick = () => editList("undo");
 el("shuffleAll").onclick = () => editList("shuffle", { all: true });
 el("shuffleNext").onclick = () => editList("shuffle", { all: false });
 let importRequest;
-el("listFile").onclick = () => {
-    importRequest = { owner: identity, generation: selectionGeneration, next: el("insertNext").checked };
-};
+function importContext() {
+    return { editor: editorSession, owner: identity, generation: selectionGeneration, next: el("insertNext").checked };
+}
+el("listFile").onclick = () => { importRequest = importContext(); };
+el("listFile").oncancel = () => { importRequest = null; };
 el("importList").onclick = () => el("listFile").click();
 el("listFile").onchange = async event => {
     const file = event.target.files[0];
     event.target.value = "";
     if (!file) return;
-    const { owner, generation, next } = importRequest ??
-        { owner: identity, generation: selectionGeneration, next: el("insertNext").checked };
+    const { editor, owner, generation, next } = importRequest ?? importContext();
     importRequest = null;
+    // The same room and dialog can be open again by the time a slow read finishes.
+    const current = () => editor === editorSession && el("listDialog").open &&
+        owner === identity && connected() && canControl;
     try {
         if (file.size > 512 * 1024) throw Error();
         const text = await file.text();
-        if (!connected() || !canControl || owner !== identity || !el("listDialog").open) return;
+        if (!current()) return;
         if (pendingEdit) return note(waitingForEdit);
         if (next && generation !== selectionGeneration) return editFailed("stale");
         const result = call("import", { text, m3u: /[.]m3u8?$/i.test(file.name), next });
         el("editMessage").textContent = result.error || (result.message ? "" : "Unable to import that list.");
         send(result.message);
-    } catch { el("editMessage").textContent = "Choose a readable text playlist smaller than 512 KB."; }
+    } catch {
+        if (current()) el("editMessage").textContent = "Choose a readable text playlist smaller than 512 KB.";
+    }
 };
 el("closeList").onclick = () => el("listDialog").close();
 el("retryMatch").onclick = () => { cancelLookup(); resolveCurrent(); };

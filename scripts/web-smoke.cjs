@@ -260,10 +260,25 @@ async function mobileFixture(url) {
     await phone.waitForSelector("#people li:nth-child(2)");
     await phone.tap("button[data-panel=queue]");
     await phone.tap("#manageList");
+    // Let a slow read finish after leaving the editor and opening it again.
+    await phone.evaluate(() => {
+        const read = File.prototype.text;
+        File.prototype.text = function () {
+            File.prototype.text = read;
+            const text = read.call(this);
+            return new Promise(resolve => { window.finishImport = async () => resolve(await text); });
+        };
+    });
+    await phone.setInputFiles("#listFile", { name: "slow.txt", mimeType: "text/plain",
+        buffer: Buffer.from("Abandoned.webm\n") });
+    await phone.tap("#closeList");
+    await phone.tap("#manageList");
+    await phone.evaluate(() => window.finishImport());
     await phone.check("#insertNext");
     await phone.setInputFiles("#listFile", { name: "test.m3u8", mimeType: "text/plain",
         buffer: Buffer.from("#EXTM3U\n#EXTINF:123,interlude\n/private/folder/Interlude.webm\n") });
     await host.locator("#items button").nth(1).filter({hasText:"Interlude"}).waitFor();
+    assert(!JSON.stringify(sent).includes("Abandoned.webm"), "a closed editor published a stale import");
     assert(!JSON.stringify(sent).includes("/private/"));
     await fit("phone-edit");
     await phone.tap("#closeList");
