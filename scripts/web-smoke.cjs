@@ -1440,6 +1440,18 @@ async function sharedSettingsFixture(url) {
         await first.setInputFiles("#file", video);
         await first.waitForSelector("#mute");
 
+        await first.click("#settingsButton");
+        await first.fill("#seekStep", "12");
+        await first.waitForFunction(() => {
+            const video = document.querySelector("video");
+            return video.paused && !video.seeking && video.readyState >= 2;
+        });
+        const sought = await first.locator("#preferences").evaluate(form => {
+            form.requestSubmit();
+            return document.querySelector("video").seeking;
+        });
+        assert.equal(sought, false, "changing the skip interval must not seek the current video");
+
         await other.goto(url);
         await other.click("#settingsButton");
         assert(await other.isChecked("#history"));
@@ -1456,6 +1468,7 @@ async function sharedSettingsFixture(url) {
         assert.equal((await stored()).namePrivacy, "DoNotSend");
         await first.fill("#message", "/offset 2");
         await first.press("#message", "Enter");
+        await first.waitForFunction(() => Math.abs(document.querySelector("video").currentTime - 2) < 0.3);
         const afterOffset = (await stored()).namePrivacy;
         await first.click("#settingsButton");
         await first.fill("#seekStep", "13");

@@ -84,7 +84,7 @@ function applyPlaybackPreferences(changes) {
     else if (player.media && !tracking) startProgress(player.media);
     if (connected() && player.media) {
         if (previous.namePrivacy !== preferences.namePrivacy || previous.sizePrivacy !== preferences.sizePrivacy) shareMedia();
-        if (Number(previous.offset || 0) !== Number(preferences.offset)) player.realign();
+        if (Number(previous.offset ?? 0) !== Number(preferences.offset ?? 0)) player.realign();
     }
 }
 let legacyStart, phaseTimer, resumeCopy, awaitingRoster;
