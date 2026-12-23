@@ -538,6 +538,58 @@ fn lua_settings_reconfigure_input_and_disable_captured_handlers() -> mlua::Resul
 }
 
 #[test]
+fn lua_chat_preserves_pipes_alongside_backslashes() -> mlua::Result<()> {
+    let harness = LuaHarness::new()?;
+    harness.apply("owner-a", "attachment-a", 1, &settings())?;
+    let input: Function = harness.lua.globals().get("handle_char_input")?;
+    let text = r"朝 | C:\new\夜";
+    for ch in text.chars() {
+        input.call::<()>(ch.to_string())?;
+    }
+    let preview: String = harness.lua.load("return input_ass()").eval()?;
+    harness.invoke_binding("sorotte-chat-enter")?;
+    assert_eq!(harness.payloads(CHAT_MESSAGE)?[0]["text"], text);
+    assert!(preview.contains('|'));
+    harness.trigger_text("chat", "A|B")?;
+    harness.tick()?;
+    assert!(harness.harness_table()?.get::<String>("osd")?.contains('|'));
+    Ok(())
+}
+
+#[test]
+fn lua_chat_clear_shortcut_clears_history_and_keeps_the_draft() -> mlua::Result<()> {
+    let harness = LuaHarness::new()?;
+    harness.apply("owner-a", "attachment-a", 1, &settings())?;
+    harness.trigger_text("chat", "🎬")?;
+    harness.trigger_text("type", "draft")?;
+    harness.tick()?;
+    assert!(
+        harness
+            .harness_table()?
+            .get::<String>("osd")?
+            .contains('🎬')
+    );
+    let sections: Table = harness.harness_table()?.get("sections")?;
+    let section: Table = sections.get("repl-input")?;
+    let config: String = section.get("config")?;
+    let binding = config
+        .lines()
+        .find(|line| line.starts_with("ctrl+l "))
+        .unwrap();
+    harness.invoke_binding(binding.rsplit_once('/').unwrap().1)?;
+    harness.tick()?;
+    assert!(
+        !harness
+            .harness_table()?
+            .get::<String>("osd")?
+            .contains('🎬')
+    );
+    harness.invoke_binding("sorotte-chat-enter")?;
+    assert_eq!(harness.payloads(CHAT_MESSAGE)?[0]["text"], "draft");
+    Ok(())
+}
+
+#[test]
 fn lua_direct_input_toggles_idempotently_and_heartbeat_preserves_tab_escape() -> mlua::Result<()> {
     let harness = LuaHarness::new()?;
     let mut next = settings();

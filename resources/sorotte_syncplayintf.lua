@@ -457,7 +457,6 @@ opts = {
     --
     ['inputPromptStartCharacter'] = ">",
     ['inputPromptEndCharacter'] = "<",
-    ['backslashSubstituteCharacter'] = "|",
     --Lang:
     ['mpv-key-tab-hint'] = "[TAB] to toggle access to alphabet row key shortcuts.",
     ['mpv-key-hint'] = "[ENTER] to send message. [ESC] to escape chat mode.",
@@ -709,7 +708,6 @@ function wordwrapify_string(line)
         end
         currentChar = nextChar
     until currentChar > maxChars
-    newstr = string.gsub(newstr,opts['backslashSubstituteCharacter'], '\\\239\187\191') -- Workaround for \ escape issues
     return newstr
 end
 
@@ -742,7 +740,6 @@ end
 function handle_char_input(c)
     if not sorotte_chat_input_allowed() then return end
     if c == nil then return end
-    if c == "\\" then c = opts['backslashSubstituteCharacter'] end
     if key_hints_enabled and (string.len(line) > 0 or opts['chatDirectInput'] == false) then
         key_hints_enabled = false
     end
@@ -840,16 +837,10 @@ function handle_enter()
         return
     end
     key_hints_enabled = false
-    local sorotte_chat_line = line
-    if opts['backslashSubstituteCharacter'] ~= nil then
-        sorotte_chat_line = string.gsub(
-            sorotte_chat_line,
-            opts['backslashSubstituteCharacter'],
-            "\\"
-        )
-    end
+    -- The preview escapes ASS separately. The bridge needs the literal
+    -- input, including both pipes and backslashes.
     if emit_sorotte_chat_request ~= nil then
-        emit_sorotte_chat_request(sorotte_chat_line)
+        emit_sorotte_chat_request(line)
     end
     line = string.gsub(line,"\\", "\\\\")
     line = string.gsub(line,"\"", "\\\"")
@@ -990,7 +981,7 @@ local bindings = {
     { 'ctrl+c',      clear                                  },
     { 'ctrl+d',      maybe_exit                             },
     { 'ctrl+k',      del_to_eol                             },
-    { 'ctrl+l',      clear_log_buffer                       },
+    { 'ctrl+l',      clear_chat                             },
     { 'ctrl+u',      del_to_start                           },
     { 'ctrl+v',      function() paste(true) end             },
     { 'meta+v',      function() paste(true) end             },
