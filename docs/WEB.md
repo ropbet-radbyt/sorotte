@@ -114,7 +114,7 @@ The isolated local preview uses plain TCP. Keep that connection on a trusted tes
 
 Join with a name and room. In portrait, switch between **Playlist**, **People** and **Chat** below the player. Chat shows unread messages when another panel is open. In landscape on wide phones the panels sit beside the video. Track selection and settings can scroll independently of the player. If a mobile browser blocks playback, tap **Enable playback**. You can use Plex without granting access to any folders.
 
-Enter `/help` in chat for local commands. The web client uses the desktop command parser. Commands that need desktop features stay local and return an explanation.
+Enter `/help` in chat for local commands. When the server disables chat, the input still accepts commands such as `/list` and `/offset`. The web client uses the desktop command parser. Commands that need desktop features stay local and return an explanation.
 
 ## Rooms and controllers
 

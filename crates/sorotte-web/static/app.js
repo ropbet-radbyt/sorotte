@@ -342,7 +342,7 @@ function setControls() {
         el("toggle").disabled = blocked;
     }
     if (!connected() || !canControl || player.target?.paused !== true) el("stayPaused").hidden = true;
-    el("message").disabled = !connected() || features.chat === false;
+    el("message").disabled = !connected();
     el("chat").querySelector("button").disabled = el("message").disabled;
 }
 
@@ -1012,6 +1012,10 @@ function handle(message) {
         const hello = message.Hello;
         identity = { name: hello.username, room: hello.room.name };
         features = hello.features || {};
+        const commandsOnly = features.chat === false;
+        el("message").placeholder = commandsOnly ? "Commands only · /help" : "Message or /help";
+        el("message").setAttribute("aria-label", commandsOnly ? "Command" : "Chat message");
+        el("chat").querySelector("button").setAttribute("aria-label", commandsOnly ? "Run command" : "Send message");
         canControl = !features.controlled;
         send(message.reidentify);
         joined = true;

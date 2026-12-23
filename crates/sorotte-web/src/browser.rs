@@ -755,6 +755,11 @@ impl Browser {
                 json!(true)
             }
             Request::Chat { text } => {
+                if !session.server_chat_supported() {
+                    return Some(
+                        json!({"error": "Chat is disabled on this server. Use /help for commands."}),
+                    );
+                }
                 // Check the decoded message for both text and slash commands
                 // before the legacy session truncates it for the wire.
                 let limit = session.chat_config().max_chat_message_length;
