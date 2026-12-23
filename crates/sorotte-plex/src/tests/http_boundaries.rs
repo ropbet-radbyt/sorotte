@@ -476,6 +476,67 @@ fn original_episode() -> LocalFileUpdate {
 }
 
 #[test]
+fn missing_plex_match_retries_when_the_player_supplies_the_remaining_measurement() {
+    let mut size = original_episode();
+    size.duration_seconds = None;
+    let mut duration = original_episode();
+    duration.size_bytes = None;
+    assert_renamed_episode_after_updates(size.clone(), duration.clone());
+    assert_renamed_episode_after_updates(duration, size);
+}
+
+fn assert_renamed_episode_after_updates(first: LocalFileUpdate, second: LocalFileUpdate) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    let server = Server::new(move |path| {
+        recorded.lock().unwrap().push(path.to_owned());
+        let container = if path == "/library/sections" {
+            serde_json::json!({"Directory":[{"key":"1","type":"show"}]})
+        } else if path.contains("mediaSize=5123456789") {
+            serde_json::json!({"size":1,"Metadata":[renamed_episode("73",1440000)]})
+        } else {
+            serde_json::json!({"size":0})
+        };
+        json_response(&serde_json::json!({"MediaContainer":container}).to_string())
+    });
+    let mut engine = PlexSyncEngine::new(
+        PlexClientConfig {
+            enabled: true,
+            selected_server_id: Some("fixture".into()),
+            selected_server_url: Some(server.url.clone()),
+            selected_server_token: Some(TOKEN.into()),
+            ..Default::default()
+        },
+        PlexHttpClient::new("watch-enrichment").unwrap(),
+        PlexMatchCache::default(),
+    );
+    let now = SystemTime::UNIX_EPOCH;
+    for elapsed in 0..2 {
+        let status = engine.tick(
+            Some(PlexWatchEvent::new(first.clone())),
+            now + Duration::from_secs(elapsed),
+        );
+        assert!(status.current_item.is_none());
+    }
+    let status = engine.tick(
+        Some(PlexWatchEvent::new(second).with_position_seconds(42.0)),
+        now + Duration::from_secs(2),
+    );
+    let paths = requests.lock().unwrap();
+    assert_eq!(
+        paths.iter().filter(|p| p.starts_with("/search?")).count(),
+        1
+    );
+    assert_eq!(paths.iter().filter(|p| p.contains("mediaSize=")).count(), 1);
+    assert_eq!(status.current_item.unwrap().rating_key, "73");
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.starts_with("/:/timeline?ratingKey=73&") && p.contains("time=42000"))
+    );
+}
+
+#[test]
 fn shoko_relay_virtual_filename_syncs_the_unique_part_and_caches_it() {
     let page = serde_json::json!({"totalSize":1,"Metadata":[renamed_episode("73",1441000)]});
     let (status, requests) = watch_renamed_file(

@@ -1718,7 +1718,7 @@ where
             self.status = PlexSyncStatus::disconnected();
             return Ok(());
         }
-        let Some(event) = event else {
+        let Some(mut event) = event else {
             self.report_stop_if_needed(now)?;
             self.status.state = PlexSyncState::Ready;
             self.status.last_error = None;
@@ -1759,7 +1759,20 @@ where
             self.last_report_signature = None;
             self.status.current_item = None;
         }
+        // Size and duration can arrive in different player updates. Retry a
+        // miss when new evidence arrives, using both measurements together.
+        let previous = self.current_file_identity.clone();
         self.current_file_identity.enrich(&identity);
+        if previous != self.current_file_identity {
+            self.unmatched_keys.remove(&file_key);
+        }
+        event.file.size_bytes = self.current_file_identity.size_bytes;
+        if event.file.duration_seconds.is_none() {
+            event.file.duration_seconds = self
+                .current_file_identity
+                .duration_millis
+                .map(|millis| millis as f64 / 1000.0);
+        }
 
         if self.report_server.is_none() {
             let (url, token) = if let Some(uri) = &playlist_uri {
