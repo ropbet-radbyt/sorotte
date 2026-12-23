@@ -52,6 +52,39 @@ fn motd_for_client_context_supports_python_template_variables() {
 }
 
 #[test]
+fn hello_motd_keeps_placeholders_in_names_literal() {
+    let mut runtime =
+        ServerRuntime::with_motd_template("Welcome $username / {username} to $room / {room}");
+    let lines = runtime.handle_line(
+        "client-1",
+        r#"{"Hello":{"username":"Fan{room}","room":{"name":"Show{version}"},"version":"1.7.5"}}"#,
+    ).unwrap();
+    let hello = lines
+        .iter()
+        .filter_map(|line| decode_message_line(line).ok())
+        .find_map(|message| extract_hello_from_message(message).ok())
+        .expect("hello response");
+    assert_eq!(
+        hello.extra["motd"],
+        "Welcome Fan{room} / Fan{room} to Show{version} / Show{version}"
+    );
+}
+
+#[test]
+fn motd_keeps_escaped_python_placeholders_literal() {
+    assert_eq!(
+        super::motd_for_client_context(
+            "1.7.5",
+            Some("$${username} $${room} $$5 ${username} {room} {other}"),
+            "",
+            "alice",
+            "cinema",
+        ),
+        "${username} ${room} $5 alice cinema {other}"
+    );
+}
+
+#[test]
 fn motd_for_client_context_reports_python_template_errors() {
     assert_eq!(
         super::motd_for_client_context("1.7.5", Some("Bad $ placeholder"), "", "alice", "room1"),
