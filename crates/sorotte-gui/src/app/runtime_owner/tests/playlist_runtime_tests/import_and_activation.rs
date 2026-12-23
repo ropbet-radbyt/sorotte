@@ -194,7 +194,10 @@ fn gui_persisted_config_runtime_owner_publishes_cached_plex_uri_for_existing_m3u
             title: "Episode 1".to_owned(),
             media_type: PlexMediaType::Episode,
             duration_millis: Some(90_000),
-            file_identity: Default::default(),
+            file_identity: serde_json::from_value(
+                serde_json::json!({"size_bytes": metadata.len()}),
+            )
+            .unwrap(),
         },
     );
     cache
@@ -227,6 +230,24 @@ fn gui_persisted_config_runtime_owner_publishes_cached_plex_uri_for_existing_m3u
         dispatch.items[0].local_origin.as_deref(),
         Some(media_path.to_string_lossy().as_ref())
     );
+
+    // Replacing the bytes at a known path invalidates that item's Plex ID.
+    std::fs::write(&media_path, b"a different episode at the same path").unwrap();
+    let mut published = Vec::new();
+    for path in [&media_path, &playlist_path] {
+        let replacement = owner
+            .shared_playlist_open_dispatch_for_selected_paths_impl(
+                &runtime_state_for_shell(&state),
+                vec![path.to_string_lossy().into_owned()],
+            )
+            .unwrap();
+        assert_eq!(
+            replacement.items[0].local_origin.as_deref(),
+            Some(media_path.to_string_lossy().as_ref())
+        );
+        published.extend(replacement.playlist_entries());
+    }
+    assert_eq!(published, ["episode1.mkv", "episode1.mkv"]);
 
     let _ = std::fs::remove_dir_all(&root);
 }

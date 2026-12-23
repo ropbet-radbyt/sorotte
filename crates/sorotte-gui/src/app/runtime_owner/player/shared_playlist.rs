@@ -2,10 +2,7 @@ use super::*;
 use crate::app::runtime_state::GuiRuntimeState;
 use crate::app::shell_state::MainWindowPlaylistRow;
 use sorotte_player_api::LocalFileUpdate;
-use sorotte_plex::{
-    PlexClientConfig, PlexMatchedItem, PlexPlaylistUri, format_plex_playlist_uri,
-    server_scoped_cache_key_for_file,
-};
+use sorotte_plex::{PlexClientConfig, PlexPlaylistUri, format_plex_playlist_uri};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SharedPlaylistImportFormat {
@@ -272,14 +269,8 @@ impl GuiPersistedConfigRuntimeOwner {
             .map(str::trim)
             .filter(|value| !value.is_empty())?
             .to_owned();
-        let cache_key = server_scoped_cache_key_for_file(config, file)?;
-        let engine = self.take_plex_sync_engine(config.clone()).ok()?;
-        let item = engine
-            .cache()
-            .entries
-            .get(&cache_key)
-            .cloned()
-            .map(PlexMatchedItem::from);
+        let mut engine = self.take_plex_sync_engine(config.clone()).ok()?;
+        let item = engine.cached_match_for_file(file);
         self.plex_sync_engine = Some(engine);
         let item = item?;
         let file_name = file

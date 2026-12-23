@@ -1690,6 +1690,13 @@ where
         &mut self.cache
     }
 
+    /// Resolve a cached item for a playlist without contacting Plex. Apply
+    /// the same file identity checks as watch history and streaming.
+    pub fn cached_match_for_file(&mut self, file: &LocalFileUpdate) -> Option<PlexMatchedItem> {
+        let key = server_scoped_cache_key_for_file(&self.config, file)?;
+        self.cache.match_for_file(&key, file)
+    }
+
     pub fn status(&self) -> PlexSyncStatus {
         self.status.clone()
     }
