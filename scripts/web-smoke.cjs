@@ -1602,6 +1602,32 @@ function disconnectable(page) {
     });
 }
 
+async function checkScrubRelease(page) {
+    try {
+        await page.setInputFiles("#file", video);
+        // Releasing back at the original position may produce input without change.
+        const seekbar = page.locator("#position");
+        await page.waitForFunction(() => document.querySelector("#position:enabled")?.max > 49);
+        const rect = await seekbar.boundingBox();
+        const point = fraction => page.mouse.move(rect.x + rect.width * fraction, rect.y + rect.height / 2);
+        await point(0.005);
+        await page.mouse.down();
+        await point(0.7);
+        assert(Number(await seekbar.inputValue()) > 28);
+        await point(0.005);
+        await page.mouse.up();
+        assert.equal(Number(await seekbar.inputValue()), 0);
+        await page.click("#ahead");
+        await page.waitForFunction(() => Math.abs(document.querySelector("video").currentTime - 10) < 1);
+        await until("slider to follow playback after a drag returns to zero", async () =>
+            Number(await seekbar.inputValue()) === 10, 2500);
+        await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        await page.waitForFunction(() => Math.abs(document.querySelector("video").currentTime - 25) < 1);
+    } finally {
+        await page.close();
+    }
+}
+
 async function sharedSettingsFixture(url) {
     const context = await browser.newContext({ serviceWorkers: "block" });
     try {
@@ -1988,6 +2014,7 @@ async function run() {
                 await page.waitForSelector("#session");
                 return page;
             }
+            await checkScrubRelease(await join("Scrubber", "Scrub", 1200));
             const base = "Film 20:00" + "\u{1f39e}".repeat(11);
             const fullName = "\u{1f39e}".repeat(16);
             const fullMessage = "\u{1f39e}".repeat(150);

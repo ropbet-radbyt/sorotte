@@ -1489,6 +1489,14 @@ function invalidateSelection({ keepListUndo = false } = {}) {
     remoteDuration = 0;
 }
 scrubber.onpointerdown = () => { scrubState = "active"; };
+scrubber.onpointerup = () => {
+    // Returning the thumb to its starting point fires input but no change.
+    // End the preview here. Only change should send a seek to the room.
+    if (scrubState === "active") {
+        scrubState = "idle";
+        dragging = false;
+    }
+};
 scrubber.onpointercancel = cancelScrub;
 scrubber.oninput = () => {
     if (scrubState === "cancelled") {
