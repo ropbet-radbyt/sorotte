@@ -171,6 +171,7 @@ export function createSound(report) {
         enable() { context?.resume().catch(() => report("Click to resume audio.", true)); },
         get muted() { return muted; },
         set muted(value) { muted = value; levels(); },
+        get volume() { return volume; },
         set volume(value) { volume = value; levels(); },
     };
 }

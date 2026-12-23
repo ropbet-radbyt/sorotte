@@ -1460,6 +1460,12 @@ async function sharedSettingsFixture(url) {
         await first.waitForSelector("#session");
         await first.setInputFiles("#file", video);
         await first.waitForSelector("#mute");
+        const levels = () => first.evaluate(() => [
+            document.querySelector("#volume").valueAsNumber, document.querySelector("video").volume,
+        ]);
+        const initialLevels = await levels();
+        await first.fill("#volume", "0.25");
+        assert.deepEqual(await levels(), [0.25, 0.25]);
 
         await first.click("#settingsButton");
         await first.fill("#seekStep", "12");
@@ -1503,6 +1509,12 @@ async function sharedSettingsFixture(url) {
             "an older tab must not undo newer privacy choices");
         assert.deepEqual([saved.history, saved.namePrivacy], [false, "DoNotSend"]);
         assert.deepEqual([saved.muted, saved.offset, saved.seekStep], [true, "2", "13"]);
+        await first.reload();
+        await first.waitForSelector("#session");
+        await first.setInputFiles("#file", video);
+        await first.waitForSelector("#mute");
+        assert.deepEqual([initialLevels, saved.volume, await levels()], [[1, 1], 0.25, [0.25, 0.25]],
+            "the slider must reflect actual volume on first use and after reloading while muted");
     } finally { await context.close(); }
 }
 
