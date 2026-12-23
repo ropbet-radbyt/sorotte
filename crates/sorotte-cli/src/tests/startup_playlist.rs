@@ -28,7 +28,7 @@ fn protocol_lines_for_startup_playlist_load_from_file_emits_playlist_change_then
         std::env::temp_dir().join(format!("sorotte-cli-playlist-load-test-{unique_suffix}"));
     std::fs::create_dir_all(&temp_dir).expect("temp dir should be created");
     let playlist_path = temp_dir.join("startup-playlist.txt");
-    std::fs::write(&playlist_path, "episode1.mkv\nepisode2.mkv\n")
+    std::fs::write(&playlist_path, "\u{feff}episode1.mkv\r\nepisode2.mkv\r\n")
         .expect("playlist file should write");
 
     let lines = protocol_lines_for_startup_playlist_load_from_file(playlist_path.as_path())
@@ -67,6 +67,57 @@ fn protocol_lines_for_startup_playlist_load_from_file_emits_playlist_change_then
 
     let _ = std::fs::remove_file(&playlist_path);
     let _ = std::fs::remove_dir(&temp_dir);
+}
+
+#[test]
+fn oversized_startup_playlist_cannot_reset_the_existing_room_selection() {
+    let mut server = sorotte_server::ServerRuntime::new();
+    let join = |name: &str| {
+        serde_json::json!({"Hello":{"username":name,"room":{"name":"room"},"version":"1.7.5",
+            "features":{"sharedPlaylists":true}}})
+        .to_string()
+    };
+    server.handle_line("host", &join("host")).unwrap();
+    server
+        .handle_line(
+            "host",
+            r#"{"Set":{"playlistChange":{"files":["one.mkv","two.mkv"]},"playlistIndex":{"index":1}}}"#,
+        )
+        .unwrap();
+    let selected = |lines: Vec<String>| {
+        lines.iter().find_map(|line| {
+            let ProtocolMessage::Set(set) = decode_message_line(line).unwrap() else {
+                return None;
+            };
+            set.set.playlist_index.map(|index| index.index)
+        })
+    };
+    assert_eq!(
+        selected(server.handle_line("cli", &join("cli")).unwrap()),
+        Some(1)
+    );
+
+    let path = std::env::temp_dir().join(format!(
+        "sorotte-cli-oversized-playlist-{}.txt",
+        std::process::id()
+    ));
+    let count = sorotte_protocol::DEFAULT_PLAYLIST_MAX_ITEMS + 1;
+    std::fs::write(&path, "episode.mkv\n".repeat(count)).unwrap();
+    let lines = protocol_lines_for_startup_playlist_load_from_file(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    for line in &lines {
+        server.handle_line("cli", line).unwrap();
+    }
+    let snapshot = server.handle_line("viewer", &join("viewer")).unwrap();
+    assert_eq!(
+        selected(snapshot),
+        Some(1),
+        "a late joiner should still see episode two"
+    );
+    assert!(
+        lines.is_empty(),
+        "neither the change nor the index is valid"
+    );
 }
 
 #[tokio::test]

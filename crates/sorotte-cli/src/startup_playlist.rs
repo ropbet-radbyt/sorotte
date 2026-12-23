@@ -19,8 +19,22 @@ pub(super) fn protocol_lines_for_startup_playlist_load_from_file(
     }
     let contents = std::fs::read_to_string(path)
         .map_err(|error| anyhow!("failed reading playlist file {}: {error}", path.display()))?;
-    let files = contents.lines().map(ToOwned::to_owned).collect::<Vec<_>>();
+    let files = contents
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&contents)
+        .lines()
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
     if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A server that rejects the replacement can still apply the separate
+    // index command to the room's previous playlist.
+    if !sorotte_protocol::playlist_fits_limits(&files) {
+        eprintln!(
+            "warning: --load-playlist-from-file skipped because the playlist exceeds the item or character limit: {}",
+            path.display()
+        );
         return Ok(Vec::new());
     }
 
