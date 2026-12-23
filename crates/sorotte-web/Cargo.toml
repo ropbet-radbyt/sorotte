@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 sorotte-protocol = { path = "../sorotte-protocol" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 serde_json.workspace = true
 serde.workspace = true
 sorotte-plex = { path = "../sorotte-plex" }
@@ -32,6 +33,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tokio = { workspace = true, features = ["io-util", "net", "signal"] }
 
 [dev-dependencies]
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink","std"] }
 serde_json.workspace = true

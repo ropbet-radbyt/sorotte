@@ -4096,6 +4096,7 @@ dependencies = [
  "anyhow",
  "axum",
  "futures-util",
+ "icu_normalizer",
  "serde",
  "serde_json",
  "sorotte-client-app",

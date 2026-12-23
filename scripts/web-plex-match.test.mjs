@@ -136,6 +136,25 @@ test("cancelled and incomplete local scans cannot pick a renamed file", async ()
     await assert.rejects(localMatch(selection, [root], AbortSignal.abort()), { name: "AbortError" });
 });
 
+test("all peers with equivalent playlist names contribute their file sizes", async () => {
+    const movie = { ...file, name: "Été.mkv" };
+    const root = { name: "Local", index: new Map() };
+    indexFile(root.index, movie);
+    const item = { name: movie.name, key: movie.name };
+    for (const name of ["ÉTÉ.MKV", "E\u0301te\u0301.mkv"]) {
+        const other = { ...movie, name, size: movie.size + 1 };
+        const video = roomVideo(item, [movie, other]);
+        assert.equal((await localMatch(video, [root])).copy, undefined, name);
+        assert.equal(video.conflict, true);
+        assert.equal(roomVideo(item, [other]).size, other.size);
+    }
+});
+
+test("canonically equivalent file announcements agree without a playlist", () => {
+    const peers = ["Été.mkv", "E\u0301te\u0301.mkv"].map(name => ({ ...file, name }));
+    assert.equal(roomVideo(null, peers)?.size, file.size);
+});
+
 test("exact case precedes configured folder order, and equal ranks are ambiguous", async () => {
     const root = { name: "Local", index: new Map() };
     const other = { name: "Also local", index: new Map() };

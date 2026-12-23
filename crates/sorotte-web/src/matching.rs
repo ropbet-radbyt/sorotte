@@ -82,6 +82,8 @@ impl Media {
 }
 
 pub fn target(item: Option<Entry>, peers: Vec<Media>) -> Value {
+    // Compare canonical spellings without rewriting the room key or local file name.
+    let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
     let files = Vec::from_iter(
         peers
             .iter()
@@ -106,7 +108,11 @@ pub fn target(item: Option<Entry>, peers: Vec<Media>) -> Value {
             return Value::Null;
         };
         let name = basename(&first.name);
-        if files.iter().any(|f| basename(&f.name) != name) {
+        let canonical = nfc.normalize(name);
+        if files
+            .iter()
+            .any(|f| nfc.normalize(basename(&f.name)) != canonical)
+        {
             return Value::Null;
         }
         name
@@ -119,9 +125,12 @@ pub fn target(item: Option<Entry>, peers: Vec<Media>) -> Value {
     let mut shortest = listed_duration.unwrap_or(u64::MAX);
     let mut longest = listed_duration.unwrap_or(0);
     let mut conflict = false;
+    // The folder resolver accepts Unicode case variants. Include their
+    // size and duration evidence before it can select a conflicting copy.
+    let folded = nfc.normalize(name).to_lowercase();
     for peer in files
         .into_iter()
-        .filter(|p| basename(&p.name).eq_ignore_ascii_case(name))
+        .filter(|p| nfc.normalize(basename(&p.name)).to_lowercase() == folded)
     {
         if let Some(bytes) = peer.size.filter(|v| *v > 0) {
             if size == 0 {
