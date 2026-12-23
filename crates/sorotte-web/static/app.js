@@ -1026,6 +1026,7 @@ function handle(message) {
             showPlaylist();
         }
         const hello = message.Hello;
+        const resuming = reconnects > 0 && !message.switched && identity?.room === hello.room.name;
         identity = { name: hello.username, room: hello.room.name };
         features = hello.features || {};
         const commandsOnly = features.chat === false;
@@ -1043,8 +1044,10 @@ function handle(message) {
         reconnects = 0;
         if (!switching) clearTimeout(joining);
         el("roomTitle").textContent = identity.room;
-        updateUnread(0);
-        choosePanel("queue");
+        // Selecting a panel also scrolls chat and marks it read on desktop.
+        // A transport reconnect should leave the reader where they were.
+        updateUnread(resuming ? unread : 0);
+        if (!resuming) choosePanel("queue");
         el("connection").textContent = "Connected";
         el("connection").title = el("roomServer").selectedOptions[0].textContent;
         el("connection").classList.remove("offline");
@@ -1052,7 +1055,6 @@ function handle(message) {
         el("roomBar").hidden = el("session").hidden = false;
         revealSelection();
         refreshInvite();
-        document.title = identity.room + " · Sorotte";
         send(call("list"));
         if (switching) {
             setControls();

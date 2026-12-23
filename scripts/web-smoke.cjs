@@ -171,6 +171,7 @@ async function viewer(url, name, width, roomName = "Screening", record) {
 
 async function mobileFixture(url) {
     const phone = await newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await disconnectable(phone);
     const host = await newPage();
     const sent = [];
     const sources = ["01 - A very long title for a screening with friends in the evening.webm", "02 - Evening.webm"]
@@ -275,6 +276,20 @@ async function mobileFixture(url) {
         await phone.tap("#closeSources");
     }
     assert.equal(sent.filter(f => f.Hello).length, 1);
+    await phone.tap("button[data-panel=messages]");
+    await log.evaluate(node => { node.scrollTop = 0; });
+    await host.fill("#message", "Keep this unread");
+    await host.press("#message", "Enter");
+    await phone.waitForSelector("#unread:not(:empty)");
+    await phone.evaluate(() => window.disconnectRoom());
+    await phone.waitForSelector("#connection.offline");
+    await phone.waitForSelector("#connection:not(.offline)");
+    assert.deepEqual(await phone.evaluate(() => [
+        document.querySelector("#panels [aria-pressed=true]").dataset.panel,
+        document.getElementById("log").scrollTop,
+        document.getElementById("unread").textContent,
+        document.title,
+    ]), ["messages", 0, "1", "(1) Friday screening · Sorotte"], "same-room reconnect interrupted chat");
     await phone.close();
     await host.close();
 }
