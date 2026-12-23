@@ -126,7 +126,7 @@ impl PlaybackDurations {
             result.shortest = result.shortest.min(length);
             result.longest = result.longest.max(length);
             if let Some((key, name)) = target.zip(name.filter(disclosed))
-                && same_filename(key, &crate::syncplay_playlist_file_name(name))
+                && playback_names_match(key, &crate::syncplay_playlist_file_name(name))
             {
                 result.selected = Some(result.selected.unwrap_or_default().max(length));
             }
@@ -141,6 +141,21 @@ impl PlaybackDurations {
     pub fn reached(&self, position: f64) -> bool {
         position + 0.001 >= self.endpoint()
     }
+}
+
+// A desktop playlist can carry a local path while the player publishes
+// just its basename or that basename's privacy hash. Keep URLs intact.
+fn playback_names_match(left: &str, right: &str) -> bool {
+    fn basename(name: &str) -> &str {
+        if name.contains("://") {
+            name
+        } else {
+            name.rsplit(['/', '\\']).next().unwrap_or_default()
+        }
+    }
+    let (a, b) = (basename(left), basename(right));
+    same_filename(left, right)
+        || ((a != left || b != right) && !a.is_empty() && !b.is_empty() && same_filename(a, b))
 }
 
 // The wire has no flag distinguishing a privacy hash from a literal string.
@@ -291,6 +306,15 @@ mod tests {
         for (target, name, expected) in [
             ("One.mkv", hash.as_str(), 44.),
             ("One.mkv", "https://media.test/One.mkv", 44.),
+            ("Season/One.mkv", "One.mkv", 44.),
+            (r"C:\Videos\One.mkv", hash.as_str(), 44.),
+            ("One.mkv", r"Season\One.mkv", 44.),
+            ("Season/One.mkv", hidden, 50.),
+            (
+                "https://media.test/One.mkv",
+                "https://other.test/One.mkv",
+                50.,
+            ),
             (plex, "One.mkv", 44.),
             ("One.mkv", plex, 44.),
             ("One.mkv", hidden, 50.),
