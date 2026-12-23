@@ -1088,6 +1088,7 @@ impl ServerRuntime {
         persisted_rooms: BTreeMap<String, PersistedRoomState>,
     ) {
         let now_seconds = self.current_time_seconds();
+        let local_seconds = self.local_time_seconds();
         for (room_name, persisted_room) in persisted_rooms {
             let persisted_last_activity_at_seconds = persisted_room.last_activity_at_seconds;
             let position = persisted_room.position;
@@ -1112,8 +1113,11 @@ impl ServerRuntime {
             } else {
                 now_seconds
             };
+            // Account for time before startup once. Local timestamps can be
+            // negative when the room predates this process.
+            let local_activity = local_seconds - (now_seconds - last_activity_at_seconds);
             self.persistent_room_last_activity_at
-                .insert(room_name.clone(), last_activity_at_seconds);
+                .insert(room_name.clone(), local_activity);
             let created_at_seconds = if persisted_room.created_at_seconds.is_finite()
                 && persisted_room.created_at_seconds > 0.0
                 && persisted_room.created_at_seconds <= now_seconds
@@ -1126,12 +1130,13 @@ impl ServerRuntime {
                 .insert(room_name.clone(), owner_bucket.clone());
             self.persistent_room_created_at_by_room
                 .insert(room_name.clone(), created_at_seconds);
+            let local_creation = local_seconds - (now_seconds - created_at_seconds);
             self.persistent_room_last_creation_by_identity
                 .entry(owner_bucket.clone())
                 .and_modify(|last_creation| {
-                    *last_creation = last_creation.max(created_at_seconds);
+                    *last_creation = last_creation.max(local_creation);
                 })
-                .or_insert(created_at_seconds);
+                .or_insert(local_creation);
             let room_playback = self
                 .room_playback_states
                 .entry(room_name.clone())
@@ -1310,7 +1315,6 @@ impl ServerRuntime {
         room_name: &str,
         files: &[String],
         identity: &str,
-        now_seconds: f64,
     ) -> bool {
         if !self.persistent_room_creation_required(room_name, files) {
             return true;
@@ -1345,9 +1349,8 @@ impl ServerRuntime {
         self.persistent_room_last_creation_by_identity
             .get(identity)
             .is_none_or(|last_creation| {
-                now_seconds >= *last_creation
-                    && now_seconds - *last_creation
-                        >= self.persistent_room_creation_cooldown_seconds
+                self.local_time_seconds() - *last_creation
+                    >= self.persistent_room_creation_cooldown_seconds
             })
     }
 
@@ -1361,8 +1364,9 @@ impl ServerRuntime {
             .insert(room_name.to_owned(), identity.clone());
         self.persistent_room_created_at_by_room
             .insert(room_name.to_owned(), now_seconds);
+        let local_seconds = self.local_time_seconds();
         self.persistent_room_last_creation_by_identity
-            .insert(identity, now_seconds);
+            .insert(identity, local_seconds);
         let active_owners: BTreeSet<_> = self
             .persistent_room_owner_by_room
             .values()
@@ -1371,9 +1375,8 @@ impl ServerRuntime {
         self.persistent_room_last_creation_by_identity
             .retain(|identity, last_creation| {
                 active_owners.contains(identity)
-                    || (now_seconds >= *last_creation
-                        && now_seconds - *last_creation
-                            <= self.persistent_room_creation_cooldown_seconds)
+                    || local_seconds - *last_creation
+                        <= self.persistent_room_creation_cooldown_seconds
             });
     }
 
@@ -1382,13 +1385,11 @@ impl ServerRuntime {
         self.persistent_room_created_at_by_room.remove(room_name);
     }
 
-    pub(crate) fn expire_inactive_persistent_rooms_at(
-        &mut self,
-        now_seconds: f64,
-    ) -> Result<bool, ServerRuntimeError> {
+    pub(crate) fn expire_inactive_persistent_rooms(&mut self) -> Result<bool, ServerRuntimeError> {
         if self.persistent_room_inactivity_expiry_seconds <= 0.0 {
             return Ok(false);
         }
+        let local_seconds = self.local_time_seconds();
         let expired_rooms: Vec<_> = self
             .persistent_room_last_activity_at
             .iter()
@@ -1396,8 +1397,7 @@ impl ServerRuntime {
                 self.clients_in_room(room_name).is_empty()
                     && self.room_is_persistent(room_name)
                     && !self.room_is_permanent(room_name)
-                    && now_seconds >= **last_activity
-                    && now_seconds - **last_activity
+                    && local_seconds - **last_activity
                         >= self.persistent_room_inactivity_expiry_seconds
             })
             .map(|(room_name, _)| room_name.clone())
@@ -1425,7 +1425,7 @@ impl ServerRuntime {
             return Ok(());
         }
         self.persistent_room_last_activity_at
-            .insert(room_name.to_owned(), now_seconds);
+            .insert(room_name.to_owned(), self.local_time_seconds());
         if self.room_persistence.is_none() {
             return Ok(());
         }
@@ -1485,9 +1485,8 @@ impl ServerRuntime {
                 .persistent_room_last_activity_at
                 .get(room_name)
                 .is_some_and(|last_activity| {
-                    now_seconds >= *last_activity
-                        && now_seconds - *last_activity
-                            < self.persistent_room_activity_heartbeat_interval_seconds()
+                    self.local_time_seconds() - *last_activity
+                        < self.persistent_room_activity_heartbeat_interval_seconds()
                 })
         {
             return Ok(());

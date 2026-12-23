@@ -1761,7 +1761,6 @@ impl ServerRuntime {
                             &session.room,
                             &new_files,
                             &creation_identity,
-                            now_seconds,
                         )
                     {
                         if compound_index.is_some() {
