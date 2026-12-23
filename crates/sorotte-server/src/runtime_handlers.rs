@@ -1,5 +1,13 @@
 use super::*;
 
+// Clients must be able to rejoin using the exact name the server returned.
+// Truncating between words can leave a space that a later Hello trims off.
+fn normalized_room_name(name: &str) -> String {
+    let mut room = truncate_text_to_max_chars(name.trim(), DEFAULT_MAX_ROOM_NAME_LENGTH);
+    room.truncate(room.trim_end().len());
+    room
+}
+
 fn known_protocol_command(command: &str) -> bool {
     matches!(
         command,
@@ -470,7 +478,7 @@ impl ServerRuntime {
     ) -> Result<Vec<DirectedProtocolMessage>, ServerRuntimeError> {
         let requested_username =
             truncate_text_to_max_chars(hello.username.trim(), self.max_username_length);
-        let room_name = truncate_text_to_max_chars(hello.room.trim(), DEFAULT_MAX_ROOM_NAME_LENGTH);
+        let room_name = normalized_room_name(&hello.room);
         let version = hello.version.trim();
         if requested_username.is_empty() || room_name.is_empty() || version.is_empty() {
             return Err(ServerRuntimeError::InvalidHello);
@@ -1177,7 +1185,14 @@ impl ServerRuntime {
         for command in &mut commands {
             match command {
                 ServerSetCommand::Room(room) => {
-                    projected.room = truncate_text_to_max_chars(room, DEFAULT_MAX_ROOM_NAME_LENGTH);
+                    *room = normalized_room_name(room);
+                    if room.is_empty() {
+                        return Ok(vec![DirectedProtocolMessage::new(
+                            client_id,
+                            ProtocolMessage::error_message("Room name cannot be blank."),
+                        )]);
+                    }
+                    projected.room.clone_from(room);
                     projected_rooms.insert(projected.room.clone());
                 }
                 ServerSetCommand::File(file) => projected.file = file.clone(),
@@ -1307,11 +1322,9 @@ impl ServerRuntime {
             };
             match command_name {
                 "room" => {
-                    let Some(room_name) = room.take() else {
+                    let Some(new_room_name) = room.take() else {
                         continue;
                     };
-                    let new_room_name =
-                        truncate_text_to_max_chars(&room_name, DEFAULT_MAX_ROOM_NAME_LENGTH);
                     if session.room == new_room_name {
                         continue;
                     }

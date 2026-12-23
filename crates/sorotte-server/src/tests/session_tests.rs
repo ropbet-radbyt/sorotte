@@ -30,6 +30,67 @@ fn list_request_returns_room_snapshot_for_session() {
 }
 
 #[test]
+fn room_identity_matches_between_hello_and_switch() {
+    let mut runtime = ServerRuntime::default();
+    let name = "  Friday 映画  ";
+    for (id, room) in [("alice", name), ("bob", "Lobby")] {
+        let hello =
+            serde_json::json!({"Hello":{"username":id,"room":{"name":room},"version":"1.7.5"}});
+        runtime.handle_line(id, &hello.to_string()).unwrap();
+    }
+    let switch = serde_json::json!({"Set":{"room":{"name":name}}});
+    runtime.handle_line("bob", &switch.to_string()).unwrap();
+    let room = &runtime.session("alice").unwrap().room;
+    assert_eq!(room, "Friday 映画");
+    assert_eq!(&runtime.session("bob").unwrap().room, room);
+}
+
+#[test]
+fn room_identity_round_trips_when_the_length_limit_lands_on_a_space() {
+    let mut runtime = ServerRuntime::default();
+    let base = "映".repeat(DEFAULT_MAX_ROOM_NAME_LENGTH - 1);
+    let requested = format!("{base} night");
+    let join = |username: &str, name: &str| {
+        serde_json::json!({"Hello":{"username":username,"room":{"name":name},"version":"1.7.5"}})
+            .to_string()
+    };
+    runtime
+        .handle_line("alice", &join("alice", &requested))
+        .unwrap();
+    let confirmed = runtime.session("alice").unwrap().room.clone();
+    runtime
+        .handle_line("bob", &join("bob", &confirmed))
+        .unwrap();
+    assert_eq!(runtime.session("bob").unwrap().room, confirmed);
+    assert_eq!(confirmed, base);
+}
+
+#[test]
+fn room_identity_rejects_blank_switches_before_applying_the_batch() {
+    let mut runtime = ServerRuntime::default();
+    runtime
+        .handle_line(
+            "alice",
+            r#"{"Hello":{"username":"alice","room":{"name":"Lobby"},"version":"1.7.5"}}"#,
+        )
+        .unwrap();
+    let replies = runtime
+        .handle_line(
+            "alice",
+            r#"{"Set":{"file":{"name":"unrelated.mkv"},"room":{"name":"   "}}}"#,
+        )
+        .unwrap();
+    let session = runtime.session("alice").unwrap();
+    assert_eq!(session.room, "Lobby");
+    assert!(session.file.is_none());
+    assert!(
+        replies
+            .iter()
+            .any(|line| matches!(decode_message_line(line), Ok(ProtocolMessage::Error(_))))
+    );
+}
+
+#[test]
 fn hello_truncates_room_name_to_legacy_limit() {
     let mut runtime = ServerRuntime::default();
     let long_room = "r".repeat(DEFAULT_MAX_ROOM_NAME_LENGTH + 10);
