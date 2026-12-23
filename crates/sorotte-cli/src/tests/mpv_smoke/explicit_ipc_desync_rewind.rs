@@ -83,6 +83,7 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
         .expect("media file should have utf-8 filename")
         .to_owned();
     let target_position = 1.0_f64;
+    let rewind_threshold = 0.5;
 
     let server_task = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("server should accept");
@@ -153,6 +154,7 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
             ),
         ))
         .expect("server state should encode");
+        let started = Instant::now();
         writer
             .write_all(format!("{state_line}\n").as_bytes())
             .await
@@ -162,11 +164,14 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
             .await
             .expect("server state flush should succeed");
 
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // Leave enough time to observe progress after the rewind.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let room_position = target_position + started.elapsed().as_secs_f64();
         writer
             .shutdown()
             .await
             .expect("server shutdown should succeed");
+        room_position
     });
 
     let env = TestEnvGuard::lock(&LEGACY_EXTERNAL_PLAYER_ENV_LOCK);
@@ -186,7 +191,7 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
     config.rewind_on_desync_override = Some(true);
     config.fastforward_on_desync_override = Some(false);
     config.slow_on_desync_override = Some(false);
-    config.rewind_threshold_seconds_override = Some(0.5);
+    config.rewind_threshold_seconds_override = Some(rewind_threshold);
 
     let (mut runtime, _managed_guard) =
         create_client_runtime_with_managed_mpv_support(&config, None, None)
@@ -197,6 +202,7 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
         .expect("real mpv pause seed should succeed");
     crate::retry_explicit_mpv_ipc_startup_player_command(|| runtime.player_mut().set_position(6.0))
         .expect("real mpv position seed should succeed");
+    runtime.with_player_io(|player| player.enable_lifecycle_transcript_capture());
 
     let stream = TcpStream::connect(addr)
         .await
@@ -221,7 +227,7 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
         ),
         "connected session should observe peer close or runtime timeout"
     );
-    server_task.await.expect("server task join should succeed");
+    let room_position = server_task.await.expect("server task join should succeed");
 
     match old_client_ipc {
         Some(value) => env.set_var(key_client_ipc, value),
@@ -236,6 +242,22 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
         None => env.remove_var(key_managed),
     }
 
+    // Check the landing frame separately from the running clock at disconnect.
+    let transcript = runtime
+        .with_player_io(|player| player.take_lifecycle_transcript())
+        .unwrap();
+    let positions = transcript
+        .records()
+        .iter()
+        .filter(|record| record.raw_json["name"] == "time-pos")
+        .filter_map(|record| record.raw_json["data"].as_f64())
+        .collect::<Vec<_>>();
+    assert!(
+        positions
+            .iter()
+            .any(|p| (p - target_position).abs() <= rewind_threshold),
+        "mpv should report the rewind near {target_position}s: {positions:?}"
+    );
     let final_position = runtime.player().position_seconds();
     assert!(
         !runtime.player().paused(),
@@ -243,7 +265,7 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
         runtime.player().playback_rate()
     );
     assert!(
-        (final_position - target_position).abs() <= 0.9,
-        "expected normal-session inbound room playstate desync correction to rewind real mpv near target; target={target_position}; position={final_position}"
+        (final_position - room_position).abs() <= rewind_threshold,
+        "mpv should follow the playing room after rewind; room={room_position}; position={final_position}"
     );
 }
