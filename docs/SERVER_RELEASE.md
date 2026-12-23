@@ -88,6 +88,10 @@ Enable stats snapshots:
   --stats-db-file .\sorotte-stats.sqlite3
 ```
 
+Each snapshot records the versions of clients connected at the time of observation.
+If the server misses a scheduled interval, it takes one snapshot when it resumes
+and keeps the original schedule. Missed intervals stay empty.
+
 ## Passwords, MOTD, And Room Isolation
 
 Server password:

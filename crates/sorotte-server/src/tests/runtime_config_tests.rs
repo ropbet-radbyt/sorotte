@@ -419,6 +419,36 @@ fn stats_snapshot_records_connected_client_versions() {
 }
 
 #[test]
+fn stats_snapshot_after_a_gap_does_not_backdate_new_clients() {
+    let db_path = temporary_sqlite_path("stats-gap");
+    let mut runtime = ServerRuntime::new();
+    runtime.set_time_now_override_seconds(Some(0.0));
+    runtime.set_stats_snapshot_start_delay_seconds(0.0);
+    runtime.set_stats_snapshot_interval_seconds(5.0);
+    runtime.set_stats_db_path(Some(db_path.clone())).unwrap();
+
+    // No observations at 5, 10 or 15. The first client joins at 16.
+    runtime.set_time_now_override_seconds(Some(16.0));
+    runtime
+        .handle_line(
+            "late",
+            r#"{"Hello":{"username":"late","room":{"name":"room1"},"version":"1.7.0"}}"#,
+        )
+        .unwrap();
+    for step in [1.0, 1.0, 2.0] {
+        runtime.advance_time_and_collect_fanout(step).unwrap();
+    }
+    runtime.flush_persistence().unwrap();
+    drop(runtime);
+    let rows = load_stats_snapshot_rows(&db_path);
+    fs::remove_file(db_path).unwrap();
+    assert_eq!(
+        rows,
+        vec![(17, "1.7.0".to_owned()), (20, "1.7.0".to_owned())]
+    );
+}
+
+#[test]
 fn server_app_with_stats_db_path_wires_runtime_override() {
     let db_path = temporary_sqlite_path("server-app-stats");
     let _ = fs::remove_file(&db_path);

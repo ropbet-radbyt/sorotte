@@ -285,14 +285,18 @@ impl ServerRuntime {
         if self.stats_next_snapshot_at_seconds.is_none() {
             self.initialize_stats_snapshot_schedule_at(now_seconds);
         }
-        let Some(mut next_snapshot_at_seconds) = self.stats_next_snapshot_at_seconds else {
+        let Some(due) = self.stats_next_snapshot_at_seconds else {
             return Ok(());
         };
-        while next_snapshot_at_seconds <= now_seconds {
-            self.record_stats_snapshot_at(next_snapshot_at_seconds)?;
-            next_snapshot_at_seconds += self.stats_snapshot_interval_seconds;
+        if due <= now_seconds {
+            // We only know who is connected now. Skip missed samples while
+            // keeping the next tick on the original port-staggered schedule.
+            self.record_stats_snapshot_at(now_seconds)?;
+            let interval = self.stats_snapshot_interval_seconds;
+            let remaining = interval - (now_seconds - due) % interval;
+            self.stats_next_snapshot_at_seconds =
+                Some((now_seconds + remaining).max(now_seconds.next_up()));
         }
-        self.stats_next_snapshot_at_seconds = Some(next_snapshot_at_seconds);
         Ok(())
     }
 
