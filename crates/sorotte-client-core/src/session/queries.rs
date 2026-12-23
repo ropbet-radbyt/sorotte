@@ -393,6 +393,18 @@ impl ClientSession {
 
         if let Some(username) = self.model.connection.username.clone() {
             let file = Self::shared_file_from_file_payload(&sanitized_payload);
+            // A List refresh or reconnect restores only the public file. Keep
+            // the local classification tied to that name, never the raw path.
+            self.model.room.redacted_music_name = if filename_privacy_mode != PrivacyMode::SendRaw
+                && file_payload
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(Self::is_music_file_name)
+            {
+                sanitized_payload.name.clone()
+            } else {
+                None
+            };
             // Withdraw before opening a replacement. The server echo can
             // arrive after the next decoder has already attached.
             if file.is_none()
@@ -1252,7 +1264,9 @@ impl ClientSession {
     }
 
     pub fn is_playing_music(&self) -> bool {
-        self.current_user_file_name()
-            .is_some_and(Self::is_music_file_name)
+        self.current_user_file_name().is_some_and(|name| {
+            Self::is_music_file_name(name)
+                || self.model.room.redacted_music_name.as_deref() == Some(name)
+        })
     }
 }
