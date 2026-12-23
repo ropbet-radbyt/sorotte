@@ -23,12 +23,7 @@ pub(super) fn protocol_lines_for_startup_playlist_load_from_file(
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u") || ext.eq_ignore_ascii_case("m3u8"))
-        || contents
-            .trim_start_matches('\u{feff}')
-            .trim_start()
-            .lines()
-            .next()
-            == Some("#EXTM3U");
+        || sorotte_client_core::has_extended_m3u_header(&contents);
     let Some(mut files) = sorotte_client_core::playlist_import_lines(&contents, m3u, m3u) else {
         eprintln!(
             "warning: --load-playlist-from-file skipped a streaming manifest: {}",

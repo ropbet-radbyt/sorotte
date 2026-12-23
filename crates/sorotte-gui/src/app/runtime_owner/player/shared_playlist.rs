@@ -119,11 +119,13 @@ impl GuiPersistedConfigRuntimeOwner {
         };
         let contents = std::fs::read_to_string(path)
             .map_err(|error| format!("Shared playlist import failed reading '{path}': {error}"))?;
-        let Some(lines) = sorotte_client_core::playlist_import_lines(
-            &contents,
-            format != SharedPlaylistImportFormat::Text,
-            format == SharedPlaylistImportFormat::M3u8,
-        ) else {
+        let m3u = format != SharedPlaylistImportFormat::Text;
+        let detect_hls = m3u || sorotte_client_core::has_extended_m3u_header(&contents);
+        let Some(lines) = sorotte_client_core::playlist_import_lines(&contents, m3u, detect_hls)
+        else {
+            if !m3u {
+                return Err("This text file contains a streaming manifest. Open it as an M3U or M3U8 video instead.".to_owned());
+            }
             return Ok(None);
         };
         let playlist_items = if format == SharedPlaylistImportFormat::Text {
@@ -228,13 +230,17 @@ impl GuiPersistedConfigRuntimeOwner {
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
     }
 
-    fn shared_playlist_local_file_update_for_path(path: &str) -> Option<LocalFileUpdate> {
+    fn shared_playlist_local_file_update_for_path(
+        path: &str,
+        single_selection: bool,
+    ) -> Option<LocalFileUpdate> {
         let path = normalized_editable_text(path)?;
+        // A single M3U reaches this point only after the importer has
+        // recognized an HLS manifest. A batch has not been inspected.
+        let format = Self::shared_playlist_import_format(&path);
         if (path.contains("://") && !Self::shared_playlist_import_path_is_absolute(&path))
-            || matches!(
-                Self::shared_playlist_import_format(&path),
-                Some(SharedPlaylistImportFormat::Text | SharedPlaylistImportFormat::M3u)
-            )
+            || format == Some(SharedPlaylistImportFormat::Text)
+            || (!single_selection && format == Some(SharedPlaylistImportFormat::M3u))
         {
             return None;
         }
@@ -316,7 +322,7 @@ impl GuiPersistedConfigRuntimeOwner {
         if !config.streaming_enabled || !config.has_selected_server() {
             return None;
         }
-        let local_file = Self::shared_playlist_local_file_update_for_path(path)?;
+        let local_file = Self::shared_playlist_local_file_update_for_path(path, false)?;
         if let Some(uri) = self.cached_plex_playlist_uri_for_local_file(&config, &local_file) {
             return Some(format_plex_playlist_uri(&uri));
         }
@@ -358,7 +364,8 @@ impl GuiPersistedConfigRuntimeOwner {
         let items = paths
             .iter()
             .filter_map(|path| {
-                let local_file = Self::shared_playlist_local_file_update_for_path(path);
+                let local_file =
+                    Self::shared_playlist_local_file_update_for_path(path, paths.len() == 1);
                 if local_file.is_none()
                     && (!path.contains("://")
                         || Self::shared_playlist_import_path_is_absolute(path))
@@ -405,7 +412,8 @@ impl GuiPersistedConfigRuntimeOwner {
         let items = paths
             .iter()
             .filter_map(|path| {
-                let local_file = Self::shared_playlist_local_file_update_for_path(path);
+                let local_file =
+                    Self::shared_playlist_local_file_update_for_path(path, paths.len() == 1);
                 if local_file.is_none()
                     && (!path.contains("://")
                         || Self::shared_playlist_import_path_is_absolute(path))

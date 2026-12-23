@@ -327,7 +327,12 @@ impl GuiSemanticDriver {
                         format!("semantic media fixture directory could not be created: {error}")
                     })?;
                 }
-                std::fs::write(&fixture_path, b"semantic media fixture").map_err(|error| {
+                let contents = if relative_path == std::path::Path::new("live.m3u") {
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nsegment-1.ts\n#EXT-X-ENDLIST\n"
+                } else {
+                    "semantic media fixture"
+                };
+                std::fs::write(&fixture_path, contents).map_err(|error| {
                     format!("semantic media fixture could not be written: {error}")
                 })?;
                 Ok(fixture_path.to_string_lossy().into_owned())
