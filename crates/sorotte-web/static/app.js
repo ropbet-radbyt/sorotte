@@ -48,27 +48,35 @@ function rememberSession() {
     save("sessionStorage", "sorotte.session", preferences.restore !== false && joined ?
         { ...identity, server: roomServer, remote } : null);
 }
-function savePreferences() {
-    preferences.volume = player.sound.volume;
-    preferences.muted = player.sound.muted;
-    save("localStorage", "sorotte.playback", preferences);
+function savePreferences(changes) {
+    // Each tab keeps its own live playback settings. Merge only deliberate
+    // edits into shared defaults so a stale tab can't restore older choices.
+    Object.assign(preferences, changes);
+    save("localStorage", "sorotte.playback", { ...read("localStorage", "sorotte.playback"), ...changes });
 }
-el("settingsButton").onclick = () => { displaySettings(); el("settings").showModal(); };
+const settingValue = field => field.type === "checkbox" ? field.checked : field.value;
+let settingsAtOpen;
+el("settingsButton").onclick = () => {
+    displaySettings();
+    settingsAtOpen = Object.fromEntries(settings.map(key => [key, settingValue(el(key))]));
+    el("settings").showModal();
+};
 el("closeSettings").onclick = () => el("settings").close();
 el("preferences").onsubmit = event => {
     event.preventDefault();
-    const previous = { ...preferences };
+    const changes = {};
     for (const key of settings) {
-        const field = el(key);
-        preferences[key] = field.type === "checkbox" ? field.checked : field.value;
+        const value = settingValue(el(key));
+        if (value !== settingsAtOpen[key]) changes[key] = value;
     }
-    applyPlaybackPreferences(previous);
+    applyPlaybackPreferences(changes);
     rememberSession();
     updateUnread(unread);
     el("settings").close();
 };
-function applyPlaybackPreferences(previous) {
-    savePreferences();
+function applyPlaybackPreferences(changes) {
+    const previous = { ...preferences };
+    savePreferences(changes);
     configure();
     // A local EOF stops the reporter. Either settings or /offset can bring
     // this same decoder back into range without a new loaded event.
@@ -1335,9 +1343,7 @@ function command(text) {
     if (action.relative != null) return skip(action.relative);
     if (action.offset != null) {
         if (remote || Math.abs(action.offset) > 600) return note("Use an offset between −600 and 600 seconds on a player.");
-        const previous = { ...preferences };
-        preferences.offset = String(action.offset);
-        applyPlaybackPreferences(previous);
+        applyPlaybackPreferences({ offset: String(action.offset) });
         note("Personal offset " + action.offset + " s");
     }
     if (action.reply !== undefined) {
@@ -1471,14 +1477,14 @@ scrubber.onchange = () => {
 };
 el("mute").onclick = () => {
     player.sound.muted = !player.sound.muted;
-    savePreferences();
+    savePreferences({ muted: player.sound.muted });
     if (!player.sound.muted) player.sound.enable();
     el("mute").textContent = player.sound.muted ? "Unmute" : "Mute";
 };
 el("volume").oninput = event => {
     player.sound.volume = Number(event.target.value);
     player.sound.muted = false;
-    savePreferences();
+    savePreferences({ volume: player.sound.volume, muted: false });
     player.sound.enable();
     el("mute").textContent = "Mute";
 };

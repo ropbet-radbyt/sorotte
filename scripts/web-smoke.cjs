@@ -1395,6 +1395,53 @@ async function audioFixture(url, label = "E-AC-3") {
     console.log(label, "signal, mute, seek, pause and return to native sound passed.");
 }
 
+async function sharedSettingsFixture(url) {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    try {
+        await guard(context);
+        const first = await context.newPage(), other = await context.newPage();
+        context.setDefaultTimeout(6000);
+        await first.goto(url + "/#room=OldTab");
+        await first.click("#settingsButton");
+        await first.check("#history");
+        await first.click("#preferences .primary");
+        await first.click("#connect");
+        await first.waitForSelector("#session");
+        await first.setInputFiles("#file", video);
+        await first.waitForSelector("#mute");
+
+        await other.goto(url);
+        await other.click("#settingsButton");
+        assert(await other.isChecked("#history"));
+        await other.uncheck("#history");
+        await other.click("#preferences .primary");
+
+        const stored = () => other.evaluate(() => JSON.parse(localStorage.getItem("sorotte.playback")));
+        assert.equal((await stored()).history, false);
+        await first.click("#mute");
+        const afterMute = (await stored()).history;
+        await other.click("#settingsButton");
+        await other.selectOption("#namePrivacy", "DoNotSend");
+        await other.click("#preferences .primary");
+        assert.equal((await stored()).namePrivacy, "DoNotSend");
+        await first.fill("#message", "/offset 2");
+        await first.press("#message", "Enter");
+        const afterOffset = (await stored()).namePrivacy;
+        await first.click("#settingsButton");
+        await first.fill("#seekStep", "13");
+        await other.click("#settingsButton");
+        await other.selectOption("#sizePrivacy", "DoNotSend");
+        await other.click("#preferences .primary");
+        assert.equal((await stored()).sizePrivacy, "DoNotSend");
+        await first.click("#preferences .primary");
+        const saved = await stored();
+        assert.deepEqual([afterMute, afterOffset, saved.sizePrivacy], [false, "DoNotSend", "DoNotSend"],
+            "an older tab must not undo newer privacy choices");
+        assert.deepEqual([saved.history, saved.namePrivacy], [false, "DoNotSend"]);
+        assert.deepEqual([saved.muted, saved.offset, saved.seekStep], [true, "2", "13"]);
+    } finally { await context.close(); }
+}
+
 async function savedFolderFixture(url, context) {
     const page = await context.newPage();
     page.setDefaultTimeout(6000);
@@ -1651,6 +1698,7 @@ async function run() {
         }),
         auth: authFixture,
         controls: async () => {
+            await sharedSettingsFixture(url);
             async function join(name, room, width) {
                 const page = await newPage({ viewport: { width, height: 850 } });
                 const sockets = [];
