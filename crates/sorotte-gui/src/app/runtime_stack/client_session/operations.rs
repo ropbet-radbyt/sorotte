@@ -158,41 +158,24 @@ impl GuiClientSession {
     }
 
     pub(in crate::app) fn set_room(&mut self, room: String) -> Result<(), String> {
-        match self.dispatch_application_command(ClientCommand::SetRoom {
-            room,
-            default_room_fallback: false,
-        }) {
-            Ok(true) => {
-                self.pending_room_for_next_hello =
-                    self.latest_outbound_room_target_for_next_hello();
-                Ok(())
-            }
-            Ok(false) => {
-                if !self.runtime.session().is_active() {
-                    Err(
-                        "Client-core session runtime cannot change rooms until the server Hello completes."
-                            .to_owned(),
-                    )
-                } else {
-                    Err(
-                        "Client-core session runtime did not queue an outbound room change."
-                            .to_owned(),
-                    )
-                }
-            }
-            Err(error) => Err(format!(
-                "Client-core session runtime room change dispatch failed: {error}"
-            )),
-        }
+        self.dispatch_room_change(room, false)
     }
 
     pub(in crate::app) fn set_room_with_default_fallback(
         &mut self,
         default_room: String,
     ) -> Result<(), String> {
+        self.dispatch_room_change(default_room, true)
+    }
+
+    fn dispatch_room_change(
+        &mut self,
+        room: String,
+        default_room_fallback: bool,
+    ) -> Result<(), String> {
         match self.dispatch_application_command(ClientCommand::SetRoom {
-            room: default_room,
-            default_room_fallback: true,
+            room,
+            default_room_fallback,
         }) {
             Ok(true) => {
                 self.pending_room_for_next_hello =
@@ -206,10 +189,10 @@ impl GuiClientSession {
                             .to_owned(),
                     )
                 } else {
-                    Err(
-                        "Client-core session runtime did not queue an outbound room change."
-                            .to_owned(),
-                    )
+                    Err(format!(
+                        "Enter a room name between 1 and {} characters long.",
+                        self.runtime.session().room_name_limit()
+                    ))
                 }
             }
             Err(error) => Err(format!(

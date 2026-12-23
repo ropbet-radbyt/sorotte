@@ -203,6 +203,64 @@ fn gui_persisted_config_runtime_owner_rejects_room_changes_before_server_hello_w
 }
 
 #[test]
+fn gui_rejected_room_request_preserves_the_in_flight_room_confirmation() {
+    check_rejected_followup(GuiRuntimeRequest::SetRoom("too-long!".to_owned()));
+}
+
+#[test]
+fn gui_rejected_default_room_preserves_the_in_flight_room_confirmation() {
+    check_rejected_followup(GuiRuntimeRequest::ReturnToDefaultRoom);
+}
+
+fn check_rejected_followup(rejected: GuiRuntimeRequest) {
+    let (mut owner, transport) = GuiPersistedConfigRuntimeOwner::with_config_path(None)
+        .with_recording_chat_session_runtime("alice", "room1")
+        .unwrap();
+    let handle = GuiQueuedRuntimeBridgeHandle::default();
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+        username: Some("alice".to_owned()),
+        room: Some("room1".to_owned()),
+        ..StoredClientSettings::default()
+    });
+    pump_and_apply_runtime_owner_actions(&mut owner, &handle, &mut state);
+    transport.push_inbound_protocol_line(
+        r#"{"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.5","features":{"maxRoomNameLength":8,"readiness":true}}}"#,
+    );
+    pump_and_apply_runtime_owner_actions_until(
+        &mut owner,
+        &handle,
+        &mut state,
+        std::time::Duration::from_secs(1),
+        |state| state.main_window.playback.can_set_ready,
+        "server hello",
+    );
+    owner.session_default_room = Some("too-long!".to_owned());
+    for request in [GuiRuntimeRequest::SetRoom("room2".to_owned()), rejected] {
+        handle.push_request(request);
+        pump_and_apply_runtime_owner_actions(&mut owner, &handle, &mut state);
+    }
+    transport.push_inbound_protocol_line(r#"{"Set":{"room":{"name":"room2"}}}"#);
+    pump_and_apply_runtime_owner_actions_until(
+        &mut owner,
+        &handle,
+        &mut state,
+        std::time::Duration::from_secs(1),
+        |state| state.main_window.room_name == "room2",
+        "confirmed room",
+    );
+    assert_eq!(
+        state.configuration.to_stored_settings().room.as_deref(),
+        Some("room2")
+    );
+    assert!(
+        state
+            .notifications
+            .iter()
+            .any(|item| item.message.contains("8 characters"))
+    );
+}
+
+#[test]
 fn gui_persisted_config_runtime_owner_disconnects_immediately_on_terminal_server_error() {
     let (mut owner, session_transport) = GuiPersistedConfigRuntimeOwner::with_config_path(None)
         .with_recording_chat_session_runtime("alice", "room1")

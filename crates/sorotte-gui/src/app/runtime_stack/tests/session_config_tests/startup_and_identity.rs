@@ -650,6 +650,35 @@ fn gui_client_session_reconnect_hello_preserves_pending_room_switch() {
 }
 
 #[test]
+fn gui_reconnect_keeps_the_latest_room_after_an_intermediate_membership_reply() {
+    for intermediate in [
+        r#"{"Set":{"room":{"name":"room2"}}}"#,
+        r#"{"Set":{"user":{"alice":{"room":{"name":"room2"}}}}}"#,
+    ] {
+        let mut adapter = GuiClientSession::new("alice", "room1");
+        adapter.deliver_outbound_protocol_lines().unwrap();
+        adapter
+            .apply_message_json(
+                r#"{"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.5"}}"#,
+            )
+            .unwrap();
+        for room in ["room2", "room3"] {
+            adapter.set_room(room.to_owned()).unwrap();
+            adapter.deliver_outbound_protocol_lines().unwrap();
+        }
+        adapter.apply_message_json(intermediate).unwrap();
+        for _ in 0..2 {
+            adapter.prepare_transport_reconnect();
+            let lines = adapter.deliver_outbound_protocol_lines().unwrap();
+            let ProtocolMessage::Hello(hello) = decode_message_line(&lines[0]).unwrap() else {
+                panic!("expected a reconnect Hello");
+            };
+            assert_eq!(hello.hello.room.name, "room3", "{intermediate}");
+        }
+    }
+}
+
+#[test]
 fn gui_client_session_reconnect_hello_follows_server_authoritative_room_after_mismatched_room_response()
  {
     let mut adapter = GuiClientSession::new("alice", "room1");
