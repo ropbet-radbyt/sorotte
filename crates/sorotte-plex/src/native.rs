@@ -2172,8 +2172,9 @@ pub(crate) fn parse_metadata_item(item: &Value) -> PlexResult<PlexMediaMetadata>
         .map(PlexMediaType::from_plex_type)
         .unwrap_or(PlexMediaType::Other);
     let duration_millis = item.get("duration").and_then(value_as_u64);
-    let mut parts = Vec::new();
-    collect_playable_parts(item, &mut parts);
+    let mut parts = media_parts(item)
+        .filter_map(|(part, duration)| playable_part(part, duration))
+        .collect::<Vec<_>>();
     parts.sort_by(|left, right| {
         left.key
             .cmp(&right.key)
@@ -2189,38 +2190,52 @@ pub(crate) fn parse_metadata_item(item: &Value) -> PlexResult<PlexMediaMetadata>
     })
 }
 
-fn collect_playable_parts(value: &Value, output: &mut Vec<PlexPlayablePart>) {
-    match value {
-        Value::Object(map) => {
-            if let Some(key) = map
-                .get("key")
-                .and_then(value_as_string)
-                .filter(|value| value.starts_with("/library/parts/") || map.contains_key("file"))
-            {
-                let id = json_string(value, &["id"]).unwrap_or_else(|| key.clone());
-                output.push(PlexPlayablePart {
-                    id,
-                    key,
-                    file_name: map
-                        .get("file")
-                        .and_then(value_as_string)
-                        .and_then(|value| path_file_name(&value)),
-                    duration_millis: map.get("duration").and_then(value_as_u64),
-                    size_bytes: map.get("size").and_then(value_as_u64),
-                    container: map.get("container").and_then(value_as_string),
-                });
-            }
-            for child in map.values() {
-                collect_playable_parts(child, output);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_playable_parts(item, output);
-            }
-        }
-        _ => {}
+// Only the selected item's versions describe the requested video. Extras
+// and subtitle streams have their own file fields under other keys.
+fn media_parts(item: &Value) -> impl Iterator<Item = (&Value, Option<u64>)> {
+    let mut versions = media_container_items_any(item, &["Media", "media"]);
+    let flat = versions.is_empty();
+    if flat {
+        versions.push(item);
     }
+    versions.into_iter().flat_map(move |version| {
+        let mut parts = media_container_items_any(version, &["Part", "part", "parts"]);
+        if parts.is_empty() && version.get("file").is_some() {
+            parts.push(version);
+        }
+        // Only a single-part version can supply the runtime of its file.
+        let duration = if !flat && parts.len() == 1 {
+            version
+                .get("duration")
+                .and_then(value_as_u64)
+                .filter(|&ms| ms > 0)
+        } else {
+            None
+        };
+        parts.into_iter().map(move |part| (part, duration))
+    })
+}
+
+fn playable_part(part: &Value, version_duration: Option<u64>) -> Option<PlexPlayablePart> {
+    let key = part
+        .get("key")
+        .and_then(value_as_string)
+        .filter(|key| key.starts_with("/library/parts/") || part.get("file").is_some())?;
+    Some(PlexPlayablePart {
+        id: json_string(part, &["id"]).unwrap_or_else(|| key.clone()),
+        key,
+        file_name: part
+            .get("file")
+            .and_then(value_as_string)
+            .and_then(|path| path_file_name(&path)),
+        duration_millis: part
+            .get("duration")
+            .and_then(value_as_u64)
+            .filter(|&ms| ms > 0)
+            .or(version_duration),
+        size_bytes: part.get("size").and_then(value_as_u64),
+        container: part.get("container").and_then(value_as_string),
+    })
 }
 
 pub fn cache_key_for_file(file: &LocalFileUpdate) -> Option<String> {
@@ -2727,8 +2742,10 @@ fn collect_search_results(value: &Value, output: &mut Vec<PlexMediaSearchResult>
                     .or_else(|| map.get("grandparentTitle"))
                     .and_then(Value::as_str)
                     .map_or_else(|| "Untitled".to_owned(), str::to_owned);
-                let mut file_paths = Vec::new();
-                collect_file_paths(value, &mut file_paths);
+                let mut file_paths = media_parts(value)
+                    .filter_map(|(part, _)| part.get("file").and_then(value_as_string))
+                    .filter(|path| !path.trim().is_empty())
+                    .collect::<Vec<_>>();
                 file_paths.sort();
                 file_paths.dedup();
                 output.push(PlexMediaSearchResult {
@@ -2748,29 +2765,6 @@ fn collect_search_results(value: &Value, output: &mut Vec<PlexMediaSearchResult>
         Value::Array(items) => {
             for item in items {
                 collect_search_results(item, output);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_file_paths(value: &Value, output: &mut Vec<String>) {
-    match value {
-        Value::Object(map) => {
-            if let Some(file) = map
-                .get("file")
-                .and_then(value_as_string)
-                .filter(|value| !value.trim().is_empty())
-            {
-                output.push(file);
-            }
-            for child in map.values() {
-                collect_file_paths(child, output);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_file_paths(item, output);
             }
         }
         _ => {}
@@ -3622,6 +3616,54 @@ mod tests {
 
         assert!(error.contains("token"));
         assert!(!error.contains("secret"));
+    }
+
+    #[test]
+    fn selected_movie_does_not_include_the_trailer_or_subtitle_as_versions() {
+        let response = serde_json::json!({"MediaContainer":{"Metadata":[{
+            "ratingKey":"42", "type":"movie","title":"Feature",
+            "Media":[{"Part":[{"key":"/library/parts/7/movie.mkv","file":"Feature.mkv",
+                "Stream":[{"streamType":3, "key":"/library/streams/99","file":"Feature.srt"}]
+            }]}],
+            "Extras":{"Metadata":[{"ratingKey":"43","type":"clip","title":"Trailer",
+                "Media":[{"Part":[{"key":"/library/parts/8/trailer.mkv","file":"Trailer.mkv"}]}]
+            }]}
+        }]}});
+        let rows = parse_search_response(&response);
+        let row = rows.iter().find(|r| r.rating_key == "42").unwrap();
+        assert_eq!(row.file_paths, ["Feature.mkv"]);
+        let movie = parse_metadata_response(&response, "42").unwrap();
+        let uri = playlist_uri_for_metadata("server", &movie, None).unwrap();
+        assert_eq!(uri.file_name.as_deref(), Some("Feature.mkv"));
+    }
+
+    #[test]
+    fn selected_movie_never_assigns_the_whole_duration_to_each_split_part() {
+        let movie = parse_metadata_item(&serde_json::json!({
+            "ratingKey":"42", "type":"movie",
+            "Media":[{"duration":6_000_000, "Part":[
+                {"key":"/library/parts/7/cd1.mkv", "duration":3_100_000},
+                {"key":"/library/parts/8/cd2.mkv"}
+            ]}]
+        }))
+        .unwrap();
+        assert_eq!(movie.parts[0].duration_millis, Some(3_100_000));
+        assert_eq!(movie.parts[1].duration_millis, None);
+    }
+
+    #[test]
+    fn selected_movie_uses_the_version_duration_when_the_part_omits_it() {
+        let response = serde_json::json!({"MediaContainer":{"Metadata":[{
+            "ratingKey":"42", "type":"movie","title":"Feature","duration":5_400_000,
+            "Media":[
+                {"duration":5_400_000, "Part":[{"key":"/library/parts/7/movie.mkv","file":"Film.mkv"}]},
+                {"duration":"6000000", "Part":[{"key":"/library/parts/8/movie.mkv","file":"Extended.mkv"}]}
+            ]
+        }]}});
+        let movie = parse_metadata_response(&response, "42").unwrap();
+        let uri = playlist_uri_for_metadata("server", &movie, Some(6_000_000)).unwrap();
+        assert_eq!(uri.file_name.as_deref(), Some("Extended.mkv"));
+        assert_eq!(uri.duration_millis, Some(6_000_000));
     }
 
     #[test]
