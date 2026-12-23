@@ -120,6 +120,63 @@ pub struct StoredClientSettings {
     pub show_contact_info: Option<bool>,
 }
 
+impl StoredClientSettings {
+    /// Prefer the exact saved spelling when an older profile has multiple aliases.
+    pub fn player_arguments_for_path(&self, path: &str) -> Option<&[String]> {
+        let arguments = self.per_player_arguments.as_ref()?;
+        if let Some(args) = arguments.get(path) {
+            return Some(args);
+        }
+        let normalized = normalized_player_path(path)?;
+        arguments.iter().find_map(|(key, args)| {
+            (normalized_player_path(key)? == normalized).then_some(args.as_slice())
+        })
+    }
+
+    pub fn configured_player_arguments(&self) -> &[String] {
+        self.player_path
+            .as_deref()
+            .and_then(|path| self.player_arguments_for_path(path.trim()))
+            .unwrap_or_default()
+    }
+
+    /// Replace or clear all aliases so reselecting a player cannot revive obsolete options.
+    pub fn set_player_arguments_for_path(&mut self, path: &str, args: Option<Vec<String>>) {
+        let arguments = self.per_player_arguments.get_or_insert_default();
+        if let Some(normalized) = normalized_player_path(path) {
+            arguments.retain(|key, _| normalized_player_path(key).as_ref() != Some(&normalized));
+        } else {
+            arguments.remove(path);
+        }
+        if let Some(args) = args {
+            arguments.insert(path.to_owned(), args);
+        }
+        if arguments.is_empty() {
+            self.per_player_arguments = None;
+        }
+    }
+}
+
+fn normalized_player_path(player_path: &str) -> Option<String> {
+    let trimmed = player_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let slash_normalized = trimmed.replace('\\', "/");
+    if looks_like_windows_player_path(trimmed) {
+        return Some(slash_normalized.to_ascii_lowercase());
+    }
+    Some(slash_normalized)
+}
+
+fn looks_like_windows_player_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return true;
+    }
+    path.starts_with("\\\\") || path.starts_with("//") || path.contains('\\')
+}
+
 impl fmt::Debug for StoredClientSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StoredClientSettings")
@@ -429,6 +486,36 @@ mod tests {
         parse_autoplay_min_users_override, parse_unpause_action_mode, privacy_mode_syncplay_name,
         unpause_action_mode_syncplay_name,
     };
+
+    #[test]
+    fn player_arguments_prefer_exact_keys_and_only_merge_windows_aliases() {
+        let windows = r"C:\Players\mpv.exe";
+        let alias = "c:/players/MPV.EXE";
+        let mut settings = StoredClientSettings {
+            per_player_arguments: Some(std::collections::BTreeMap::from([
+                (windows.to_owned(), vec!["--exact".to_owned()]),
+                (alias.to_owned(), vec!["--alias".to_owned()]),
+                ("/opt/mpv".to_owned(), vec!["--other".to_owned()]),
+            ])),
+            ..StoredClientSettings::default()
+        };
+        assert_eq!(
+            settings.player_arguments_for_path(alias).unwrap(),
+            ["--alias"]
+        );
+        assert!(settings.player_arguments_for_path("/opt/MPV").is_none());
+        settings.set_player_arguments_for_path(windows, Some(vec!["--new".to_owned()]));
+        assert_eq!(
+            settings.player_arguments_for_path(alias).unwrap(),
+            ["--new"]
+        );
+        settings.set_player_arguments_for_path(alias, None);
+        assert!(settings.player_arguments_for_path(windows).is_none());
+        assert_eq!(
+            settings.player_arguments_for_path("/opt/mpv").unwrap(),
+            ["--other"]
+        );
+    }
 
     #[test]
     fn stored_client_settings_debug_redacts_all_credentials() {

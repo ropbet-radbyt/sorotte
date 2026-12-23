@@ -114,6 +114,39 @@ fn configuration_draft_rejects_readonly_control_edits() {
 }
 
 #[test]
+fn configuration_draft_keeps_windows_player_arguments_across_path_spellings() {
+    let original = "C:/Apps/mpv/mpv.exe";
+    let picked = r"c:\Apps\MPV\mpv.exe";
+    let mut draft = GuiConfigurationDraft::from_stored_settings(&StoredClientSettings {
+        player_path: Some(original.to_owned()),
+        per_player_arguments: Some(BTreeMap::from([
+            (original.to_owned(), vec!["--cache-secs=75".to_owned()]),
+            ("mpv".to_owned(), vec!["--idle=yes".to_owned()]),
+        ])),
+        ..StoredClientSettings::default()
+    });
+    assert!(draft.apply_text_value(SettingId::PlayerExecutable, picked));
+    assert_eq!(
+        draft.control_value(SettingId::PlayerArguments),
+        Some("--cache-secs=75")
+    );
+    assert!(draft.apply_text_value(SettingId::PlayerArguments, "--cache-secs=90"));
+    assert!(draft.apply_text_value(SettingId::PlayerExecutable, original));
+    assert_eq!(
+        draft.control_value(SettingId::PlayerArguments),
+        Some("--cache-secs=90")
+    );
+    assert!(draft.apply_text_value(SettingId::PlayerArguments, ""));
+    assert_eq!(
+        draft.settings.per_player_arguments,
+        Some(BTreeMap::from([(
+            "mpv".to_owned(),
+            vec!["--idle=yes".to_owned()]
+        )]))
+    );
+}
+
+#[test]
 fn configuration_draft_refreshes_player_arguments_when_player_path_changes() {
     let mut per_player_arguments = BTreeMap::new();
     per_player_arguments.insert("mpv".to_owned(), vec!["--idle=yes".to_owned()]);

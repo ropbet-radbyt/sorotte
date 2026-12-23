@@ -11,7 +11,7 @@ use super::shell_state::{
 use super::support::{
     bool_label, configured_room_name_text, normalized_editable_text,
     optional_string_list_multiline_text, parse_editable_string_list_text, parse_room_history_text,
-    set_player_arguments_text_for_path,
+    set_player_arguments_text,
 };
 
 #[cfg(test)]
@@ -229,12 +229,7 @@ impl GuiConfigurationDraft {
                 self.settings.player_path = normalized_editable_text(value);
             }
             SettingId::PlayerArguments => {
-                let player_path = self.settings.player_path.clone();
-                set_player_arguments_text_for_path(
-                    &mut self.settings.per_player_arguments,
-                    player_path.as_deref(),
-                    value,
-                );
+                set_player_arguments_text(&mut self.settings, value);
             }
             SettingId::ConnectionRoomHistory => {
                 self.settings.room_list = parse_room_history_text(value);
