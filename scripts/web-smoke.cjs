@@ -1537,6 +1537,27 @@ async function trackFixture(url) {
     assert.deepEqual([await page.inputValue("#audioTrack"), await page.inputValue("#subtitleTrack")],
         ["1", "1"], "another copy inherits only the preferred languages");
     assert(!/private-captions|Private subtitles/.test(sent.join("")));
+
+    // Enable captions after a seek, with more than ten seconds of other clusters
+    // between the start of a long credit and the playhead.
+    const credits = path.join(output, "credits.mkv");
+    fs.writeFileSync(sub, "1\n00:00:00,000 --> 00:00:24,000\nLong credit\n\n2\n00:00:25,000 --> 00:00:27,000\nNext line\n");
+    execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-f", "lavfi",
+        "-i", "color=size=160x90:rate=5:duration=28", "-i", sub, "-c:v", "libvpx", "-deadline", "realtime",
+        "-g", "5", "-c:s", "srt", "-cluster_time_limit", "1000", credits], { windowsHide: true });
+    await page.setInputFiles("#file", credits);
+    await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length === 2 &&
+        document.querySelector("video").duration >= 27);
+    assert.equal(await page.inputValue("#subtitleTrack"), "");
+    await page.fill("#message", "/seek 18");
+    await page.press("#message", "Enter");
+    await page.waitForFunction(() => Math.abs(document.querySelector("video").currentTime - 18) < 1);
+    await page.selectOption("#subtitleTrack", "1");
+    await page.waitForFunction(() => Array.from(document.querySelector("video").textTracks)
+        .some(t => t.mode === "showing" && Array.from(t.cues || []).some(c => c.text === "Next line")));
+    assert.deepEqual(await page.locator("video").evaluate(v => Array.from(v.textTracks)
+        .filter(t => t.mode === "showing").flatMap(t => Array.from(t.activeCues || [], c => c.text))),
+        ["Long credit"], "switching on MKV subtitles after a seek lost the active cue");
     await page.close();
     console.log("Alternate audio, embedded and private external subtitles passed.");
 }

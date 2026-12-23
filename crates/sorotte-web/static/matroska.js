@@ -125,30 +125,40 @@ export async function matroska(copy, signal) {
             const points = new Map();
             for (const [id, bytes] of children(await find(0x1c53bb6b))) {
                 if (id !== 0xbb) continue;
-                const cue = new Map(children(bytes));
-                const time = number(cue.get(0xb3)) * scale;
-                const location = new Map(children(cue.get(0xb7)));
-                const at = base + number(location.get(0xf1));
-                if (!points.has(at)) points.set(at, time);
+                const cue = [...children(bytes)];
+                const time = number(cue.find(([id]) => id === 0xb3)?.[1]) * scale;
+                if (!Number.isFinite(time)) continue;
+                // A cue point may list multiple tracks. Keep the first indexed
+                // time and the last known cue end even when they share a cluster.
+                for (const [kind, data] of cue) {
+                    if (kind !== 0xb7) continue;
+                    const location = new Map(children(data));
+                    const at = base + number(location.get(0xf1));
+                    if (!Number.isSafeInteger(at)) continue;
+                    const point = points.get(at) ?? { at, time, end: time };
+                    point.time = Math.min(point.time, time);
+                    point.end = Math.max(point.end, time + (number(location.get(0xb2)) || 0) * scale);
+                    points.set(at, point);
+                }
             }
-            clusters = [...points].sort((a, b) => a[1] - b[1]);
+            clusters = [...points.values()].sort((a, b) => a.time - b.time);
             if (!clusters.length) throw Error("No cluster index");
         }
         const seen = new Set();
         while (active()) {
             const now = video.currentTime;
             if (track.pgs) {
-                clusters.forEach(([at, time], i) => {
-                    if (time > now + 50 || (clusters[i + 1]?.[1] ?? Infinity) < now - 50) seen.delete(at);
+                clusters.forEach(({ at, time, end }, i) => {
+                    if (time > now + 50 || Math.max(end, clusters[i + 1]?.time ?? Infinity) < now - 50) seen.delete(at);
                 });
             }
-            const next = clusters.find(([at, time], i) => !seen.has(at) && time < now + 12 &&
-                (clusters[i + 1]?.[1] ?? Infinity) >= now - 10);
+            const next = clusters.find(({ at, time, end }, i) => !seen.has(at) && time < now + 12 &&
+                Math.max(end, clusters[i + 1]?.time ?? Infinity) >= now - 10);
             if (!next) {
                 await new Promise(resolve => setTimeout(resolve, 500));
                 continue;
             }
-            const [at] = next;
+            const { at } = next;
             const cluster = await element(at, 0x1f43b675);
             if (!active()) return;
             for (const cue of subtitles(cluster, track, scale)) add(cue);
