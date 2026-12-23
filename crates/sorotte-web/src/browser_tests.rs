@@ -190,6 +190,29 @@ fn text_import_rejects_hls_manifests_before_publishing_segments() {
 }
 
 #[test]
+fn playlist_commands_surface_parser_errors_without_dispatching() {
+    join();
+    playlist();
+    let cmd = |text: &str| call(json!({"op":"command","text":text,"now":1.}));
+    for text in ["select", "qs zero", "delete 0", "qd -1", "queue", "qa"] {
+        let response = cmd(text);
+        assert!(response["error"].is_string(), "{text} gave {response}");
+        assert!(response.get("reply").is_none());
+    }
+}
+
+#[test]
+fn playlist_commands_explain_out_of_bounds_rows() {
+    join();
+    playlist();
+    for text in ["select 5", "delete 5"] {
+        let response = call(json!({"op":"command","text":text,"now":1.}));
+        assert!(response["error"].is_string(), "{text} gave {response}");
+        assert!(response.get("reply").is_none());
+    }
+}
+
+#[test]
 fn room_actions_keep_server_authority_and_reject_duplicate_or_unsafe_entries() {
     join();
     playlist();

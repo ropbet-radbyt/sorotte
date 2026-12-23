@@ -1820,6 +1820,12 @@ async function run() {
             assert.equal(await long.innerText("#roomTitle"), base + "b");
             await long.close();
             const host = await join("Host", base, 1200);
+            for (const [draft, reason] of [["/delete 0", /playlist/i], ["/queue", /YouTube/], ["/select 5", /playlist/i]]) {
+                await host.fill("#message", draft);
+                await host.press("#message", "Enter");
+                assert.equal(await host.inputValue("#message"), draft, "keep invalid playlist commands editable");
+                assert.match(await host.innerText("#notice"), reason);
+            }
             await host.fill("#message", "/offset 0.125");
             await host.press("#message", "Enter");
             await host.locator("#notice").getByText(/Personal offset 0.125/).waitFor();
