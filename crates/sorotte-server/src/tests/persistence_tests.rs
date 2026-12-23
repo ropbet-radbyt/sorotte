@@ -952,10 +952,20 @@ fn permanent_rooms_file_ignores_comment_lines() {
 }
 
 #[test]
+fn permanent_rooms_file_ignores_utf8_bom_before_a_comment_or_room() {
+    for contents in ["\u{feff}# rooms\r\nroom-a\r\n", "\u{feff}room-a\r\n"] {
+        assert_eq!(
+            crate::parse_permanent_rooms_file(contents),
+            BTreeSet::from(["room-a".to_owned()])
+        );
+    }
+}
+
+#[test]
 fn permanent_rooms_file_works_without_a_rooms_database() {
     let permanent_rooms_file = temporary_text_path("permanent-room-without-database");
     let _ = fs::remove_file(&permanent_rooms_file);
-    fs::write(&permanent_rooms_file, "permanent-room\n")
+    fs::write(&permanent_rooms_file, "\u{feff}permanent-room\r\n")
         .expect("permanent rooms file should be writable");
 
     let mut runtime = ServerRuntime::with_persistent_rooms_enabled(true);

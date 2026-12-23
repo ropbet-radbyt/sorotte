@@ -249,6 +249,8 @@ pub(crate) fn multiline_as_playlist(multiline: &str) -> Vec<String> {
 
 pub(crate) fn parse_permanent_rooms_file(contents: &str) -> BTreeSet<String> {
     contents
+        .strip_prefix('\u{feff}')
+        .unwrap_or(contents)
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
