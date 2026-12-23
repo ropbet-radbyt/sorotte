@@ -518,13 +518,8 @@ async fn run_connected_client_session_expect_normal_exit(
 }
 
 fn cli_smoke_repo_root() -> PathBuf {
-    let cwd = std::env::current_dir().expect("current dir should be readable");
-    for ancestor in cwd.ancestors().take(8) {
-        if ancestor.join("mpv").exists() && ancestor.join("media").exists() {
-            return ancestor.to_path_buf();
-        }
-    }
-    panic!("expected repo root with ./mpv and ./media directories");
+    // Both assets can be supplied by environment variables in a clean worktree.
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn first_media_file(media_dir: &Path) -> Option<PathBuf> {
