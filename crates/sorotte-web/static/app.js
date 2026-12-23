@@ -237,13 +237,17 @@ const seekStep = () => Number(preferences.seekStep) || 10;
 
 function switchRoom(room) {
     if (!connected() || !room || room === identity.room || call("inlinePassword", { room })) return;
+    const reject = reason => {
+        if (el("roomsDialog").open) el("switchResult").textContent = reason;
+        else note(reason);
+        return false;
+    };
     const limit = features.maxRoomNameLength || 35;
     if ([...room].length > limit) {
-        el("controlResult").textContent = "Use a room name of at most " + limit + " characters.";
-        return;
+        return reject("Use a room name of at most " + limit + " characters.");
     }
     const commands = call("switchRoom", { room });
-    if (!commands.length) return note("This server could not switch rooms.");
+    if (!commands.length) return reject("This server could not switch rooms.");
     send(commands);
     el("roomsDialog").close();
 }
@@ -268,6 +272,7 @@ function showRooms() {
 }
 el("roomsButton").onclick = () => {
     el("switchName").value = "";
+    el("switchResult").textContent = "";
     send(call("list"));
     showRooms();
     el("roomsDialog").showModal();
@@ -1362,7 +1367,7 @@ function command(text) {
     }
     if (action.panel) choosePanel(action.panel);
     if (action.rooms) el("roomsButton").click();
-    if (action.room) switchRoom(action.room);
+    if (action.room) return switchRoom(action.room);
     if (action.decision) decideSeek(action.decision);
     if (action.toggle || action.pause != null) return toggle(action.pause);
     if (action.seek != null) return requestPlayback({ position: action.seek, seek: true, roomTime: true });

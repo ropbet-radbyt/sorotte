@@ -1923,6 +1923,25 @@ async function run() {
             await host.locator("#people").getByText(/Host .*Controller/).waitFor();
             const name = await host.innerText("#roomTitle");
             assert(!host.url().includes("AB-123-456"));
+            // A controller has no password form. A room error must still
+            // be visible, including when submitted outside the dialog.
+            const destination = "x".repeat(36);
+            await host.fill("#message", "/room " + destination);
+            await host.press("#message", "Enter");
+            const draft = await host.inputValue("#message");
+            const notice = await host.innerText("#notice");
+            await host.click("#roomsButton");
+            assert(await host.isHidden("#controllerForm"));
+            await host.fill("#switchName", destination);
+            await host.click("#switchForm button");
+            const reason = /35 characters/;
+            assert.deepEqual({
+                dialog: reason.test(await host.innerText("#roomsDialog")),
+                chat: reason.test(notice),
+                editable: draft === "/room " + destination,
+            }, { dialog: true, chat: true, editable: true });
+            await host.click("#closeRooms");
+            assert.equal(await host.innerText("#roomTitle"), name);
             // Opening another invite in the same tab may only change the
             // fragment. The connected room still owns the invite button.
             const joinedUrl = host.url();
