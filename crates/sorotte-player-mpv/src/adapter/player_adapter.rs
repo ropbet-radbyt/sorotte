@@ -7,6 +7,23 @@ const SYNCPLAYINTF_HEARTBEAT_COMMAND_TOKEN: u64 = 3;
 const IPC_EVENT_FENCE_COMMAND_TOKEN: u64 = 4;
 const CACHE_PAUSE_READBACK_COMMAND_TOKEN: u64 = 5;
 
+// The shared playlist contains basenames, while mpv can report an absolute
+// filename for the same load. Use the player's working directory, which may
+// differ from the client's, and keep exact load identity matching intact.
+fn absolute_playlist_file(
+    name: &str,
+    working_directory: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if matches!(name, "" | "-" | "." | "..") || name.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let directory = PathBuf::from(working_directory()?);
+    if !directory.is_absolute() {
+        return None;
+    }
+    directory.join(name).into_os_string().into_string().ok()
+}
+
 impl MpvAdapter {
     fn is_nonblocking_runtime_lease_event(event: &Value) -> bool {
         crate::ipc::is_sorotte_control_event(event)
@@ -583,6 +600,19 @@ impl PlayerAdapter for MpvAdapter {
         "mpv"
     }
 
+    fn retained_end_frame(
+        &self,
+    ) -> Option<(PlayerAttachmentEpoch, LoadAttemptId, PlayerMediaGeneration)> {
+        if !self.active_file_loaded || !self.retaining_last_frame() {
+            return None;
+        }
+        Some((
+            self.lifecycle_epoch(),
+            self.active_load_attempt_id?,
+            self.active_media_generation?,
+        ))
+    }
+
     fn transport_is_connected(&self) -> Option<bool> {
         // The deterministic simulated adapter is a live command endpoint even
         // though it intentionally has no OS IPC handle.
@@ -685,12 +715,20 @@ impl PlayerAdapter for MpvAdapter {
                     Some(*intent),
                 )
             }
+            // Speed corrections use normal IPC dispatch. Tell the coordinator
+            // to fall back to execute() since mpv has no tracked rate command.
+            PlayerCommand::SetPlaybackRate(_) => {
+                return Err(PlayerError::Unsupported("execute_tracked"));
+            }
             _ => return Err(PlayerError::Unsupported("execute_tracked command")),
         };
 
         let result = match command {
             PlayerCommand::OpenFile(path) => self.open_file(&path),
             PlayerCommand::SetPosition(position_seconds) => {
+                if position_seconds > 0.0 {
+                    self.stream_recovery.youtube_startup = None;
+                }
                 self.stream_recovery.interrupted_network_stream_recovery = None;
                 self.stream_recovery.network_cache_stall = None;
                 self.invalidate_network_stream_recovery_position_for_seek();
@@ -868,6 +906,13 @@ impl PlayerAdapter for MpvAdapter {
     }
 
     fn open_file(&mut self, path: &str) -> Result<(), PlayerError> {
+        let absolute = absolute_playlist_file(path, || {
+            let client = self.ipc_client.as_mut()?;
+            client
+                .get_property_string(MPV_PROPERTY_WORKING_DIRECTORY)
+                .ok()?
+        });
+        let path = absolute.as_deref().unwrap_or(path);
         let baseline_playlist_entry_ids = self.capture_authoritative_playlist_baseline();
         let generation = self.allocate_media_generation();
         self.stream_recovery.interrupted_network_stream_recovery = None;
@@ -879,6 +924,14 @@ impl PlayerAdapter for MpvAdapter {
             path,
             baseline_playlist_entry_ids,
         );
+        self.stream_recovery.youtube_startup =
+            sorotte_player_api::YoutubeVideo::from_playlist_url(path).map(|_| {
+                stream_recovery::YoutubeStartup {
+                    attempt_id: lifecycle_attempt_id,
+                    loaded_at: None,
+                    retries: 0,
+                }
+            });
         let lifecycle_epoch = self.lifecycle_epoch();
         let previous_phase = self.transport_phase;
         self.pending_load_request = Some(path.to_owned());
@@ -1051,6 +1104,10 @@ impl PlayerAdapter for MpvAdapter {
     }
 
     fn set_position(&mut self, position_seconds: f64) -> Result<(), PlayerError> {
+        self.stream_recovery.youtube_seek = None;
+        if position_seconds > 0.0 {
+            self.stream_recovery.youtube_startup = None;
+        }
         self.stream_recovery.interrupted_network_stream_recovery = None;
         self.stream_recovery.network_cache_stall = None;
         self.invalidate_network_stream_recovery_position_for_seek();
@@ -1340,6 +1397,34 @@ mod nonblocking_maintenance_tests {
             atomic::{AtomicUsize, Ordering},
         },
     };
+
+    #[test]
+    fn playlist_basename_uses_the_attached_players_directory() {
+        let directory = std::env::temp_dir().join("other-player");
+        assert_eq!(
+            absolute_playlist_file("Episode 1.webm", || Some(directory.display().to_string())),
+            Some(directory.join("Episode 1.webm").display().to_string())
+        );
+        assert_eq!(absolute_playlist_file("movie.mp4", || None), None);
+        assert_eq!(
+            absolute_playlist_file("movie.mp4", || Some(".".into())),
+            None
+        );
+        for name in [
+            "-",
+            "..",
+            "../test",
+            r"D:\file.mkv",
+            "/tmp/a",
+            "https://host/a",
+            "fd:3",
+        ] {
+            assert_eq!(
+                absolute_playlist_file(name, || panic!("unexpected lookup")),
+                None
+            );
+        }
+    }
 
     struct RejectingHeartbeatTransport {
         responses: VecDeque<String>,
@@ -1816,6 +1901,41 @@ mod nonblocking_maintenance_tests {
             <MpvAdapter as PlayerAdapter>::take_player_event_batch(&mut adapter),
             None
         );
+    }
+
+    #[test]
+    fn a_parked_frame_requires_current_settled_eof_without_authorizing_natural_completion() {
+        let mut adapter = MpvAdapter::simulated();
+        adapter.open_file("parked.mkv").unwrap();
+        adapter.observed_state.duration_seconds = Some(50.);
+        adapter.observed_state.position_seconds = Some(49.95);
+        adapter.observed_state.logical_pause = Some(true);
+        adapter.observed_state.core_idle = Some(true);
+        adapter.observed_state.eof_reached = Some(true);
+        let identity = (
+            adapter.lifecycle_epoch(),
+            adapter.active_load_attempt_id.unwrap(),
+            adapter.active_media_generation.unwrap(),
+        );
+        assert_eq!(adapter.retained_end_frame(), Some(identity));
+        adapter.confirm_retained_end_of_file();
+        assert!(
+            adapter
+                .player_lifecycle
+                .retained_completion_attempt()
+                .is_none()
+        );
+        adapter.observed_state.seeking = Some(true);
+        assert!(adapter.retained_end_frame().is_none());
+        adapter.observed_state.seeking = Some(false);
+        adapter.observed_state.paused_for_cache = Some(true);
+        assert!(adapter.retained_end_frame().is_none());
+        adapter.observed_state.paused_for_cache = Some(false);
+        adapter.observed_state.position_seconds = Some(10.);
+        assert!(adapter.retained_end_frame().is_none());
+        adapter.observed_state.position_seconds = Some(49.95);
+        adapter.observed_state.eof_reached = Some(false);
+        assert!(adapter.retained_end_frame().is_none());
     }
 
     #[test]

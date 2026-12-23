@@ -1,3 +1,5 @@
+pub mod transport;
+
 pub mod application {
     pub use crate::application::{
         ClientApplication, ClientApplicationSettings, ClientCommand, ClientEvent, ConnectionPhase,

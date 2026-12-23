@@ -3270,6 +3270,30 @@
       "job_id": "retain-release-qualification",
       "step_id": "seal_candidate",
       "display_name": "Seal immutable candidate artifact identities while the PR remains open"
+    },
+    {
+      "workflow": ".github/workflows/web.yml",
+      "job_id": "browser",
+      "step_id": "browser_checkout",
+      "display_name": "Checkout candidate"
+    },
+    {
+      "workflow": ".github/workflows/web.yml",
+      "job_id": "browser",
+      "step_id": "browser_fixtures",
+      "display_name": "Install fixture generator"
+    },
+    {
+      "workflow": ".github/workflows/web.yml",
+      "job_id": "browser",
+      "step_id": "browser_integration",
+      "display_name": "Run Wasm contracts and isolated room scenarios"
+    },
+    {
+      "workflow": ".github/workflows/web.yml",
+      "job_id": "browser",
+      "step_id": "browser_evidence",
+      "display_name": "Preserve browser evidence"
     }
   ]
 }

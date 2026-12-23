@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -7,9 +8,12 @@ pub(crate) const DEFAULT_ANCHOR_OFFSET_BIN_MS: i64 = 1_000;
 pub(crate) const V3_AUDIO_SAMPLE_RATE: u32 = 8_000;
 pub(crate) const V3_AUDIO_WINDOW_SAMPLES: usize = 2048;
 pub(crate) const V3_AUDIO_HOP_SAMPLES: usize = 1024;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const V3_AUDIO_MIN_FREQ_HZ: f32 = 250.0;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const V3_AUDIO_MAX_FREQ_HZ: f32 = 5_000.0;
 pub(crate) const V3_AUDIO_MAX_PEAKS_PER_FRAME: usize = 6;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const V3_AUDIO_PEAK_NEIGHBORHOOD: usize = 2;
 pub(crate) const V3_AUDIO_PAIR_MIN_DELTA_FRAMES: usize = 4;
 pub(crate) const V3_AUDIO_PAIR_MAX_DELTA_FRAMES: usize = 54;
@@ -29,8 +33,11 @@ pub(crate) const V3_RETRIEVAL_GAP_MS: i64 = 120_000;
 pub(crate) const V3_COMMON_BUCKET_MIN_SKIP_DF: i64 = 256;
 pub(crate) const V3_COMMON_BUCKET_FILE_DIVISOR: i64 = 20;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MEDIA_TOOL_POLL_INTERVAL: Duration = Duration::from_millis(25);
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const FFPROBE_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const FFMPEG_AUDIO_V3_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

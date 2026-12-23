@@ -280,7 +280,14 @@ impl ClientSession {
     }
 
     pub(super) fn reset_playlist_index_transition_tracking(&mut self) {
+        self.model.playlist.expect_switch_playlist = false;
+        self.model.playlist.received_first_list = false;
+        self.model.playlist.undo_snapshots.clear();
+        self.model.playlist.last_seek_position_before_manual_seek = None;
         self.model.playlist.received_first_index = false;
+        self.model.playlist.selection_start = None;
+        self.model.playlist.completion = None;
+        self.model.playlist.confirmed_end_revision = None;
         self.model.playlist.pending_index_reset_pause_before_sync = None;
         self.model.playlist.pending_index_reset_room = None;
         self.model
@@ -308,12 +315,21 @@ impl ClientSession {
         }
     }
 
-    pub(super) fn queue_playlist_index_reset_intent(&mut self, pause_before_sync: bool) {
+    // Also used for a new file-only video. It invalidates pending controls
+    // without manufacturing a playlist selection or resetting the room clock.
+    pub(super) fn retire_playback_controls(&mut self) {
+        self.model.playlist.completion = None;
+        self.model.playlist.confirmed_end_revision = None;
+        self.model.playlist.last_seek_position_before_manual_seek = None;
         self.model.playlist.playback_reset_generation = self
             .model
             .playlist
             .playback_reset_generation
             .wrapping_add(1);
+    }
+
+    pub(super) fn queue_playlist_index_reset_intent(&mut self, pause_before_sync: bool) {
+        self.retire_playback_controls();
         let room = self.model.room.name.clone();
         let base_transport_revision = room.as_deref().and_then(|room| {
             self.model
@@ -862,10 +878,18 @@ impl ClientSession {
         P: PlayerAdapter,
         C: ClientEffectSink,
     {
+        Self::dispatch_with_player(actions, |command| player.execute(command), control)
+    }
+
+    pub(super) fn dispatch_with_player(
+        actions: &[ClientRuntimeAction],
+        mut execute: impl FnMut(PlayerCommand) -> Result<(), PlayerError>,
+        control: &mut impl ClientEffectSink,
+    ) -> Result<(), PlayerError> {
         for action in actions {
             match action {
                 ClientRuntimeAction::SetPaused(paused) => {
-                    player.execute(PlayerCommand::SetPaused(*paused))?;
+                    execute(PlayerCommand::SetPaused(*paused))?;
                 }
                 ClientRuntimeAction::RequestUserList => {
                     control
@@ -981,10 +1005,10 @@ impl ClientSession {
                         .map_err(client_effect_player_error)?;
                 }
                 ClientRuntimeAction::SetPosition(position) => {
-                    player.execute(PlayerCommand::SetPosition(*position))?;
+                    execute(PlayerCommand::SetPosition(*position))?;
                 }
                 ClientRuntimeAction::SetPlaybackRate(rate) => {
-                    player.execute(PlayerCommand::SetPlaybackRate(*rate))?;
+                    execute(PlayerCommand::SetPlaybackRate(*rate))?;
                 }
                 ClientRuntimeAction::ScheduleReconnect { delay_seconds } => {
                     control

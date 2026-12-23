@@ -3,6 +3,20 @@ use crate::redacted_debug::RedactedJsonMap;
 
 const SOROTTE_TRANSPORT_REVISION: &str = "sorotteTransportRevision";
 
+/// Position changes beyond this distance are seeks, not ordinary samples.
+pub const SEEK_THRESHOLD_SECONDS: f64 = 1.0;
+
+/// A native player may already be advancing when Play reaches the room.
+/// Keep that progress within the same window used to recognize a seek.
+/// A backwards or discontinuous sample needs a separate seek command.
+pub fn resume_position(frozen: f64, observed: f64) -> f64 {
+    if (0.0..=SEEK_THRESHOLD_SECONDS).contains(&(observed - frozen)) {
+        observed
+    } else {
+        frozen
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct StatePayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]

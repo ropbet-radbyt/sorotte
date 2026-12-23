@@ -742,3 +742,71 @@ fn client_runtime_set_room_with_default_fallback_prefers_local_file_name() {
     };
     assert!(matches!(list_message.list, ListPayload::Request(_)));
 }
+
+#[test]
+fn only_identified_files_set_the_selected_duration_before_falling_back_to_the_room() {
+    let mut session = ClientSession::default();
+    for frame in [
+        json!({"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.5"}}),
+        json!({"Set":{"playlistChange":{"files":["One.mkv"]}}}),
+        json!({"Set":{"playlistIndex":{"index":0}}}),
+    ] {
+        session.apply_message_json(&frame.to_string()).unwrap();
+    }
+    let private = PRIVACY_HIDDEN_FILENAME;
+    let hash = ClientSession::hash_filename_for_compare(
+        &ClientSession::strip_filename_for_compare("One.mkv", false),
+    );
+    for (first, other, duration, selected, end) in [
+        ("One.mkv", private, 50., Some(8.), 8.),
+        ("One.mkv", "other.mkv", 50., Some(8.), 8.),
+        (hash.as_str(), private, 50., Some(8.), 8.),
+        ("One.mkv", hash.as_str(), 50., Some(50.), 50.),
+        ("One.mkv", "One.mkv", 50., Some(50.), 50.),
+        (private, private, 8., Some(8.), 8.),
+        (private, private, 50., None, 50.),
+    ] {
+        let list = json!({"List":{"room1":{
+            "alice":{"file":{"name":first,"duration":8.}},
+            "bob":{"file":{"name":other,"duration":duration}}
+        }}});
+        session.apply_message_json(&list.to_string()).unwrap();
+        assert_eq!(session.current_room_media_duration(), selected, "{list}");
+        assert_eq!(session.selection_end_position(8.), end);
+        assert_eq!(session.room_seek_target(60.), selected.unwrap_or(60.));
+        session.runtime_actions_for_local_seek(0.);
+        let actions = session.runtime_actions_for_local_seek_offset(60.);
+        assert_eq!(
+            actions,
+            [ClientRuntimeAction::SetPosition(selected.unwrap_or(60.))]
+        );
+    }
+    assert!(session.room_seek_target(f64::NAN).is_nan());
+    assert!(
+        session
+            .runtime_actions_for_local_seek(f64::INFINITY)
+            .is_empty()
+    );
+}
+
+#[test]
+fn automatic_completion_is_independent_of_rounded_duration_warnings() {
+    let mut session = ClientSession::default();
+    session
+        .apply_message_json(
+            r#"{"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.5"}}"#,
+        )
+        .unwrap();
+    session
+        .apply_message_json(
+            r#"{"List":{"room1":{"alice":{"file":{"name":"One.mkv","duration":50.0}}}}}"#,
+        )
+        .unwrap();
+    for early in [47., 47.49, 47.5, 47.51, 48., 49.49, 49.5, 49.998] {
+        assert!(!session.duration_can_complete_selection(early), "{early}");
+        assert_eq!(session.selection_end_position(early), 50.);
+    }
+    for at_end in [49.9995, 50., 51.] {
+        assert!(session.duration_can_complete_selection(at_end));
+    }
+}

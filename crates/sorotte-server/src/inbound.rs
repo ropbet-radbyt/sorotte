@@ -42,6 +42,14 @@ impl std::fmt::Debug for ServerSharedFile {
 }
 
 impl ServerSharedFile {
+    pub(crate) fn evidence(&self) -> sorotte_protocol::file_privacy::FileEvidence {
+        sorotte_protocol::file_privacy::FileEvidence::new(
+            self.name.as_deref(),
+            self.size.as_ref().map(ServerFileSize::to_value),
+            self.duration,
+        )
+    }
+
     pub(crate) fn to_wire_value(&self, include_media_match: bool) -> Value {
         let mut fields: serde_json::Map<String, Value> = self.extra.clone().into_iter().collect();
         if let Some(name) = &self.name {
@@ -84,6 +92,7 @@ pub struct ServerClientCapabilities {
     pub remote_readiness: bool,
     pub playback_barrier_v1: bool,
     pub readiness_v2: bool,
+    remote_only: bool,
     pub participant_status_v1: bool,
     pub ui_mode: Option<String>,
     pub ui_mode_advertised: bool,
@@ -106,6 +115,7 @@ impl ServerClientCapabilities {
             ("setOthersReadiness", self.remote_readiness),
             (SOROTTE_PLAYBACK_BARRIER_V1, self.playback_barrier_v1),
             (SOROTTE_READINESS_V2, self.readiness_v2),
+            (sorotte_protocol::SOROTTE_REMOTE_ONLY, self.remote_only),
             (SOROTTE_PARTICIPANT_STATUS_V1, self.participant_status_v1),
             (
                 SOROTTE_LARGE_PROTOCOL_FRAMES_V1,
@@ -122,6 +132,14 @@ impl ServerClientCapabilities {
             features.insert("uiMode".to_owned(), Value::String(ui_mode.clone()));
         }
         Value::Object(features)
+    }
+
+    pub(crate) fn is_remote_only(&self) -> bool {
+        self.remote_only && self.readiness_v2 && !self.playback_barrier_v1
+    }
+
+    pub(crate) fn follows_file_playback(&self) -> bool {
+        self.playback_barrier_v1 || self.is_remote_only()
     }
 
     pub(crate) fn is_gui_user(&self) -> bool {
@@ -149,10 +167,34 @@ pub(crate) enum ServerPlaylistIndexPrecondition {
     Invalid,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct ServerPlaylistIndexCommand {
+    pub(crate) completion: Option<sorotte_protocol::PlaylistCompletion>,
     pub(crate) index: Option<i64>,
     pub(crate) precondition: ServerPlaylistIndexPrecondition,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaylistEditGuard {
+    Legacy,
+    Expected(sorotte_protocol::PlaylistEditBase),
+    Invalid,
+}
+
+impl PlaylistEditGuard {
+    fn parse(value: Option<&Value>) -> Self {
+        let Some(value) = value else {
+            return Self::Legacy;
+        };
+        // A missing index must not silently become a match for a null index.
+        if value.get("index").is_some()
+            && let Ok(base) = serde_json::from_value(value.clone())
+        {
+            Self::Expected(base)
+        } else {
+            Self::Invalid
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -169,7 +211,7 @@ pub(crate) enum ServerSetCommand {
         username: Option<String>,
         set_by: Option<String>,
     },
-    PlaylistChange(Vec<String>),
+    PlaylistChange(Vec<String>, Option<u64>, PlaylistEditGuard),
     PlaylistIndex(ServerPlaylistIndexCommand),
     Features(ServerClientCapabilities),
     PlaybackBarrier(Box<PlaybackBarrierSetExtension>),
@@ -198,13 +240,14 @@ impl std::fmt::Debug for ServerSetCommand {
                 .field("has_username", &username.is_some())
                 .field("has_set_by", &set_by.is_some())
                 .finish(),
-            Self::PlaylistChange(files) => formatter
+            Self::PlaylistChange(files, ..) => formatter
                 .debug_struct("PlaylistChange")
                 .field("files_count", &files.len())
                 .finish(),
             Self::PlaylistIndex(command) => formatter
                 .debug_tuple("PlaylistIndex")
-                .field(command)
+                .field(&command.index)
+                .field(&command.precondition)
                 .finish(),
             Self::Features(capabilities) => formatter
                 .debug_tuple("Features")
@@ -221,8 +264,16 @@ impl std::fmt::Debug for ServerSetCommand {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TerminalPause {
+    Playlist(sorotte_protocol::TerminalCompletion),
+    File(sorotte_protocol::PlaybackScope),
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ServerPlaystateCommand {
+    pub(crate) terminal: Option<TerminalPause>,
+    pub(crate) followup: Option<sorotte_protocol::PlaybackScope>,
     pub(crate) position: Option<f64>,
     pub(crate) paused: Option<bool>,
     pub(crate) do_seek: Option<bool>,
@@ -296,6 +347,7 @@ fn syncplay_capabilities_for_version(version: &str) -> ServerClientCapabilities 
         remote_readiness: false,
         playback_barrier_v1: false,
         readiness_v2: false,
+        remote_only: false,
         participant_status_v1: false,
         large_protocol_frames_v1: false,
         ui_mode: Some(SYNCPLAY_UI_MODE_UNKNOWN.to_owned()),
@@ -335,6 +387,7 @@ fn capabilities_from_object(features: serde_json::Map<String, Value>) -> ServerC
         "setOthersReadiness",
         SOROTTE_PLAYBACK_BARRIER_V1,
         SOROTTE_READINESS_V2,
+        sorotte_protocol::SOROTTE_REMOTE_ONLY,
         SOROTTE_PARTICIPANT_STATUS_V1,
         SOROTTE_LARGE_PROTOCOL_FRAMES_V1,
     ]
@@ -353,6 +406,7 @@ fn capabilities_from_object(features: serde_json::Map<String, Value>) -> ServerC
         remote_readiness: bool_feature(&features, "setOthersReadiness"),
         playback_barrier_v1: bool_feature(&features, SOROTTE_PLAYBACK_BARRIER_V1),
         readiness_v2: bool_feature(&features, SOROTTE_READINESS_V2),
+        remote_only: bool_feature(&features, sorotte_protocol::SOROTTE_REMOTE_ONLY),
         participant_status_v1: bool_feature(&features, SOROTTE_PARTICIPANT_STATUS_V1),
         large_protocol_frames_v1: bool_feature(&features, SOROTTE_LARGE_PROTOCOL_FRAMES_V1),
         ui_mode: features
@@ -432,6 +486,18 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                     order.push(command.to_owned());
                 }
             }
+            // Guarded changes and their selection are indivisible, even if a
+            // JSON encoder orders the index first or separates the two keys.
+            if set.playlist_change.as_ref().is_some_and(|change| {
+                change
+                    .extra
+                    .contains_key(sorotte_protocol::SOROTTE_PLAYLIST_EDIT_BASE)
+            }) {
+                order.retain(|key| key != "playlistIndex");
+                if let Some(at) = order.iter().position(|key| key == "playlistChange") {
+                    order.insert(at + 1, "playlistIndex".into());
+                }
+            }
             let mut commands = Vec::new();
             for name in order {
                 let command =
@@ -459,12 +525,34 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                             })
                         }),
                         "playlistChange" => set.playlist_change.take().map(|playlist| {
-                            ServerSetCommand::PlaylistChange(canonical_playlist_files_from_change(
-                                &playlist,
-                            ))
+                            ServerSetCommand::PlaylistChange(
+                                canonical_playlist_files_from_change(&playlist),
+                                playlist
+                                    .extra
+                                    .get(sorotte_protocol::SOROTTE_PLAYLIST_EDIT_ID)
+                                    .and_then(Value::as_u64),
+                                PlaylistEditGuard::parse(
+                                    playlist
+                                        .extra
+                                        .get(sorotte_protocol::SOROTTE_PLAYLIST_EDIT_BASE),
+                                ),
+                            )
                         }),
                         "playlistIndex" => set.playlist_index.take().map(|playlist| {
-                            let precondition = if !playlist.has_expected_playlist_state() {
+                            let marker = playlist
+                                .extra
+                                .get(sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION);
+                            let completion = marker.and_then(|value| {
+                                serde_json::from_value::<sorotte_protocol::PlaylistCompletion>(
+                                    value.clone(),
+                                )
+                                .ok()
+                            });
+                            let precondition = if marker.is_some()
+                                && (completion.is_none() || !playlist.has_expected_playlist_state())
+                            {
+                                ServerPlaylistIndexPrecondition::Invalid
+                            } else if !playlist.has_expected_playlist_state() {
                                 ServerPlaylistIndexPrecondition::Unconditional
                             } else if let (Some(index), Some(epoch)) = (
                                 playlist.expected_playlist_index(),
@@ -475,6 +563,7 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                                 ServerPlaylistIndexPrecondition::Invalid
                             };
                             ServerSetCommand::PlaylistIndex(ServerPlaylistIndexCommand {
+                                completion,
                                 index: playlist.index_value(),
                                 precondition,
                             })
@@ -516,15 +605,57 @@ pub(crate) fn normalize_server_protocol_message(message: ProtocolMessage) -> Ser
                 .map(|report| ParticipantStatusStateExtension::new().with_report(report));
             let ignoring = state.ignoring_on_the_fly.unwrap_or_default();
             ServerInboundCommand::State(Box::new(ServerStateCommand {
-                playstate: state.playstate.map(|playstate| {
+                playstate: state.playstate.and_then(|playstate| {
                     let transport_revision = playstate.transport_revision().unwrap_or(Some(0));
-                    ServerPlaystateCommand {
+                    // A malformed scoped pause must never become a manual pause.
+                    let terminal = match (
+                        playstate
+                            .extra
+                            .get(sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION),
+                        playstate
+                            .extra
+                            .get(sorotte_protocol::SOROTTE_FILE_COMPLETION),
+                    ) {
+                        (Some(value), None) => {
+                            let end = serde_json::from_value(value.clone()).ok()?;
+                            Some(TerminalPause::Playlist(end))
+                        }
+                        (None, Some(value)) => {
+                            let scope = serde_json::from_value(value.clone()).ok()?;
+                            Some(TerminalPause::File(scope))
+                        }
+                        (None, None) => None,
+                        _ => return None,
+                    };
+                    if let Some(end) = &terminal {
+                        let scope = match end {
+                            TerminalPause::File(scope) => scope,
+                            TerminalPause::Playlist(end) => &end.playback,
+                        };
+                        if playstate.paused != Some(true)
+                            || playstate.do_seek != Some(false)
+                            || !playstate.position.is_some_and(|p| p.is_finite() && p >= 0.)
+                            || transport_revision != Some(scope.transport_revision)
+                        {
+                            return None;
+                        }
+                    }
+                    let followup = match playstate
+                        .extra
+                        .get(sorotte_protocol::SOROTTE_QUEUED_TRANSPORT)
+                    {
+                        Some(value) => Some(serde_json::from_value(value.clone()).ok()?),
+                        None => None,
+                    };
+                    Some(ServerPlaystateCommand {
+                        terminal,
+                        followup,
                         position: playstate.position,
                         paused: playstate.paused,
                         do_seek: playstate.do_seek,
                         set_by: playstate.set_by,
                         transport_revision,
-                    }
+                    })
                 }),
                 ping: state.ping.map(|ping| ServerPingCommand {
                     latency_calculation: ping.latency_calculation,

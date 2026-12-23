@@ -37,6 +37,11 @@ pub struct ServerCapabilities {
     pub readiness: bool,
     pub remote_readiness: bool,
     pub shared_playlists: bool,
+    pub playlist_edit_ids: bool,
+    pub playlist_edit_base: bool,
+    pub playlist_completion: bool,
+    pub file_completion: bool,
+    pub playlist_start: bool,
     pub managed_rooms: bool,
     pub media_match: bool,
     pub plex_playlist_uris: bool,
@@ -51,7 +56,11 @@ pub struct ServerCapabilities {
 #[derive(Debug, Default)]
 pub struct RoomState {
     pub(crate) name: Option<String>,
+    /// Identifies a local join even before the first readiness snapshot.
+    pub(crate) join_generation: u64,
     pub(crate) users: BTreeMap<String, ClientUserView>,
+    pub(crate) file_endpoint_revision: u64,
+    pub(crate) file_hosts: BTreeMap<String, sorotte_protocol::file_privacy::FilePublication>,
     pub(crate) participant_status_capabilities: BTreeMap<String, bool>,
     pub(crate) list_position_snapshots: BTreeMap<String, f64>,
     pub(crate) media_match_peer_tiers: BTreeMap<String, MediaMatchTier>,
@@ -507,8 +516,20 @@ impl ClientModel {
     }
 }
 
+// The player may stay at EOF across multiple room decisions. This receipt
+// gates a single request, separately from that physical observation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CompletionReceipt {
+    pub(crate) position: f64,
+    pub(crate) revision: u64,
+    pub(crate) epoch: Option<u64>,
+    pub(crate) retry_revision: Option<u64>,
+}
+
 #[derive(Default)]
 pub struct PlaylistState {
+    pub(crate) completion: Option<CompletionReceipt>,
+    pub(crate) confirmed_end_revision: Option<u64>,
     pub(crate) rooms: BTreeMap<String, RoomPlaylistView>,
     pub(crate) pending: Option<RoomPlaylistView>,
     pub(crate) pending_remote_revision: u64,
@@ -524,7 +545,10 @@ pub struct PlaylistState {
     pub(crate) active_targets_before_index_update: BTreeMap<String, String>,
     pub(crate) undo_snapshots: BTreeMap<String, Vec<String>>,
     pub(crate) shuffle_nonce: u64,
+    pub(crate) expect_switch_playlist: bool,
+    pub(crate) received_first_list: bool,
     pub(crate) received_first_index: bool,
+    pub(crate) selection_start: Option<sorotte_protocol::PlaylistStart>,
     pub(crate) pending_index_reset_pause_before_sync: Option<bool>,
     pub(crate) pending_index_reset_room: Option<String>,
     pub(crate) pending_index_reset_base_transport_revision: Option<u64>,
@@ -655,6 +679,9 @@ pub(crate) struct PendingLocalPlaylistEcho {
 
 #[derive(Default)]
 pub(crate) struct PendingLocalPlaylistEchoTracker {
+    // The native projection can be several edits ahead of the server.
+    // Keep one authoritative baseline, not one copy per pending edit.
+    pub(crate) confirmed_files: Option<Vec<String>>,
     pub(crate) pending: VecDeque<PendingLocalPlaylistEcho>,
     pub(crate) invalidated: bool,
 }
@@ -836,9 +863,27 @@ pub struct ReconnectState {
 pub struct ControllerState {
     pub(crate) controlled_room_switch_intent: Option<String>,
     pub(crate) pending_local_room_switch_target: Option<String>,
+    pub(crate) pending_room_clock: Option<(Box<sorotte_protocol::StateMessage>, f64)>,
+    pub(crate) superseded_room_switches: VecDeque<String>,
     pub(crate) reidentify_intent: Option<(String, SecretValue)>,
     pub(crate) last_auth_password_attempt: Option<SecretValue>,
     pub(crate) room_passwords: BTreeMap<String, SecretValue>,
+}
+
+impl ControllerState {
+    pub(crate) fn set_room_switch_target(&mut self, destination: Option<String>) {
+        self.pending_room_clock = None;
+        if destination.is_none() {
+            self.superseded_room_switches.clear();
+        } else if let Some(old) = self.pending_local_room_switch_target.take()
+            && Some(&old) != destination.as_ref()
+        {
+            // Requesting B, then C, then B again must not release the
+            // second B's clock on the first B's confirmation.
+            self.superseded_room_switches.push_back(old);
+        }
+        self.pending_local_room_switch_target = destination;
+    }
 }
 
 impl std::fmt::Debug for ControllerState {

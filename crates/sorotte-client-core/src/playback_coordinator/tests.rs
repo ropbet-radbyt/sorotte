@@ -3583,6 +3583,87 @@ fn stale_pre_seek_cache_metrics_keep_post_seek_catchup_conservative() {
 }
 
 #[test]
+fn delayed_cache_ranges_can_align_a_prepared_seek_without_waiting_for_rate_correction() {
+    let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+    begin_fetch_required_seek(&mut coordinator, generation, 1, 40.0);
+    coordinator.observe(
+        PlayerTransportObservation::new(generation, 5.0)
+            .with_phase(PlayerTransportPhase::ReadyPaused)
+            .with_position(40.0)
+            .with_logical_pause(true)
+            .with_cache_pause(false)
+            .with_seeking(false)
+            .with_seekable(true)
+            .with_buffered_ahead_seconds(3.0),
+    );
+    coordinator.observe(playing(generation, 5.1, 40.1));
+    assert_eq!(coordinator.metrics().gentle_catchup_count, 0);
+    assert_eq!(coordinator.metrics().hard_seek_count, 0);
+    coordinator.observe(
+        playing(generation, 5.3, 40.3)
+            .with_seekable_ranges(vec![PlayerSeekableRange::new(39.0, 60.0)]),
+    );
+    assert_eq!(coordinator.metrics().hard_seek_count, 1);
+    assert_eq!(coordinator.metrics().gentle_catchup_count, 0);
+}
+
+#[test]
+fn balanced_realigns_after_a_slow_seek_only_with_a_safe_cached_target() {
+    for case in [
+        "covered",
+        "gap",
+        "short buffer",
+        "fast catchup",
+        "preserve",
+        "no budget",
+    ] {
+        let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+        let mut ranges = vec![PlayerSeekableRange::new(39.0, 70.0)];
+        match case {
+            "gap" => {
+                ranges = vec![
+                    PlayerSeekableRange::new(39.0, 43.0),
+                    PlayerSeekableRange::new(44.0, 70.0),
+                ]
+            }
+            "short buffer" => ranges[0].end_seconds = 46.0,
+            "fast catchup" => coordinator.config.maximum_catchup_rate = 1.25,
+            "preserve" => coordinator.config.recovery_policy = RecoveryPolicy::PreserveContent,
+            "no budget" => coordinator.config.maximum_hard_seeks_per_episode = 0,
+            _ => {}
+        }
+        begin_fetch_required_seek(&mut coordinator, generation, 1, 40.0);
+        coordinator.observe(
+            PlayerTransportObservation::new(generation, 5.0)
+                .with_phase(PlayerTransportPhase::ReadyPaused)
+                .with_position(40.0)
+                .with_logical_pause(true)
+                .with_cache_pause(false)
+                .with_seeking(false)
+                .with_seekable(true)
+                .with_seekable_ranges(ranges)
+                .with_buffered_ahead_seconds(30.0),
+        );
+        let actions = coordinator.observe(playing(generation, 5.6, 40.6));
+        let aligned = actions.iter().any(|action| {
+            matches!(
+                action,
+                PlaybackCoordinatorAction::Execute {
+                    command: CoordinatorPlayerCommand::SetPosition(position),
+                    ..
+                } if (*position - 45.6).abs() < 0.01
+            )
+        });
+        assert_eq!(aligned, case == "covered", "{case}: {actions:?}");
+        assert_eq!(coordinator.metrics().hard_seek_count, u64::from(aligned));
+        assert_eq!(
+            coordinator.metrics().gentle_catchup_count,
+            u64::from(!aligned && case != "preserve")
+        );
+    }
+}
+
+#[test]
 fn fresh_target_headroom_allows_configured_post_seek_catchup() {
     let mut coordinator = PlaybackCoordinator::new(PlaybackCoordinatorConfig {
         maximum_catchup_rate: 1.25,
@@ -3691,6 +3772,41 @@ fn transient_ready_paused_waits_for_delayed_refill_and_its_release() {
             ..
         }
     )));
+}
+
+#[test]
+fn refill_does_not_require_an_extra_restart_after_the_seek_completed() {
+    let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+    begin_fetch_required_seek(&mut coordinator, generation, 1, 40.0);
+    let actions = coordinator.observe(
+        PlayerTransportObservation::new(generation, 1.1)
+            .with_phase(PlayerTransportPhase::ReadyPaused)
+            .with_position(40.0)
+            .with_logical_pause(true)
+            .with_cache_pause(false)
+            .with_seeking(false)
+            .with_seekable(true)
+            .with_restart_sequence(1)
+            .with_buffered_ahead_seconds(5.0),
+    );
+    assert_eq!(
+        coordinator.last_seek_preparation_terminal_outcome(),
+        Some(SeekPreparationTerminalOutcome::Ready)
+    );
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            PlaybackCoordinatorAction::Execute {
+                command: CoordinatorPlayerCommand::Play(PlayerPlayIntent::StartAfterSeek {
+                    baseline_restart_sequence: 0
+                }),
+                ..
+            }
+        )),
+        "{actions:?}"
+    );
+    coordinator.observe(playing(generation, 1.2, 40.1).with_restart_sequence(1));
+    assert_eq!(coordinator.desired_revision_pending(), None);
 }
 
 #[test]
@@ -4535,7 +4651,7 @@ fn transport_refresh_preserves_frozen_episode_and_recovery_budget() {
         stable_since_seconds: None,
         catchup_deadline_seconds: None,
         decision_made: true,
-        cache_metrics_frozen_until_decision: false,
+        from_seek_preparation: false,
         catchup_active: false,
         seek_active: false,
         gentle_catchup_only: false,
@@ -4653,7 +4769,7 @@ fn adapter_epoch_reset_preserves_consumed_hard_seek_budget() {
         stable_since_seconds: None,
         catchup_deadline_seconds: None,
         decision_made: true,
-        cache_metrics_frozen_until_decision: false,
+        from_seek_preparation: false,
         catchup_active: false,
         seek_active: false,
         gentle_catchup_only: false,
@@ -5356,4 +5472,115 @@ fn seek_preparation_config_is_normalized_and_bounded() {
         large_command_timeout.seek_preparation_timeout_seconds,
         MAXIMUM_CATCHUP_EPISODE_SECONDS
     );
+}
+
+#[test]
+fn offset_changes_retain_only_the_rewind_bound_of_an_unmoved_end_frame() {
+    for (phase, held_end, expected) in [
+        (PlayerTransportPhase::Ended, Some(17.), Some(16.95)),
+        (PlayerTransportPhase::Ended, None, None),
+        (PlayerTransportPhase::ReadyPaused, Some(17.), None),
+    ] {
+        let (mut coordinator, generation) = coordinator(MediaTransportKind::LocalFile);
+        coordinator.observe(
+            playing(generation, 1., 19.95)
+                .with_phase(phase)
+                .with_logical_pause(true),
+        );
+        coordinator.shift_local_player_timeline(-3., held_end);
+        let observed = coordinator.observed.unwrap();
+        assert_eq!(observed.position_seconds, expected);
+        assert!(observed.position_sample.is_none());
+        if expected.is_none() {
+            continue;
+        }
+        // Move the room origin past the whole file, then back. Clipping
+        // loses information, but cannot turn a forward skip into a rewind.
+        coordinator.shift_local_player_timeline(-22., Some(0.));
+        assert_eq!(coordinator.observed.unwrap().position_seconds, Some(0.));
+        coordinator.shift_local_player_timeline(22., Some(17.));
+        assert_eq!(coordinator.observed.unwrap().position_seconds, Some(17.));
+        for (revision, target) in [(1, 20.), (2, 17.), (3, 1.)] {
+            let actions = coordinator.update_desired_room_state_with_kind(
+                DesiredRoomPlayback {
+                    force_seek: true,
+                    ..desired(generation, revision, false, target)
+                },
+                DesiredRoomPlaybackUpdateKind::ExplicitSeek,
+            );
+            assert_eq!(actions.is_empty(), revision != 3, "{actions:?}");
+        }
+    }
+}
+
+#[test]
+fn an_ended_attempt_only_seeks_on_a_new_rewind_and_waits_for_the_player() {
+    for kind in [
+        MediaTransportKind::LocalFile,
+        MediaTransportKind::NetworkVod,
+    ] {
+        for paused in [true, false] {
+            let (mut coordinator, generation) = coordinator(kind);
+            let ended = playing(generation, 1., 44.)
+                .with_phase(PlayerTransportPhase::Ended)
+                .with_logical_pause(true);
+            coordinator.observe(ended.clone());
+            let target = |revision, position| DesiredRoomPlayback {
+                force_seek: true,
+                anchor_observed_at_seconds: 30.,
+                ..desired(generation, revision, paused, position)
+            };
+            let seek = DesiredRoomPlaybackUpdateKind::ExplicitSeek;
+            // The short player can spend a long time here while the room continues.
+            assert!(
+                coordinator
+                    .update_desired_room_state(target(1, 0.))
+                    .is_empty()
+            );
+            for (revision, position) in [(2, 50.), (3, 44.)] {
+                assert!(
+                    coordinator
+                        .update_desired_room_state_with_kind(target(revision, position), seek)
+                        .is_empty()
+                );
+            }
+            let rewind = target(4, 13.);
+            let actions = coordinator.update_desired_room_state_with_kind(rewind, seek);
+            let [
+                PlaybackCoordinatorAction::Execute {
+                    command_id,
+                    command: CoordinatorPlayerCommand::SetPosition(13.),
+                    ..
+                },
+            ] = actions.as_slice()
+            else {
+                panic!("expected one seek: {actions:?}")
+            };
+            assert!(coordinator.command_accepted(*command_id));
+            assert!(
+                coordinator
+                    .update_desired_room_state_with_kind(rewind, seek)
+                    .is_empty()
+            );
+            assert!(coordinator.replay_observation(ended).is_empty());
+            assert!(coordinator.tick(30.1).is_empty());
+            let actions = coordinator.observe(
+                playing(generation, 30.2, 13.)
+                    .with_phase(PlayerTransportPhase::ReadyPaused)
+                    .with_logical_pause(true)
+                    .with_restart_sequence(1),
+            );
+            assert_eq!(
+                actions.iter().any(|a| matches!(
+                    a,
+                    PlaybackCoordinatorAction::Execute {
+                        command: CoordinatorPlayerCommand::Play(_),
+                        ..
+                    }
+                )),
+                !paused,
+                "{actions:?}"
+            );
+        }
+    }
 }

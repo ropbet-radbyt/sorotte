@@ -338,7 +338,13 @@ fn run_connected_session_branch_runtime_steps(
             outcome.map_err(|error| ("synchronize room pause state", error.into()))?;
         }
         match event {
-            ConnectedSessionEvent::InboundMessage(_) => {
+            // Preparing needs an explicit pause to establish playability.
+            // Otherwise receiving a packet is not an unpause attempt.
+            // The compatibility check assumes a player already playing.
+            ConnectedSessionEvent::InboundMessage(_)
+                if runtime.readiness_gate_holds_current_playback()
+                    || runtime.session().local_paused() == Some(false) =>
+            {
                 runtime
                     .run_readiness_unpause_attempt(
                         now_seconds,
@@ -364,7 +370,8 @@ fn run_connected_session_branch_runtime_steps(
                     )
                     .map_err(|error| ("advance autoplay", error.into()))?;
             }
-            ConnectedSessionEvent::PlayerCoordinationTick
+            ConnectedSessionEvent::InboundMessage(_)
+            | ConnectedSessionEvent::PlayerCoordinationTick
             | ConnectedSessionEvent::LocalInput { .. } => {}
         }
         if matches!(
@@ -393,6 +400,9 @@ fn run_connected_session_branch_runtime_steps(
             } else {
                 let _ = runtime.run_participant_status_heartbeat(now_seconds);
             }
+        }
+        if outbound_state_sync_enabled {
+            runtime.publish_native_transport_if_needed(dont_slow_down_with_me);
         }
         if !matches!(event, ConnectedSessionEvent::LocalInput { .. }) {
             publish_pending_local_file_updates(
@@ -1287,6 +1297,48 @@ mod tests {
             ))
             .expect("canonical V2 snapshot should apply");
         session
+    }
+
+    #[test]
+    fn inbound_traffic_preserves_a_pause_and_checks_an_actual_unpause() {
+        for (paused, can_control) in [(true, true), (false, false)] {
+            let session = v2_session_with_canonical_intent(
+                UserReadinessIntent::Ready,
+                ReadinessMutationSource::DirectUser {
+                    surface: DirectReadinessSurface::CliCommand,
+                },
+            );
+            let mut app = ClientApplication::new(session, MpvAdapter::simulated());
+            app.player_mut().open_file("control.mkv").unwrap();
+            app.player_mut().set_paused(paused).unwrap();
+            app.session_mut().apply_player_playback_telemetry_update(
+                &sorotte_player_api::PlayerPlaybackTelemetryUpdate::default().with_paused(paused),
+            );
+            let config = ClientLoopConfig {
+                readiness_supported_override: Some(true),
+                local_can_control_override: Some(can_control),
+                ..crate::tests::test_client_loop_config()
+            };
+            assert!(!app.readiness_gate_holds_current_playback());
+            assert!(
+                run_connected_session_branch_runtime_steps(
+                    &mut app,
+                    &config,
+                    &mut CliNetworkOptionsHealthReporter::default(),
+                    1.,
+                    false,
+                    false,
+                    ConnectedSessionEvent::InboundMessage(r#"{"State":{}}"#),
+                )
+                .is_none()
+            );
+            assert_eq!(
+                app.session().local_paused(),
+                Some(true),
+                "initial pause {paused}"
+            );
+            assert!(app.player().paused());
+        }
     }
 
     #[test]

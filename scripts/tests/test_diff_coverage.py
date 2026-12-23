@@ -590,6 +590,18 @@ class DiffCoverageTests(unittest.TestCase):
 
         self.assertEqual(structural, set(range(1, len(source_lines) + 1)))
 
+    def test_foreign_declarations_require_coverage_at_the_call_site(self) -> None:
+        lines = [
+            'unsafe extern "C" {',
+            '    pub(crate) safe fn unix_seconds() -> f64;',
+            '    safe fn random_word() -> u32;',
+            '}',
+            'let word = random_word();',
+            'unsafe extern "C" fn sample() { observe() }',
+            'unsafe extern "C" { fn read(); } observe();',
+        ]
+        self.assertEqual(coverage.lexical_non_coverable_lines(lines), {1, 2, 3, 4})
+
     def test_compiler_uninstrumented_struct_glue_is_structural(self) -> None:
         source_lines = [
             "    event: ConnectedSessionEventPlan {",

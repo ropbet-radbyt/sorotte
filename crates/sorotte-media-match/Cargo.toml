@@ -13,6 +13,8 @@ base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rustfft.workspace = true
 rusqlite.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_JobObjects", "Win32_System_Console"] }

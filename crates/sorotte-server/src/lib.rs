@@ -236,8 +236,8 @@ const DEFAULT_PERSISTENT_ROOM_INACTIVITY_EXPIRY_SECONDS: f64 = 30.0 * 24.0 * 60.
 const PERSISTENT_ROOM_ACTIVITY_HEARTBEAT_MAX_INTERVAL_SECONDS: f64 = 30.0;
 const UNATTRIBUTED_PERSISTENT_ROOM_OWNER_BUCKET: &str = "quota:legacy-unattributed";
 const DEFAULT_MAX_FILENAME_LENGTH: usize = 250;
-const DEFAULT_PLAYLIST_MAX_ITEMS: usize = 250;
-const DEFAULT_PLAYLIST_MAX_CHARACTERS: usize = 10_000;
+#[cfg(test)]
+use sorotte_protocol::DEFAULT_PLAYLIST_MAX_ITEMS;
 const SERVER_STATE_INTERVAL_SECONDS: f64 = 1.0;
 const INITIAL_SERVER_STATE_DELAY_SECONDS: f64 = 0.1;
 // GUI clients can spend tens of seconds doing local media-match fingerprinting
@@ -378,6 +378,9 @@ pub struct ServerSession {
     pub version: String,
     pub capabilities: ServerClientCapabilities,
     pub(crate) file: Option<ServerSharedFile>,
+    pub(crate) file_evidence: Option<sorotte_protocol::file_privacy::FilePublication>,
+    // Identifies the finish witnessed by this uninterrupted publication.
+    file_end_revision: Option<u64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -618,6 +621,31 @@ struct RoomPlaylistState {
 }
 
 impl RoomPlaylistState {
+    /// Two independent appends commute if the editor's entire prefix
+    /// survives. Never rebase a selection, deletion, reorder or replay.
+    fn rebase_append(
+        &self,
+        files: &mut Vec<String>,
+        base: &mut sorotte_protocol::PlaylistEditBase,
+    ) {
+        if let Some(prefix) = base.append_from
+            && prefix > 0
+            && prefix < files.len()
+            && base.epoch < self.epoch
+            && !base.replay
+            && self.files.starts_with(&files[..prefix])
+        {
+            // Preserve every existing occurrence, including duplicates in older
+            // playlists. Only the editor's suffix is a set of new additions.
+            let additions =
+                sorotte_player_api::unique_playlist_additions(&self.files, files.split_off(prefix));
+            files.clone_from(&self.files);
+            files.extend(additions.into_iter().map(|(key, _)| key));
+            base.epoch = self.epoch;
+            base.index = self.index;
+        }
+    }
+
     fn normalize_index(&mut self) -> bool {
         let normalized = if self.files.is_empty() {
             None
@@ -812,13 +840,32 @@ impl PartialEq for MonotonicParticipantStatusAvailability {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RoomParticipantStatusScope {
+    // Earliest transport revision connected to this one solely by edits
+    // preserving the selected occurrence. All other transitions break the chain.
+    retained_since: Option<u64>,
+    pending_start: Option<sorotte_protocol::PlaylistStart>,
+    terminal: bool,
+    // Original confirmed pause, even while replay is suspended. The
+    // playlist row or an uninterrupted file publisher must still exist.
+    end_revision: Option<u64>,
     media_generation: u64,
     transport_revision: u64,
+}
+
+impl RoomParticipantStatusScope {
+    fn retains(self, revision: u64) -> bool {
+        self.retained_since
+            .is_some_and(|first| (first..self.transport_revision).contains(&revision))
+    }
 }
 
 impl Default for RoomParticipantStatusScope {
     fn default() -> Self {
         Self {
+            retained_since: None,
+            pending_start: None,
+            terminal: false,
+            end_revision: None,
             media_generation: 1,
             transport_revision: 1,
         }
@@ -872,6 +919,10 @@ impl ClientPlaybackState {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 struct ClientStateCounters {
+    // A client can report an old decoder position after acknowledging a
+    // forced clock. Keep revision support across switches on this connection.
+    revisioned_playback: bool,
+    awaiting_room_alignment: bool,
     server_ignoring_on_the_fly: u32,
     pending_client_ignoring_on_the_fly: Option<u32>,
     pending_client_latency_calculation: Option<f64>,
@@ -1139,6 +1190,9 @@ struct PendingUserTransportTransition {
     actor: String,
     desired_paused: bool,
     evidence: PendingUserTransportEvidence,
+    // A revisioned Seek is not interchangeable with a player sample.
+    control: Option<inbound::ServerPlaystateCommand>,
+    client_counter: Option<u32>,
     transport_authority_revision: u64,
     expires_at_seconds: f64,
 }

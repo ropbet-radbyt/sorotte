@@ -4175,8 +4175,12 @@ class PlaybackLifecycleHarness:
             observer_cursor,
             paused=False,
             set_by="controller",
+            position=eof_position,
         )
-        self._wait_player_state(roles, player_cursors, media_slot="media-1", paused=False)
+        self._wait_player_state(
+            roles, player_cursors, media_slot="media-1", paused=False, position=eof_position,
+            tolerance=1.5,
+        )
         self._pass("resume-committed-and-applied", "all three real players resumed from the canonical seek point")
 
         self.stage = "natural-eof-playlist-advance"
@@ -4367,6 +4371,7 @@ class PlaybackLifecycleHarness:
             observer_cursor,
             paused=False,
             set_by="controller",
+            position=11.0,
         )
         initial_transport_revision = play_commit.fields.get("transport_revision")
         if not isinstance(initial_transport_revision, int) or isinstance(
@@ -4482,6 +4487,7 @@ class PlaybackLifecycleHarness:
             observer_cursor,
             paused=False,
             set_by="controller",
+            position=11.0,
         )
         initial_transport_revision = play_commit.fields.get("transport_revision")
         if not isinstance(initial_transport_revision, int) or isinstance(

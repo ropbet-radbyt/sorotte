@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0d111b">
+  <meta name="sorotte-player" content="PLAYER_ORIGIN">
+  <title>Sorotte</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/bootstrap.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M3 4Q3 1 6 3L26 14Q30 16 26 18L6 29Q3 31 3 28Z"/><path d="M13 4Q13 1 16 3L33 14Q37 16 33 18L16 29Q13 31 13 28Z"/></svg>Sorotte</div>
+    <button disabled id="manageSources"><span class="wide">Media&nbsp;</span>Sources</button>
+    <button disabled id="settingsButton" class="quiet">Settings</button>
+    <div id="roomBar" hidden>
+      <button class="quiet" id="roomsButton">Rooms</button>
+      <span id="connection" role="status"></span>
+      <button id="leave" class="quiet">Leave<span class="wide">&nbsp;room</span></button>
+    </div>
+  </header>
+  <main>
+    <section id="lobby">
+      <div class="art" aria-hidden="true"></div>
+      <form id="join">
+        <h1>Join a room</h1>
+        <p>Use the same room name as your friends, or start a new one.</p>
+        <label id="serverChoice" hidden>Sorotte server
+          <select id="roomServer" required><option value="local">Local preview</option></select>
+        </label>
+        <label>Display name<input id="name" required autocomplete="nickname" maxlength="16" placeholder="Your name"></label>
+        <label>Room<input id="room" required autocomplete="off" maxlength="70" placeholder="Room name"></label>
+        <label class="remember remoteOption"><input id="remoteOnly" type="checkbox">Join as remote control only</label>
+        <small id="remoteHint" hidden>On older servers a remote may prevent automatic starts. Use Play to start manually.</small>
+        <button class="primary" id="connect" disabled><b id="joinLabel">Join room</b><span aria-hidden="true">→</span></button>
+        <p id="startup" role="status">Loading Sorotte… If this takes too long, reload the page.</p>
+        <p id="joinError" role="alert"></p>
+        <button id="retryStartup" type="button" hidden>Reload and retry</button>
+      </form>
+    </section>
+    <section id="session" hidden>
+      <div class="heading">
+        <h1 id="roomTitle"></h1>
+        <button id="invite">Copy invite link</button>
+      </div>
+      <div class="workspace">
+        <div class="screen">
+          <div id="stage">
+            <video id="video" playsinline hidden></video>
+            <div id="empty" class="art">
+              <h2 id="waiting">Choose what to watch</h2>
+              <p id="sourceHint">Open one or more videos to start the room playlist. Everyone plays their own copy. File names, sizes and durations are shared.</p>
+              <div class="actions">
+                <button id="retryMatch" hidden>Retry match</button>
+                <button class="primary" id="choose">Open videos</button>
+                <button class="plex">Browse Plex</button>
+                <button class="youtube">Add YouTube</button>
+                <button id="retryYoutube" class="primary" hidden>Retry YouTube</button>
+              </div>
+            </div>
+            <div id="transport" hidden>
+              <button id="resume" class="primary" hidden>Enable playback</button>
+              <div class="controls">
+                <input id="position" type="range" min="0" max="1" step="0.1" value="0" aria-label="Seek room">
+                <div class="actions">
+                  <button id="toggle" class="primary">Play</button>
+                  <button id="back" aria-label="Seek back ten seconds">−10s</button>
+                  <button id="ahead" aria-label="Seek ahead ten seconds">+10s</button>
+                  <button id="undoSeek" class="quiet" aria-label="Undo seek" title="Undo seek"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v1"/></svg></button>
+                  <span id="clock"></span>
+                  <button id="mute" class="quiet">Mute</button>
+                  <input type="range" id="volume" aria-label="Volume" min="0" max="1" step="0.05" value="1">
+                  <button id="full" class="quiet" aria-label="Toggle fullscreen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15"/></svg></button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="heading">
+            <div class="media"><h2 id="title">No video selected</h2><p id="status" role="status"></p></div>
+            <small id="gate" role="status"></small>
+            <button id="ready" aria-pressed="false" disabled>Ready</button>
+          </div>
+          <button id="stayPaused" hidden>Stay paused</button>
+          <div class="actions" id="sourceBar" hidden>
+            <button id="replace">Change my copy</button>
+            <button class="plex">Browse Plex</button>
+            <button id="trackOptions" aria-controls="tracks" aria-expanded="false">Audio &amp; subs</button>
+            <small id="usingSource"></small>
+            <small id="audioStatus" role="status"></small>
+            <button id="enableSound" hidden>Enable sound</button>
+          </div>
+          <input id="file" type="file" multiple accept="video/*,.mp4,.mkv,.m4v,.webm,.mov,.ogv" hidden>
+          <input id="moreFiles" type="file" multiple accept="video/*,.mp4,.mkv,.m4v,.webm,.mov,.ogv" hidden>
+          <div class="actions" id="tracks" hidden>
+            <label>Audio<select id="audioTrack"></select></label>
+            <label>Subtitles<select id="subtitleTrack"></select></label>
+            <button id="addSubtitle">Open subtitles</button>
+            <input type="file" id="subtitleFile" accept=".srt,.vtt,.ass,.ssa,.sup" hidden>
+          </div>
+          <div id="seekOptions" class="actions" hidden>
+            <span id="seekHint"></span><button id="seekwait">Keep waiting</button>
+            <button id="seekjoin">Join nearest buffer</button><button id="seekcancel">Cancel and stay here</button>
+          </div>
+          <p id="notice" role="alert"></p>
+        </div>
+        <aside data-panel="queue">
+          <nav id="panels" aria-label="Room panels">
+            <button data-panel="queue" aria-pressed="true" aria-controls="playlist">Playlist <span id="queueCount"></span></button>
+            <button data-panel="members" aria-pressed="false" aria-controls="people">People <span id="memberCount"></span></button>
+            <button data-panel="messages" aria-pressed="false" aria-controls="log chat">Chat <span id="unread" aria-live="polite"></span></button>
+          </nav>
+          <p id="emptyQueue">Add videos or <button class="quiet" id="openImport">import a playlist</button></p>
+          <div id="playlist" hidden>
+            <div class="section-title"><h2>Room playlist</h2><span id="itemCount"></span></div>
+            <ol id="items" aria-label="Room playlist"></ol>
+            <div class="actions">
+              <button id="manageList">Edit</button>
+              <button id="addFiles">Add videos</button>
+              <button id="addPlex">Add from Plex</button>
+              <button class="youtube">Add YouTube</button>
+            </div>
+          </div>
+          <div class="section-title" id="membersHeading"><h2>In the room</h2><span id="count"></span></div>
+          <ul id="people"></ul>
+          <h2 class="section-title">Chat</h2>
+          <div id="log" role="log" aria-label="Room chat"><p id="hint">Messages appear here while you're in the room.</p></div>
+          <form id="chat">
+            <input id="message" aria-label="Chat message" maxlength="150" placeholder="Message or /help" autocomplete="off">
+            <button aria-label="Send message" class="quiet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4M4 12L12 4L20 12"/></svg></button>
+          </form>
+        </aside>
+      </div>
+    </section>
+  </main>
+  <dialog id="roomsDialog" aria-labelledby="roomsTitle">
+    <div class="heading"><h2 id="roomsTitle">Rooms</h2><button id="closeRooms" class="quiet">Done</button></div>
+    <p id="roomHint"></p>
+    <form id="controllerForm" hidden>
+      <label>Controller password<input id="controllerPassword" type="password" placeholder="AB-123-456" pattern="[a-zA-Z]{2}-[0-9]{3}-[0-9]{3}" required autocomplete="off" maxlength="10"></label>
+      <button class="primary" id="controlSubmit">Become controller</button>
+      <p id="controlResult" role="status"></p>
+    </form>
+    <form id="switchForm">
+      <label>Join or create another room<input id="switchName" maxlength="70" autocomplete="off" required></label>
+      <button>Switch rooms</button>
+    </form>
+    <h3>Visible rooms</h3>
+    <div id="roomList"></div>
+  </dialog>
+  <dialog id="listDialog" aria-labelledby="listTitle">
+    <div class="heading"><h2 id="listTitle">Edit room playlist</h2><button id="closeList">Done</button></div>
+    <p>Changes apply to everyone in the room.</p>
+    <fieldset id="editControls" aria-label="Room playlist edits">
+      <ol id="editRows"></ol>
+      <div class="actions"><button id="shuffleNext">Shuffle remaining</button><button id="shuffleAll">Shuffle all</button></div>
+      <div class="actions"><button id="importList">Import playlist</button><input type="file" id="listFile" accept=".txt,.m3u,.m3u8" hidden>
+        <label class="remember"><input type="checkbox" id="insertNext">Insert after current</label></div>
+      <p>Choose TXT, M3U or M3U8. File names and YouTube links are shared. Folder paths stay private.</p>
+      <div class="actions"><button id="undoList" disabled>Undo edit</button><button id="clearList">Clear playlist</button></div>
+    </fieldset>
+    <p id="editPending" role="status" hidden>Waiting for the room to confirm your edit…</p>
+    <p id="editMessage" role="status"></p>
+  </dialog>
+  <dialog id="settings" aria-labelledby="settingsTitle">
+    <form id="preferences">
+      <div class="heading"><h2 id="settingsTitle">Playback settings</h2><button type="button" class="quiet" id="closeSettings">Cancel</button></div>
+      <p>Saved in this browser. Room policies apply to videos you start.</p>
+      <fieldset><legend>Room playback</legend>
+      <label>Coordinated start<select id="start">
+        <option value="">Manual playback</option><option value="allEligible">Wait for everyone eligible</option>
+        <option value="quorum">Wait for a quorum</option><option value="controller">Wait for the controller</option>
+      </select></label>
+      <label>When someone buffers<select id="buffering">
+        <option value="independent">Keep the room playing</option><option value="pauseAnyEligible">Pause for any eligible viewer</option>
+        <option value="pauseController">Pause for the controller</option><option value="quorum">Require a quorum</option>
+      </select></label>
+      <div class="pairs">
+        <label>Quorum (%)<input type="number" id="quorum" min="1" max="100" required></label>
+        <label>Start timeout (s)<input type="number" id="timeout" min="1" max="600" required></label>
+        <label>Max buffer pause (s)<input type="number" id="maxPause" min="1" max="600" required></label>
+        <label>At timeout<select id="timeoutAction"><option value="continue">Continue</option><option value="remainPaused">Stay paused</option><option value="askController">Ask controller</option></select></label>
+      </div>
+      <label><input type="checkbox" id="initialReady"> Join as ready</label>
+      <label><input type="checkbox" id="loopList"> Repeat the playlist</label>
+      <label><input type="checkbox" id="loopOne"> Repeat a single video</label>
+      <details><summary>Older servers without coordinated readiness</summary>
+        <label>Start when all are ready, minimum viewers (0 disables)<input id="minUsers" type="number" min="0" max="100" value="0" required></label>
+        <label>Countdown (s)<input type="number" id="countdown" min="1" max="60" required></label>
+        <label><input type="checkbox" id="sameNames"> Require the same filenames</label>
+      </details>
+      </fieldset>
+      <fieldset><legend>Keep my player in sync</legend>
+        <label>My time offset (seconds)<input id="offset" type="number" min="-600" max="600" step="0.01" value="0" required></label>
+        <p>Positive values play ahead on this device. The room clock stays the same.</p>
+        <label>After buffering on the next video<select id="recovery"><option value="">Player default</option><option value="balanced">Balanced</option><option value="preserve">Preserve content</option><option value="closest">Catch up quickly</option></select></label>
+        <label><input type="checkbox" id="rewind"> Rewind when too far ahead</label>
+        <label>Rewind when ahead by (seconds)<input type="number" id="rewindAt" min="0.5" max="60" step="0.1" required></label>
+        <label><input type="checkbox" id="forward"> Skip ahead when too far behind</label>
+        <label>Skip when behind by (seconds)<input type="number" id="forwardAt" min="0.5" max="60" step="0.1" required></label>
+        <label><input type="checkbox" id="slow"> Slow down to correct small differences</label>
+        <label>Slow down when ahead by (seconds)<input type="number" min="0.2" max="5" step="0.05" id="threshold" required></label>
+      </fieldset>
+      <fieldset><legend>Shared file details</legend>
+        <p>Applies to the participant list. Playlist entries still share names or links with everyone. Duration remains visible.</p>
+        <div class="pairs"><label>File name<select id="namePrivacy"><option value="SendRaw">Show</option><option value="SendHashed">Hash</option><option value="DoNotSend">Hide</option></select></label><label>File size<select id="sizePrivacy"><option value="SendRaw">Show</option><option value="SendHashed">Hash</option><option value="DoNotSend">Hide</option></select></label></div>
+      </fieldset>
+      <fieldset><legend>Plex playback</legend>
+        <label>Quality<select id="quality">
+          <option value="auto">Original, convert if unsupported</option>
+          <option value="direct">Original only</option>
+          <option value="1080">Convert up to 1080p · 10 Mbps</option>
+          <option value="720">Convert up to 720p · 4 Mbps</option>
+        </select></label>
+        <p>Changes apply when a video opens. Conversion uses your Plex server and limits track selection to the converted stream and external subtitles.</p>
+        <label><input type="checkbox" id="history"> Save watch progress to Plex</label>
+        <p>Reports playback for your Plex videos and looks up local copies by filename and size on your selected server.</p>
+      </fieldset>
+      <label>Seek step (seconds)<input type="number" id="seekStep" min="1" max="600" value="10" required></label>
+      <label class="check"><input type="checkbox" id="notifyChat" checked> Show unread chat count</label>
+      <label class="check"><input type="checkbox" id="restore" checked> Rejoin this room when I reload the tab</label>
+      <button class="primary">Save settings</button>
+    </form>
+  </dialog>
+  <dialog id="youtubeDialog" aria-labelledby="youtubeTitle">
+    <div class="heading"><h2 id="youtubeTitle">Add a YouTube video</h2><button class="quiet" id="closeYoutube">Cancel</button></div>
+    <form id="youtubeForm">
+      <p>Everyone in the room will get this video. YouTube loads when the room selects it.</p>
+      <label>Video link<input id="youtubeUrl" type="url" required maxlength="4096" autocomplete="off" autofocus placeholder="https://www.youtube.com/watch?v=…"></label>
+      <p id="youtubeError" role="alert"></p>
+      <div class="actions"><button class="primary">Add to playlist</button></div>
+    </form>
+  </dialog>
+  <dialog id="sources" aria-labelledby="sourcesTitle">
+    <div class="heading"><h2 id="sourcesTitle">Media sources</h2><button class="quiet" id="closeSources">Done</button></div>
+    <div id="folderDrop">
+      <svg viewBox="0 0 40 36" width="38" height="34" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 28V7Q3 4 6 4H15L20 9H34Q37 9 37 12V28Q37 31 34 31H6Q3 31 3 28Z"/><path d="M4 14H36"/></svg>
+      <h3>Drop a media folder here</h3>
+      <p>Sorotte can read the folder and its subfolders. Your files and folder list stay on this device.</p>
+      <p id="temporaryFolders" hidden>Dropped folders last until you reload or close this tab.</p>
+      <button id="addFolder" class="primary" hidden>Choose folder</button>
+      <label class="remember" id="folderPreference" hidden><input type="checkbox" id="rememberFolder" checked>Remember folders in this browser</label>
+    </div>
+    <p class="sharing">Choose what file details to share in Settings. Playlist entries are visible to the room.</p>
+    <ul id="folders"></ul>
+    <p id="folderInfo" role="status"></p>
+    <details id="braveHelp">
+      <summary>Remembering folders in Brave</summary>
+      <p>Brave has an optional browser-wide setting that lets sites ask for file access.</p>
+      <ol>
+        <li>In a new tab, paste <code>brave://flags/#file-system-access-api</code> into the address bar.</li>
+        <li>Set <strong>File System Access API</strong> to <strong>Enabled</strong> and relaunch Brave.</li>
+        <li>Return here, check <strong>Remember folders in this browser</strong> and use <strong>Choose folder</strong>.</li>
+      </ol>
+      <p>If Brave needs permission again, select <strong>Allow access</strong> next to the folder.</p>
+    </details>
+    <details id="alternatePicker">
+      <summary>Use the folder picker instead</summary>
+      <p>Your browser may ask to “Upload” every file in the folder. Confirming lets this page read them. Sorotte scans them on this device for this tab only.</p>
+      <button id="sessionFolder">Choose a folder for this tab</button>
+      <input type="file" id="directory" webkitdirectory multiple hidden>
+    </details>
+    <div class="plexSource">
+      <div><h3>Plex</h3><p id="serverInfo" role="status"></p></div>
+      <button id="configurePlex">Connect Plex</button>
+    </div>
+  </dialog>
+  <dialog id="library">
+    <div class="heading"><h2>Plex</h2><button class="quiet" id="closePlex">Close</button></div>
+    <p id="plexStatus" role="status"></p>
+    <label class="remember" id="plexPreference" hidden><input type="checkbox" id="rememberPlex" checked>Stay signed in on this browser</label>
+    <p id="plexStorage"></p>
+    <div class="actions"><button id="linkPlex" class="primary" hidden>Sign in with Plex</button><a id="authorize" target="_blank" rel="noopener noreferrer" hidden>Continue on Plex</a><button id="retryPlex" hidden>Retry connection</button><button id="unlink" hidden>Disconnect</button></div>
+    <form id="search" hidden>
+      <label>Server<select id="servers"></select></label>
+      <div class="actions" id="plexQuery"><input type="search" required maxlength="120" aria-label="Search Plex" id="query" placeholder="Movie or episode title"><button>Search</button></div>
+    </form>
+    <div id="results"></div>
+  </dialog>
+</body>
+</html>

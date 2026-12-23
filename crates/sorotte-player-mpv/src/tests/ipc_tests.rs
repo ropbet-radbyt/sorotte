@@ -2427,7 +2427,11 @@ fn mpv_error_response_is_reported_and_local_state_is_not_updated() {
 
 #[test]
 fn open_file_sends_mpv_loadfile_replace_command_when_attached() {
-    let (transport, state) = fake_transport_with_reads(&[r#"{"request_id":1,"error":"success"}"#]);
+    let directory = std::env::temp_dir().join("other-player");
+    let (transport, state) = fake_transport_with_reads(&[
+        &json!({"request_id":1,"error":"success","data":directory}).to_string(),
+        r#"{"request_id":2,"error":"success"}"#,
+    ]);
     let mut adapter = MpvAdapter::with_test_transport(transport);
 
     adapter
@@ -2435,12 +2439,16 @@ fn open_file_sends_mpv_loadfile_replace_command_when_attached() {
         .expect("attached mpv transport should accept loadfile");
 
     let writes = state.writes();
-    let payload: Value = serde_json::from_str(writes[0].trim_end()).expect("valid json");
+    assert_eq!(
+        serde_json::from_str::<Value>(&writes[0]).unwrap(),
+        json!({"command":["get_property","working-directory"], "request_id":1})
+    );
+    let payload: Value = serde_json::from_str(writes[1].trim_end()).expect("valid json");
     assert_eq!(
         payload,
         json!({
-            "command": ["loadfile", "movie.mkv", "replace"],
-            "request_id": 1
+            "command": ["loadfile", directory.join("movie.mkv"), "replace"],
+            "request_id": 2
         })
     );
 }
@@ -5413,12 +5421,13 @@ fn pending_open_file_ignores_unowned_previous_metadata_until_target_loads() {
 #[test]
 fn attached_open_file_defers_local_file_update_until_duration_is_available() {
     let (transport, state) = fake_transport_with_reads(&[
+        r#"{"request_id":1,"error":"property unavailable"}"#,
         r#"{"event":"start-file","playlist_entry_id":52}"#,
         r#"{"event":"file-loaded"}"#,
-        r#"{"request_id":1,"error":"success"}"#,
-        r#"{"request_id":2,"error":"success","data":"movie.mkv"}"#,
-        r#"{"request_id":3,"error":"success","data":null}"#,
-        r#"{"request_id":4,"error":"success","data":1000}"#,
+        r#"{"request_id":2,"error":"success"}"#,
+        r#"{"request_id":3,"error":"success","data":"movie.mkv"}"#,
+        r#"{"request_id":4,"error":"success","data":null}"#,
+        r#"{"request_id":5,"error":"success","data":1000}"#,
     ]);
     let mut adapter = MpvAdapter::with_test_transport_and_registered_observers(transport);
     adapter.open_file("movie.mkv").expect("loadfile acceptance");
@@ -5437,7 +5446,7 @@ fn attached_open_file_defers_local_file_update_until_duration_is_available() {
     );
     state.queue_reads(&[
         r#"{"event":"property-change","name":"duration","data":24.5}"#,
-        r#"{"request_id":5,"error":"success"}"#,
+        r#"{"request_id":6,"error":"success"}"#,
     ]);
     adapter.set_playback_rate(1.0).expect("duration update");
     let metadata = collect_pending_player_delivery(&mut adapter);

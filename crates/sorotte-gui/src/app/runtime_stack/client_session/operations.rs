@@ -518,7 +518,7 @@ impl GuiClientSession {
         let actions = self
             .runtime
             .session()
-            .runtime_actions_for_local_playlist_next();
+            .runtime_actions_for_explicit_playlist_next();
         if actions
             .iter()
             .any(|action| matches!(action, ClientRuntimeAction::SetPlaylistIndex { .. }))
@@ -1129,6 +1129,18 @@ impl GuiClientSession {
                 do_seek: playstate.do_seek,
                 set_by: playstate.set_by.clone(),
             })
+    }
+
+    pub(in crate::app) fn clipped_player_room_clock(
+        &self,
+        offset: f64,
+        duration: Option<f64>,
+    ) -> Option<sorotte_client_core::RoomPlaystateView> {
+        self.runtime.session().room_playstate_for_clipped_player_at(
+            system_time_seconds(),
+            offset,
+            duration,
+        )
     }
 
     pub(in crate::app) fn current_room_playstate_for_attached_player_sync(

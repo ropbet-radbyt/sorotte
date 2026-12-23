@@ -9,6 +9,8 @@ where
 {
     pub fn begin_protocol_connection_generation(&mut self) {
         self.control.begin_protocol_connection_generation();
+        let room = &mut self.session.model.room;
+        room.join_generation = room.join_generation.wrapping_add(1);
         // A natural terminal observation belongs to the authority context in
         // which it was received. Never replay it after reconnecting into a
         // potentially newer canonical playlist selection.
@@ -523,7 +525,13 @@ where
         }
 
         let coordination = self.playback_coordination_snapshot();
-        if coordination.transport_telemetry_observed && coordination.ordinary_correction_blocked {
+        if coordination.transport_telemetry_observed
+            && (coordination.ordinary_correction_blocked
+                || self.awaiting_native_seek_sample(now_seconds)
+                || self
+                    .playback_coordination
+                    .awaiting_seek_echo(&self.session, now_seconds))
+        {
             self.session.model.playback.behind_first_detected_at_seconds = None;
             return Ok(());
         }

@@ -8,12 +8,14 @@
 use super::*;
 
 #[derive(Clone, PartialEq, Eq)]
-struct OrderedCompletionSelection {
+pub(in crate::runtime) struct OrderedCompletionSelection {
     room: Option<String>,
     target: Option<String>,
     playlist_revision: Option<u64>,
     selection_revision: Option<u64>,
     playback_reset_generation: u64,
+    join_generation: u64,
+    membership_epoch: Option<u64>,
     index: Option<i64>,
     target_is_unique: bool,
 }
@@ -32,8 +34,18 @@ impl std::fmt::Debug for OrderedCompletionSelection {
     }
 }
 
+impl PendingNativePlayerAuthorityFence {
+    fn for_seek(now_seconds: f64, connection_generation: u64, session: &ClientSession) -> Self {
+        Self {
+            first_observed_at_seconds: now_seconds,
+            connection_generation,
+            authority: RuntimePlaybackCoordination::current_native_player_authority_state(session),
+        }
+    }
+}
+
 impl OrderedCompletionSelection {
-    fn capture(session: &ClientSession) -> Self {
+    pub(in crate::runtime) fn capture(session: &ClientSession) -> Self {
         let playlist = session.current_room_playlist();
         let index = playlist.and_then(|playlist| playlist.index);
         let target = playlist.and_then(|playlist| {
@@ -47,6 +59,8 @@ impl OrderedCompletionSelection {
             playlist_revision: playlist.map(|playlist| playlist.revision),
             selection_revision: session.current_room_playlist_selection_revision(),
             playback_reset_generation: session.playlist_playback_reset_generation(),
+            join_generation: session.model.room.join_generation,
+            membership_epoch: session.local_membership_epoch(),
             index,
             target_is_unique: target.zip(playlist).is_some_and(|(target, playlist)| {
                 playlist.files.iter().filter(|file| *file == target).count() == 1
@@ -54,7 +68,61 @@ impl OrderedCompletionSelection {
         }
     }
 
-    fn matches_current(&self, session: &ClientSession) -> bool {
+    fn belongs_to_join(&self, session: &ClientSession) -> bool {
+        self.join_generation == session.model.room.join_generation
+            && self.membership_epoch == session.local_membership_epoch()
+    }
+
+    // Both ordinary alignment and an explicit rejoin seek can move a
+    // retained attempt. Neither can acquire a new membership from cached
+    // playlist data or from the previous connection's clock.
+    fn rejoin_scope(session: &ClientSession) -> Option<sorotte_protocol::PlaybackScope> {
+        if !session.is_active()
+            || !session.server_capabilities()?.playlist_completion
+            || !session.model.playlist.received_first_list
+            || !session.model.playlist.received_first_index
+            || session.current_room_playlist_canonical_epoch().is_none()
+            || session.has_pending_playlist_index_reset_intent()
+            || session
+                .model
+                .controller
+                .pending_local_room_switch_target
+                .is_some()
+        {
+            return None;
+        }
+        let scope = session.playback_scope()?;
+        if session.server_readiness_v2_supported() && scope.membership_epoch.is_none() {
+            return None;
+        }
+        let clock = session.current_room_playstate()?;
+        clock.paused?;
+        clock.position.filter(|p| p.is_finite() && *p >= 0.)?;
+        Some(scope)
+    }
+
+    // A reorder sends the list before its index. The old index can briefly
+    // point to an unrelated file. Keep the original binding without issuing
+    // Next until the index confirms which occurrence survived.
+    pub(in crate::runtime) fn awaiting_moved_index(&self, session: &ClientSession) -> bool {
+        let (Some(room), Some(target), Some(playlist)) =
+            (&self.room, &self.target, session.current_room_playlist())
+        else {
+            return false;
+        };
+        self.target_is_unique
+            && session.room() == Some(room.as_str())
+            && self.playback_reset_generation == session.playlist_playback_reset_generation()
+            && session
+                .model
+                .playlist
+                .active_targets_before_index_update
+                .get(room)
+                == Some(target)
+            && playlist.files.iter().filter(|f| *f == target).count() == 1
+    }
+
+    pub(in crate::runtime) fn matches_current(&self, session: &ClientSession) -> bool {
         let current = Self::capture(session);
         self.room == current.room
             && self.target == current.target
@@ -104,12 +172,18 @@ pub(super) struct OrderedLoadInstall {
     pub(super) logical_ownership_revoked: bool,
 }
 
+// mpv can deliver time-pos before the seeking flag in the next IPC batch.
+const SEEK_EDGE_GRACE_SECONDS: f64 = 0.25;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct OrderedPlayerEventConsumer {
     pub(super) attachment_epoch: Option<PlayerAttachmentEpoch>,
     pub(super) last_sequence: u64,
     pub(super) last_snapshot_boundary: Option<PlayerSequenceBoundary>,
     pub(super) transport: PlayerTransportSnapshot,
+    seek_tracker: crate::native_seek::NativeSeekTracker,
+    native_seek: Option<PendingNativePlayerAuthorityFence>,
+    before_early_jump: Option<crate::native_seek::PositionObservation>,
     pub(super) attempts: BTreeMap<LoadAttemptId, OrderedLoadBinding>,
     pub(super) transport_owner_attempt: Option<LoadAttemptId>,
     pub(super) acknowledged_semantic_sequence: u64,
@@ -117,7 +191,8 @@ pub(crate) struct OrderedPlayerEventConsumer {
     pub(super) applied_unacknowledged_token: Option<PlayerEventAcknowledgementToken>,
     completion_bindings: BTreeMap<LoadAttemptId, OrderedCompletionBinding>,
     submitted_completion_selections: BTreeMap<PlayerCommandId, OrderedCompletionSelection>,
-    submitted_completion_seeks: BTreeMap<PlayerCommandId, OrderedCompletionSeek>,
+    submitted_completion_seeks: Vec<(PlayerCommandId, OrderedCompletionSeek)>,
+    last_rejoin_seek: Option<(LoadAttemptId, u64, sorotte_protocol::PlaybackScope)>,
     completion_binding_initialized: bool,
 }
 
@@ -180,10 +255,14 @@ impl OrderedPlayerEventConsumer {
         if self.attachment_epoch.is_some() {
             self.submitted_completion_selections.clear();
             self.submitted_completion_seeks.clear();
+            self.last_rejoin_seek = None;
         }
         self.attachment_epoch = Some(attachment_epoch);
         self.last_sequence = 0;
         self.last_snapshot_boundary = None;
+        self.native_seek = None;
+        self.seek_tracker = Default::default();
+        self.before_early_jump = None;
         self.transport = PlayerTransportSnapshot::default();
         self.attempts.clear();
         self.transport_owner_attempt = None;
@@ -253,8 +332,14 @@ impl OrderedPlayerEventConsumer {
             return;
         };
         let current = OrderedCompletionSelection::capture(session);
-        if current.target == binding.selection.target {
-            self.submitted_completion_seeks.insert(
+        if current.target == binding.selection.target
+            && (binding.selection.belongs_to_join(session)
+                || !session
+                    .server_capabilities()
+                    .is_some_and(|caps| caps.playlist_completion)
+                || OrderedCompletionSelection::rejoin_scope(session).is_some())
+        {
+            self.submitted_completion_seeks.push((
                 command_id,
                 OrderedCompletionSeek {
                     attempt_id,
@@ -263,7 +348,7 @@ impl OrderedPlayerEventConsumer {
                         selection: current,
                     },
                 },
-            );
+            ));
         }
     }
 
@@ -271,33 +356,49 @@ impl OrderedPlayerEventConsumer {
         &mut self,
         outcome: sorotte_player_api::PlayerCommandOutcome,
     ) {
-        let Some(seek) = self.submitted_completion_seeks.remove(&outcome.command_id) else {
+        let Some(index) = self
+            .submitted_completion_seeks
+            .iter()
+            .position(|(id, _)| *id == outcome.command_id)
+        else {
             return;
         };
+        let (_, seek) = self.submitted_completion_seeks.remove(index);
         if outcome.result == PlayerCommandSemanticResult::Completed
             && outcome.media_generation == Some(seek.binding.media_generation)
             && self.attempt_owns_transport(seek.attempt_id, seek.binding.media_generation)
         {
-            // Raw seeking may have been queued before the canonical replay.
-            // Only this submitted reset's observed completion transfers its
-            // captured selection to the still-owned physical attempt.
+            // Only a successful seek supersedes earlier evidence. Keep the
+            // original submission order even if receipts arrive in reverse,
+            // or a later command fails before we can drain the first one.
+            self.submitted_completion_seeks.drain(..index);
             self.completion_bindings
                 .insert(seek.attempt_id, seek.binding);
         }
     }
 
-    fn completion_matches_current_selection(
+    fn completion_selection(
         &self,
         attempt_id: LoadAttemptId,
         media_generation: PlayerMediaGeneration,
         session: &ClientSession,
-    ) -> bool {
-        self.completion_bindings
-            .get(&attempt_id)
-            .is_some_and(|binding| {
-                binding.media_generation == media_generation
-                    && binding.selection.matches_current(session)
-            })
+    ) -> Option<OrderedCompletionSelection> {
+        let binding = self.completion_bindings.get(&attempt_id)?;
+        if binding.media_generation != media_generation
+            || (session
+                .server_capabilities()
+                .is_some_and(|caps| caps.playlist_completion)
+                && !binding.selection.belongs_to_join(session))
+        {
+            return None;
+        }
+        if binding.selection.matches_current(session) {
+            return Some(OrderedCompletionSelection::capture(session));
+        }
+        binding
+            .selection
+            .awaiting_moved_index(session)
+            .then(|| binding.selection.clone())
     }
 
     pub(super) fn begin_batch(&mut self, batch: &PlayerEventBatch) -> Result<(), PlayerError> {
@@ -433,6 +534,9 @@ impl OrderedPlayerEventConsumer {
         &mut self,
         snapshot: &sorotte_player_api::PlayerAuthoritativeSnapshot,
     ) {
+        self.native_seek = None;
+        self.seek_tracker = Default::default();
+        self.before_early_jump = None;
         self.transport.rebase(snapshot.transport.clone());
         self.attempts.clear();
         self.transport_owner_attempt = None;
@@ -952,13 +1056,126 @@ where
     P: PlayerAdapter,
     C: ClientEffectSink,
 {
+    /// On a rejoin the decoder can already be at the requested frame. The
+    /// old binding still cannot prove completion in this membership. Request
+    /// one tracked seek if normal reconciliation has not already sent one.
+    pub(super) fn take_rejoin_seek_target(&mut self, now_seconds: f64) -> Option<f64> {
+        let session = &self.session;
+        let events = &self.ordered_player_events;
+        let attempt = events.transport_owner_attempt?;
+        let binding = events.completion_bindings.get(&attempt)?;
+        use sorotte_player_api::PlayerTransportPhase::{Ended, Playing, ReadyPaused};
+        if binding.selection.belongs_to_join(session)
+            // During initial startup the application can fill in a late
+            // readiness epoch on the same active load without seeking it.
+            || (binding.selection.join_generation == session.model.room.join_generation
+                && binding.selection.membership_epoch.is_none()
+                && self.player.retained_end_frame().is_none())
+            || !matches!(events.transport.phase, SnapshotField::Known(ReadyPaused | Playing | Ended))
+            || events.transport.seeking == SnapshotField::Known(true)
+            || events.transport.paused_for_cache == SnapshotField::Known(true)
+            || self.readiness_gate_holds_current_playback()
+            || self.playback_coordination.awaiting_ordered_snapshot
+            || !events.attempt_owns_transport(attempt, binding.media_generation)
+            || events.attempts.get(&attempt)?.logical_ownership_revoked
+            || self
+                .playback_coordination
+                .unacknowledged_local_seek
+                .as_ref()
+                .is_some_and(|seek| self.playback_coordination.seek_is_pending(session, seek))
+        {
+            return None;
+        }
+        let scope = OrderedCompletionSelection::rejoin_scope(session)?;
+        let request = (attempt, session.model.room.join_generation, scope);
+        if events.last_rejoin_seek.as_ref() == Some(&request) {
+            return None;
+        }
+        let selection = OrderedCompletionSelection::capture(session);
+        let file = self.last_local_file_update.as_ref()?;
+        if binding.selection.target != selection.target
+            || !crate::runtime::local_actions::local_file_matches_playlist_target(
+                file,
+                selection.target.as_deref()?,
+            )
+            || events
+                .submitted_completion_seeks
+                .iter()
+                .any(|(_, seek)| seek.attempt_id == attempt && seek.binding.selection == selection)
+        {
+            return None;
+        }
+        let clock = self.current_room_playstate_with_ping_at(now_seconds)?;
+        let target = self.player_position_for_room(clock.position?);
+        let duration = file.duration_seconds.filter(|d| d.is_finite() && *d > 0.)?;
+        // A playing reconnect normally waits for advancement to validate
+        // the restore. At the last frame the only fresh proof can be a seek.
+        if session.model.reconnect.state_restore_validation_pending && target < duration {
+            return None;
+        }
+        // A failed dispatch cannot grant ownership or cause a seek on
+        // every poll. A new room revision can retry it.
+        self.ordered_player_events.last_rejoin_seek = Some(request);
+        Some(target.min(duration))
+    }
+
+    /// Seeking a paused decoder to its last frame can leave no playing
+    /// samples before EOF. Recheck the frame and projected player target
+    /// on every poll so a rewind, shorter copy or offset change is respected.
+    pub(in crate::runtime) fn retained_frame_completion(
+        &self,
+    ) -> Option<PendingNaturalPlaybackCompletion> {
+        let offset = self.local_playback_offset_seconds();
+        if !self.session.server_capabilities()?.playlist_completion
+            || self.session.has_pending_playlist_index_reset_intent()
+            || self.session.submitted_playback_end().is_some()
+            || self.session.local_can_control() != Some(true)
+            || !self
+                .playback_coordination
+                .commands_authorized(&self.session)
+        {
+            return None;
+        }
+        let (epoch, attempt_id, media_generation) = self.player.retained_end_frame()?;
+        let file = self.last_local_file_update.as_ref()?;
+        let duration = file.duration_seconds.filter(|d| d.is_finite() && *d > 0.)?;
+        let clock = self.current_room_playstate_with_ping_now()?;
+        if clock.paused != Some(false) || clock.position? + offset < duration {
+            return None;
+        }
+        let events = &self.ordered_player_events;
+        let scope = self.session.playback_scope()?;
+        let binding = events.completion_bindings.get(&attempt_id)?;
+        if self.playback_coordination.awaiting_ordered_snapshot
+            || events.attachment_epoch != Some(epoch)
+            || !events.attempt_owns_transport(attempt_id, media_generation)
+            || events.attempts.get(&attempt_id)?.logical_ownership_revoked
+            || binding.media_generation != media_generation
+            || !binding.selection.belongs_to_join(&self.session)
+            || !binding.selection.matches_current(&self.session)
+        {
+            return None;
+        }
+        Some(PendingNaturalPlaybackCompletion {
+            scope: Some(scope),
+            attempt_id: Some(attempt_id),
+            media_generation: Some(media_generation),
+            selection: binding.selection.clone(),
+            canonical_playlist_epoch: self.session.current_room_playlist_canonical_epoch(),
+            completed_file: Some(file.clone()),
+            terminal_position_seconds: None,
+        })
+    }
+
     /// Confirms an already-playing direct file as the first canonical
-    /// selection after the application's source-resolution check. Neither a
-    /// terminal observation nor a later selection/replay can adopt this scope.
+    /// selection after the application's source-resolution check. The first
+    /// readiness snapshot can also arrive after the load. Neither a terminal
+    /// observation nor a later selection/replay can adopt this scope.
     pub fn confirm_initial_playlist_selection_for_current_player(&mut self) -> bool {
         if !self.session.is_active()
             || self.session.has_pending_playlist_index_reset_intent()
             || self.pending_natural_playback_completion.is_some()
+            || self.player.retained_end_frame().is_some()
             || self.ordered_player_events.transport.eof_reached == SnapshotField::Known(true)
             || self.ordered_player_events.transport.phase
                 == SnapshotField::Known(sorotte_player_api::PlayerTransportPhase::Ended)
@@ -984,13 +1201,159 @@ where
         else {
             return false;
         };
-        if binding.selection.target.is_some()
-            || (binding.selection.room.is_some() && binding.selection.room != current.room)
-        {
+        if binding.selection.target.is_some() {
+            // Complete only the missing epoch on the exact same join and
+            // occurrence. Never replace an epoch or rebind at completion.
+            if binding.selection.membership_epoch.is_some() || current.membership_epoch.is_none() {
+                return false;
+            }
+            let mut initial = current;
+            let membership = initial.membership_epoch.take();
+            if binding.selection != initial {
+                return false;
+            }
+            binding.selection.membership_epoch = membership;
+            return true;
+        }
+        if binding.selection.room.is_some() && binding.selection.room != current.room {
             return false;
         }
         binding.selection = current;
         true
+    }
+
+    fn native_seek_is_current(
+        &self,
+        fence: &PendingNativePlayerAuthorityFence,
+        now_seconds: f64,
+    ) -> bool {
+        fence.connection_generation == self.playback_coordination.connection_generation
+            && fence.authority
+                == RuntimePlaybackCoordination::current_native_player_authority_state(&self.session)
+            && (0.0..=MAX_DESYNC_POSITION_SAMPLE_AGE_SECONDS)
+                .contains(&(now_seconds - fence.first_observed_at_seconds))
+            && self.session.is_active()
+            && !self.session.awaiting_room_playback()
+            && !self.session.has_pending_playlist_index_reset_intent()
+            && !self
+                .session
+                .model
+                .reconnect
+                .state_restore_validation_pending
+            && self
+                .playback_coordination
+                .current_connection_local_control_is_authorized(&self.session)
+            && !self.readiness_gate_holds_current_playback()
+    }
+
+    // A settled phase and the first post-seek position can arrive in
+    // separate batches. Wait for fresh evidence before correcting drift.
+    pub(in crate::runtime) fn awaiting_native_seek_sample(&self, now_seconds: f64) -> bool {
+        self.ordered_player_events
+            .native_seek
+            .as_ref()
+            .is_some_and(|fence| {
+                (self.ordered_player_events.before_early_jump.is_none()
+                    || now_seconds - fence.first_observed_at_seconds <= SEEK_EDGE_GRACE_SECONDS)
+                    && self.native_seek_is_current(fence, now_seconds)
+            })
+    }
+
+    // Classify the original ordered delta before replacing the session's
+    // position baseline. A physical seek has already moved the player. Send
+    // the same causal State as a UI seek without seeking mpv a second time.
+    fn observe_native_seek(
+        &mut self,
+        delta: &PlayerTransportDelta,
+        now_seconds: f64,
+    ) -> Result<(), PlayerError> {
+        use crate::native_seek::transport_update_from_delta;
+
+        let events = &mut self.ordered_player_events;
+        // Deltas are already projected into room coordinates at batch entry.
+        let update = transport_update_from_delta(delta.clone(), 0.0);
+        let from_seek = events.seek_tracker.seeking_since_anchor;
+        let previous = events.seek_tracker.position_anchor;
+        let seek_position = events.seek_tracker.observe(update).seek_position();
+        // An observed seek edge can be produced by a room command too.
+        // Retain ownership across completion, which can precede the first
+        // stable position, and retire evidence on a new room decision.
+        if !events.submitted_completion_seeks.is_empty() {
+            events.native_seek = None;
+            events.before_early_jump = None;
+        } else if !from_seek {
+            if events.before_early_jump.is_some_and(|anchor| {
+                events.seek_tracker.media_generation != Some(anchor.media_generation)
+                    || events.seek_tracker.position_anchor.is_none()
+                    || events.native_seek.as_ref().is_none_or(|fence| {
+                        !(0.0..=SEEK_EDGE_GRACE_SECONDS)
+                            .contains(&(now_seconds - fence.first_observed_at_seconds))
+                    })
+            }) {
+                events.before_early_jump = None;
+                events.native_seek = None;
+            }
+            if events.seek_tracker.seeking_since_anchor {
+                if let Some(anchor) = events.before_early_jump.take() {
+                    // Reclassify the settled position against the last sample
+                    // before the jump, retaining the original authority fence.
+                    events.seek_tracker.position_anchor = Some(anchor);
+                } else {
+                    events.native_seek = Some(PendingNativePlayerAuthorityFence::for_seek(
+                        now_seconds,
+                        self.playback_coordination.connection_generation,
+                        &self.session,
+                    ));
+                }
+            } else {
+                if seek_position.is_some() {
+                    events.before_early_jump = previous;
+                    events.native_seek = Some(PendingNativePlayerAuthorityFence::for_seek(
+                        now_seconds,
+                        self.playback_coordination.connection_generation,
+                        &self.session,
+                    ));
+                }
+                // A jump alone, even when repeated, cannot publish a seek.
+                return Ok(());
+            }
+        }
+        if events.seek_tracker.seeking_since_anchor {
+            return Ok(());
+        }
+        let Some(fence) = events.native_seek.take() else {
+            return Ok(());
+        };
+        let Some(position) = seek_position else {
+            return Ok(());
+        };
+        if !self.native_seek_is_current(&fence, now_seconds)
+            || self
+                .playback_coordination
+                .coordinator
+                .ordinary_correction_blocked()
+            || self
+                .session
+                .current_room_playstate_at(now_seconds)
+                .and_then(|state| state.position)
+                .is_none_or(|room| {
+                    let duration = self
+                        .last_local_file_update
+                        .as_ref()
+                        .and_then(|file| file.duration_seconds);
+                    let expected = self
+                        .playback_coordination
+                        .reachable_room_position(room, duration);
+                    (expected - position).abs() <= 1.0
+                })
+        {
+            return Ok(());
+        }
+        self.playback_coordination.clear_local_transport_echo();
+        let snapshot = self.session.snapshot_local_action_state();
+        let actions = self.session.runtime_actions_for_local_seek(position);
+        let state = self.causal_state_for_local_seek_actions(&actions);
+        self.dispatch_local_seek_with_session_rollback(snapshot, &[], state)
     }
 
     pub(super) fn record_ordered_playback_projection(&mut self, delta: &PlayerTransportDelta) {
@@ -1166,13 +1529,16 @@ where
                     self.invalidate_pending_natural_playback_completion();
                 }
                 self.observe_pending_reconnect_rate_reset(accepted.playback_rate);
-                self.record_ordered_playback_projection(&accepted);
                 let transport = self.ordered_player_events.transport.clone();
                 let actions = self.playback_coordination.observe_ordered_transport_delta(
                     &transport,
                     &accepted,
                     now_seconds,
                 );
+                if let Err(error) = self.observe_native_seek(&accepted, now_seconds) {
+                    first_error.get_or_insert(error);
+                }
+                self.record_ordered_playback_projection(&accepted);
                 self.apply_ordered_coordination_actions(actions, now_seconds, first_error);
             }
             PlayerEvent::LoadAttemptBound {
@@ -1284,32 +1650,21 @@ where
                     .is_some_and(|binding| binding.media_generation == media_generation);
                 if terminal_is_owned {
                     if outcome == sorotte_player_api::PlayerPhysicalLoadOutcome::Ended
-                        && self
-                            .ordered_player_events
-                            .completion_matches_current_selection(
-                                attempt_id,
-                                media_generation,
-                                &self.session,
-                            )
+                        && let Some(selection) = self.ordered_player_events.completion_selection(
+                            attempt_id,
+                            media_generation,
+                            &self.session,
+                        )
                     {
-                        let (playlist_revision, playlist_index) = self
-                            .session
-                            .current_room_playlist()
-                            .map_or((None, None), |playlist| {
-                                (Some(playlist.revision), playlist.index)
-                            });
-                        let playlist_selection_revision =
-                            self.session.current_room_playlist_selection_revision();
-                        let canonical_playlist_epoch =
-                            self.session.current_room_playlist_canonical_epoch();
                         self.pending_natural_playback_completion =
                             Some(PendingNaturalPlaybackCompletion {
+                                scope: self.session.playback_scope(),
                                 attempt_id: Some(attempt_id),
                                 media_generation: Some(media_generation),
-                                playlist_revision,
-                                playlist_selection_revision,
-                                canonical_playlist_epoch,
-                                playlist_index,
+                                selection,
+                                canonical_playlist_epoch: self
+                                    .session
+                                    .current_room_playlist_canonical_epoch(),
                                 completed_file: self.last_local_file_update.clone(),
                                 terminal_position_seconds: self
                                     .last_local_file_update
@@ -1317,7 +1672,7 @@ where
                                     .and_then(|file| file.duration_seconds)
                                     .filter(|duration| duration.is_finite() && *duration >= 0.0)
                                     .map(|duration| {
-                                        (duration - self.local_playback_offset_seconds).max(0.0)
+                                        (duration - self.local_playback_offset_seconds()).max(0.0)
                                     }),
                             });
                     } else {

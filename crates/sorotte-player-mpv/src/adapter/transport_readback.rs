@@ -22,6 +22,14 @@ pub(super) struct TransportReadbackState {
     last_dispatched_at: Option<Instant>,
     next_property: usize,
     pending: Option<PendingTransportReadback>,
+    end_pause: Option<PendingEndPause>,
+}
+
+// keep-open can publish pause before time-pos, core-idle and eof-reached.
+// A read dispatched before that edge cannot distinguish it from a user pause.
+struct PendingEndPause {
+    attempt: LoadAttemptId,
+    probe: Option<u64>,
 }
 
 struct PendingTransportReadback {
@@ -33,6 +41,58 @@ struct PendingTransportReadback {
 }
 
 impl MpvAdapter {
+    pub(super) fn observe_end_pause(&mut self, paused: bool) {
+        if !paused || self.logical_pause_explicit {
+            self.clear_end_pause();
+            return;
+        }
+        if let Some(attempt) = self.active_load_attempt_id
+            && self.retained_completion_playing_attempt == Some(attempt)
+            && self.observed_state.logical_pause == Some(false)
+            && self.at_finite_endpoint()
+            && self.ipc_client.is_some()
+            && !self.simulation_mode
+        {
+            self.transport_readback.end_pause = Some(PendingEndPause {
+                attempt,
+                probe: None,
+            });
+            self.transport_readback.last_dispatched_at = None;
+        }
+    }
+
+    pub(super) fn awaiting_end_pause(&self) -> bool {
+        self.transport_readback
+            .end_pause
+            .as_ref()
+            .is_some_and(|pause| Some(pause.attempt) == self.active_load_attempt_id)
+    }
+
+    pub(super) fn defer_end_pause_confirmation(&mut self, delta: &mut PlayerTransportDelta) {
+        if !self.awaiting_end_pause()
+            || delta.load_attempt_id != self.active_load_attempt_id
+            || delta.media_generation != self.active_media_generation
+        {
+            return;
+        }
+        if delta.seeking == Some(true)
+            || delta.paused_for_cache == Some(true)
+            || delta.playback_restart_sequence.is_some()
+            || delta.logical_pause == Some(false)
+        {
+            self.clear_end_pause();
+        } else if delta.phase == Some(PlayerTransportPhase::ReadyPaused) {
+            // Keep the physical edge so drift correction cannot undo a real
+            // gesture. Confirm stability only after a negative EOF probe.
+            // An actual terminal consumes this edge as a technical pause.
+            delta.phase = None;
+        }
+    }
+
+    pub(super) fn clear_end_pause(&mut self) {
+        self.transport_readback.end_pause = None;
+    }
+
     pub(super) fn maintain_transport_readback_nonblocking(&mut self) {
         if self.simulation_mode || !self.active_file_loaded {
             return;
@@ -50,9 +110,23 @@ impl MpvAdapter {
             return;
         }
         let index = self.transport_readback.next_property;
+        // Probe the edge first. If a read fails, use the next paused
+        // position slot to retry without starving the other properties.
+        let probe_end_pause = self
+            .transport_readback
+            .end_pause
+            .as_ref()
+            .is_some_and(|pause| {
+                pause.attempt == attempt.id
+                    && (pause.probe.is_none()
+                        || (index.is_multiple_of(2)
+                            && self.observed_state.eof_reached != Some(true)))
+            });
         // Paused mpv often omits position events, including native seeks.
         // Interleave position reads with the unchanged-state heartbeat.
-        let property = if self.paused && index.is_multiple_of(2) {
+        let property = if probe_end_pause {
+            MPV_PROPERTY_EOF_REACHED
+        } else if self.paused && index.is_multiple_of(2) {
             MPV_PROPERTY_TIME_POS
         } else {
             PROPERTIES[(if self.paused { index / 2 } else { index }) % PROPERTIES.len()]
@@ -66,6 +140,12 @@ impl MpvAdapter {
             Ok(Some(command_id)) => {
                 self.transport_readback.last_dispatched_at = Some(now);
                 self.transport_readback.next_property = index.wrapping_add(1);
+                if property == MPV_PROPERTY_EOF_REACHED
+                    && let Some(pause) = &mut self.transport_readback.end_pause
+                    && pause.attempt == attempt_id
+                {
+                    pause.probe = Some(command_id);
+                }
                 self.transport_readback.pending = Some(PendingTransportReadback {
                     command_id,
                     attachment_epoch,
@@ -137,6 +217,20 @@ impl MpvAdapter {
         self.handle_ipc_event(&serde_json::json!({
             "event": "property-change", "name": pending.property, "data": data,
         }));
+        // Only the matching post-edge probe may release this pause. An
+        // actual EOF is published by the existing retained-terminal reducer.
+        if pending.property == MPV_PROPERTY_EOF_REACHED
+            && data.as_bool() == Some(false)
+            && self
+                .transport_readback
+                .end_pause
+                .as_ref()
+                .is_some_and(|pause| {
+                    pause.attempt == pending.attempt_id && pause.probe == Some(command_id)
+                })
+        {
+            self.clear_end_pause();
+        }
         // Phase is inferred from the ordered property state, and must also be
         // available when the consumer has expired its pre-stall observation.
         // EOF remains provisional until the lifecycle reducer confirms it.
@@ -384,6 +478,154 @@ mod tests {
         });
         adapter.complete_transport_readback(1, response.map(|value| (value, Instant::now())));
         assert!(adapter.transport_readback.pending.is_none());
+    }
+
+    fn playing_near_end() -> MpvAdapter {
+        start_at_end(adapter(false))
+    }
+
+    fn start_at_end(mut a: MpvAdapter) -> MpvAdapter {
+        let attempt = a.player_lifecycle.active_attempt().unwrap().id;
+        a.active_load_attempt_id = Some(attempt);
+        a.active_playlist_entry_id = Some(70);
+        a.observed_state.duration_seconds = Some(50.);
+        a.observed_state.position_seconds = Some(49.9);
+        a.observed_state.core_idle = Some(false);
+        a.observed_state.paused_for_cache = Some(false);
+        a.observed_state.seeking = Some(false);
+        a.transport_phase = PlayerTransportPhase::Playing;
+        property(&mut a, MPV_PROPERTY_PAUSE, false);
+        drain(&mut a);
+        a
+    }
+
+    fn property(adapter: &mut MpvAdapter, name: &str, value: bool) {
+        adapter.handle_ipc_event(&json!({"event":"property-change","name":name,"data":value}));
+    }
+
+    fn drain(adapter: &mut MpvAdapter) -> Vec<PlayerEvent> {
+        let mut events = Vec::new();
+        while let Some(batch) = adapter.player_lifecycle.peek_event_batch() {
+            events.extend(batch.events.into_iter().map(|e| e.event));
+            adapter
+                .acknowledge_player_event_batch(batch.acknowledgement_token)
+                .unwrap();
+        }
+        events
+    }
+
+    fn ready_pause(event: &PlayerEvent) -> bool {
+        matches!(event, PlayerEvent::TransportDelta(d) if d.phase == Some(PlayerTransportPhase::ReadyPaused))
+    }
+
+    fn start_probe(a: &mut MpvAdapter) -> u64 {
+        a.maintain_transport_readback_nonblocking();
+        let request = a.transport_readback.pending.as_ref().unwrap();
+        assert_eq!(request.property, MPV_PROPERTY_EOF_REACHED);
+        request.command_id
+    }
+
+    #[test]
+    fn keep_open_pause_and_late_eof_do_not_publish_a_stable_native_pause() {
+        for eof_first in [false, true] {
+            let mut a = playing_near_end();
+            if eof_first {
+                property(&mut a, MPV_PROPERTY_EOF_REACHED, true);
+            }
+            property(&mut a, MPV_PROPERTY_PAUSE, true);
+            let probe = start_probe(&mut a);
+            property(&mut a, MPV_PROPERTY_PAUSE, true);
+            property(&mut a, MPV_PROPERTY_PAUSED_FOR_CACHE, false);
+            let early = drain(&mut a);
+            assert!(early.iter().any(
+                |e| matches!(e, PlayerEvent::TransportDelta(d) if d.logical_pause == Some(true))
+            ));
+            assert!(!early.iter().any(ready_pause));
+            property(&mut a, MPV_PROPERTY_CORE_IDLE, true);
+            a.complete_transport_readback(probe, Some((json!({"data":true}), Instant::now())));
+            let terminal = drain(&mut a);
+            assert!(!terminal.iter().any(ready_pause));
+            assert_eq!(
+                terminal
+                    .iter()
+                    .filter(|e| matches!(
+                        e,
+                        PlayerEvent::LogicalPlaybackTerminal {
+                            outcome: PlayerPhysicalLoadOutcome::Ended,
+                            ..
+                        }
+                    ))
+                    .count(),
+                1
+            );
+            assert!(!a.awaiting_end_pause());
+        }
+    }
+
+    #[test]
+    fn a_genuine_pause_near_the_end_needs_a_fresh_negative_eof_read() {
+        let mut a = playing_near_end();
+        property(&mut a, MPV_PROPERTY_PAUSE, true);
+        // An older heartbeat completing after the pause is insufficient.
+        read_property(
+            &mut a,
+            MPV_PROPERTY_EOF_REACHED,
+            Some(json!({"data":false})),
+        );
+        assert!(!drain(&mut a).iter().any(ready_pause));
+        let id = start_probe(&mut a);
+        property(&mut a, MPV_PROPERTY_CORE_IDLE, true);
+        assert!(!drain(&mut a).iter().any(ready_pause));
+        a.complete_transport_readback(id, Some((json!({"data":false}), Instant::now())));
+        assert!(drain(&mut a).iter().any(ready_pause));
+        assert!(!a.awaiting_end_pause());
+    }
+
+    #[test]
+    fn a_failed_probe_does_not_confirm_the_pause_or_block_a_retry() {
+        let mut a = start_at_end(adapter_with_readback_rejection(false, true));
+        property(&mut a, MPV_PROPERTY_PAUSE, true);
+        for expected in [false, true] {
+            a.force_transport_readback_due_for_test();
+            start_probe(&mut a);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while a.transport_readback.pending.is_some() {
+                a.drain_runtime_lease_events_nonblocking();
+                assert!(Instant::now() < deadline, "EOF probe did not finish");
+                std::thread::yield_now();
+            }
+            assert_eq!(drain(&mut a).iter().any(ready_pause), expected);
+            assert_eq!(a.awaiting_end_pause(), !expected);
+        }
+    }
+
+    #[test]
+    fn a_probe_cannot_confirm_a_later_pause_or_cross_a_seek() {
+        let mut a = playing_near_end();
+        property(&mut a, MPV_PROPERTY_PAUSE, true);
+        let stale = start_probe(&mut a);
+        property(&mut a, MPV_PROPERTY_PAUSE, false);
+        property(&mut a, MPV_PROPERTY_PAUSE, true);
+        a.complete_transport_readback(stale, Some((json!({"data":false}), Instant::now())));
+        assert!(!drain(&mut a).iter().any(ready_pause));
+        assert!(a.awaiting_end_pause());
+        property(&mut a, MPV_PROPERTY_SEEKING, true);
+        assert!(!a.awaiting_end_pause());
+    }
+
+    #[test]
+    fn ordinary_and_explicit_pauses_do_not_wait_for_a_terminal_probe() {
+        for endpoint in [false, true] {
+            let mut a = playing_near_end();
+            if endpoint {
+                a.logical_pause_explicit = true;
+            } else {
+                a.observed_state.position_seconds = Some(12.);
+            }
+            property(&mut a, MPV_PROPERTY_PAUSE, true);
+            assert!(!a.awaiting_end_pause());
+            assert!(drain(&mut a).iter().any(ready_pause));
+        }
     }
 
     #[test]

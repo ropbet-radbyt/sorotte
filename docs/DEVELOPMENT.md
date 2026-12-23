@@ -22,6 +22,7 @@ separates executed validation from pending hosted or native acceptance.
 - `sorotte-player-mpv`: `mpv` JSON IPC adapter
 - `sorotte-cli`: headless client binary
 - `sorotte-gui`: desktop client
+- `sorotte-web`: [browser client, gateway and mixed-player smoke test](WEB.md)
 - `sorotte-compat`: Python Syncplay interop and compatibility support
 - `sorotte-sim`: deterministic simulation helpers
 
@@ -162,6 +163,10 @@ SHA to Node 24 majors: `actions/checkout` v7, `actions/setup-python` v7,
 reviewed major and immutable SHA together, then run the workflow-policy suites
 and actionlint. Do not suppress runtime-deprecation annotations in place of an
 action upgrade.
+
+## Web client checks
+
+Use `python scripts/verify_web.py` for browser changes and shared playback or media matching changes that affect the browser. The first run on a new checkout takes `--setup`. See [the scenario list and diagnostics](WEB.md#automated-verification) for targeted repeats, real YouTube tests and the full workspace run. The suite starts its own servers and leaves the preview on 8090 alone.
 
 ## Real mpv Checks
 

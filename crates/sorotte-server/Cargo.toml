@@ -22,6 +22,7 @@ sha1.workspace = true
 sha2.workspace = true
 sorotte-lifecycle-evidence = { path = "../sorotte-lifecycle-evidence" }
 sorotte-media-match = { path = "../sorotte-media-match" }
+sorotte-player-api = { path = "../sorotte-player-api" }
 sorotte-protocol = { path = "../sorotte-protocol" }
 sorotte-secret = { path = "../sorotte-secret" }
 thiserror.workspace = true
@@ -31,4 +32,3 @@ tokio-rustls.workspace = true
 [dev-dependencies]
 sorotte-client-app = { path = "../sorotte-client-app" }
 sorotte-client-core = { path = "../sorotte-client-core" }
-sorotte-player-api = { path = "../sorotte-player-api" }

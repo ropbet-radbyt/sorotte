@@ -80,9 +80,11 @@ impl ClientSession {
         self.pending_controller_auth_notifications.clear();
         self.pending_user_change_notifications.clear();
         self.model.controller.controlled_room_switch_intent = None;
-        self.model.controller.pending_local_room_switch_target = None;
+        self.model.controller.set_room_switch_target(None);
         self.model.controller.reidentify_intent = None;
         self.model.room.users.clear();
+        self.model.room.file_hosts.clear();
+        self.model.room.file_endpoint_revision = 0;
         self.model.room.participant_status_capabilities.clear();
         self.model.room.list_position_snapshots.clear();
         self.clear_participant_status_views();
@@ -107,7 +109,6 @@ impl ClientSession {
         self.model.playlist.pending_local_change_echoes.clear();
         self.model.playlist.pending_local_index_echoes.clear();
         self.model.playlist.remote_revisions.clear();
-        self.model.playlist.undo_snapshots.clear();
         self.model.playlist.shuffle_nonce = 0;
         self.reset_playlist_index_transition_tracking();
         self.model.playback.local_position = None;
@@ -120,7 +121,6 @@ impl ClientSession {
         self.model
             .playback
             .cache_recovery_waiting_for_post_cache_position = false;
-        self.model.playlist.last_seek_position_before_manual_seek = None;
         self.model.readiness.autoplay_timer_running = false;
         self.model.readiness.autoplay_time_left_seconds =
             self.model.readiness.config.autoplay_delay_seconds;
@@ -271,6 +271,15 @@ impl ClientSession {
             self.apply_state_at(inbound_state.clone(), Some(received_at_seconds));
         }
 
+        let ping = Self::response_ping(&inbound_state, client_latency_calculation, client_rtt);
+        self.with_ignore_counters(StatePayload::new().with_ping(ping))
+    }
+
+    fn response_ping(
+        inbound_state: &ClientStateUpdate,
+        client_latency_calculation: f64,
+        client_rtt: f64,
+    ) -> PingPayload {
         let mut ping = PingPayload::new()
             .with_client_latency_calculation(client_latency_calculation)
             .with_client_rtt(client_rtt);
@@ -283,7 +292,10 @@ impl ClientSession {
             ping = ping.with_latency_calculation(latency_calculation);
         }
 
-        let mut response = StatePayload::new().with_ping(ping);
+        ping
+    }
+
+    fn with_ignore_counters(&mut self, mut response: StatePayload) -> StatePayload {
         if self.model.playback.server_ignoring_on_the_fly != 0
             || self.model.playback.client_ignoring_on_the_fly != 0
         {
@@ -391,13 +403,23 @@ impl ClientSession {
                 intent.base_transport_revision == Some(pending.transport_revision)
                     && intent.paused != pending.paused
             });
-        if pending_transport_evidence_superseded_by_local_intent {
-            // A user command based on this exact canonical revision is newer
-            // than the still-pending player proof for that revision. Waiting
-            // for the superseded pause state would deadlock the new command's
-            // State response forever.
-            self.pending_playstate_transport_evidence = None;
-        }
+        // A newer Play/Pause supersedes the pending pause proof. Waiting
+        // for that proof would deadlock the command. Keep an unconfirmed
+        // seek's room trajectory so a late pre-seek timestamp cannot be
+        // inferred as a second seek.
+        let seek_anchor = if pending_transport_evidence_superseded_by_local_intent {
+            self.pending_playstate_transport_evidence
+                .take()
+                .filter(|pending| self.room() == Some(pending.room.as_str()))
+                .filter(|pending| current_transport_revision == Some(pending.transport_revision))
+                .and_then(|pending| pending.seek_position_seconds)
+                .and_then(|_| {
+                    self.current_room_playstate_at(received_at_seconds)?
+                        .position
+                })
+        } else {
+            None
+        };
         let pending_transport_evidence_satisfied = self
             .pending_playstate_transport_evidence
             .as_ref()
@@ -494,6 +516,9 @@ impl ClientSession {
             let reconciled_local_position = initial_remote_baseline
                 .as_ref()
                 .and_then(|playstate| playstate.position)
+                // Pause freezes the playing trajectory. On Play, pass
+                // observed progress to the shared resume rule below.
+                .or(seek_anchor.filter(|_| canonical_paused == Some(false)))
                 .unwrap_or(local_position);
             let reconciled_local_paused = initial_remote_baseline
                 .as_ref()
@@ -516,8 +541,16 @@ impl ClientSession {
                 received_at_seconds,
             );
 
+            let pause = local_pause_mutation_intent.map(|intent| intent.paused);
+            let replay = self.play_restarts_selection(pause);
+            let seeked = replay || (seeked && seek_anchor.is_none());
+            let position = if replay {
+                0.
+            } else {
+                self.transport_command_position(reconciled_local_position, pause, seeked)
+            };
             let mut playstate = PlaystatePayload::new()
-                .with_position(reconciled_local_position)
+                .with_position(position)
                 .with_paused(reconciled_local_paused);
             if seeked {
                 playstate = playstate.with_do_seek(true);
@@ -549,42 +582,22 @@ impl ClientSession {
         self.model.playback.local_position = Some(local_position);
         self.model.playback.local_paused = Some(local_paused);
 
-        let mut ping = PingPayload::new()
-            .with_client_latency_calculation(client_latency_calculation)
-            .with_client_rtt(client_rtt);
-        if let Some(latency_calculation) = inbound_state
-            .ping
-            .as_ref()
-            .and_then(|ping| ping.latency_calculation)
-            && latency_calculation != 0.0
-        {
-            ping = ping.with_latency_calculation(latency_calculation);
-        }
-        response.ping = Some(ping);
+        response.ping = Some(Self::response_ping(
+            &inbound_state,
+            client_latency_calculation,
+            client_rtt,
+        ));
 
         if state_change {
-            self.model.playback.client_ignoring_on_the_fly = self
-                .model
-                .playback
-                .client_ignoring_on_the_fly
-                .saturating_add(1);
+            self.advance_local_transport_counter();
         }
+        self.with_ignore_counters(response)
+    }
 
-        if self.model.playback.server_ignoring_on_the_fly != 0
-            || self.model.playback.client_ignoring_on_the_fly != 0
-        {
-            let mut ignore = IgnoringOnTheFlyPayload::new();
-            if self.model.playback.server_ignoring_on_the_fly != 0 {
-                ignore = ignore.with_server(self.model.playback.server_ignoring_on_the_fly);
-                self.model.playback.server_ignoring_on_the_fly = 0;
-            }
-            if self.model.playback.client_ignoring_on_the_fly != 0 {
-                ignore = ignore.with_client(self.model.playback.client_ignoring_on_the_fly);
-            }
-            response.ignoring_on_the_fly = Some(ignore);
-        }
-
-        response
+    pub(super) fn advance_local_transport_counter(&mut self) -> u32 {
+        let counter = &mut self.model.playback.client_ignoring_on_the_fly;
+        *counter = counter.saturating_add(1);
+        *counter
     }
 
     fn stage_pending_playstate_transport_evidence(

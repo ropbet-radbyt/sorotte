@@ -53,6 +53,7 @@ struct DuplexObservations {
     raw_writes: Vec<String>,
     read_chunks: Vec<(u64, usize)>,
     released_through_request_id: u64,
+    withheld_at_deadline: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -208,27 +209,22 @@ impl DuplexFaultTransport {
 
     fn wait_until_released(&self, request_id: u64, deadline: Instant) -> io::Result<()> {
         let (mutex, changed) = &*self.shared;
-        let mut observations = mutex
+        let observations = mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while observations.released_through_request_id < request_id {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "duplex peer withheld its response until the command deadline",
-                ));
-            }
-            let waited = changed
-                .wait_timeout(observations, remaining)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            observations = waited.0;
-            if waited.1.timed_out() && observations.released_through_request_id < request_id {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "duplex peer withheld its response until the command deadline",
-                ));
-            }
+        let (mut observations, _) = changed
+            .wait_timeout_while(
+                observations,
+                deadline.saturating_duration_since(Instant::now()),
+                |seen| seen.released_through_request_id < request_id,
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if observations.released_through_request_id < request_id {
+            observations.withheld_at_deadline = Some(request_id);
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "duplex peer withheld its response until the command deadline",
+            ));
         }
         Ok(())
     }
@@ -566,6 +562,10 @@ fn duplex_fault_histories_match_independent_correlation_and_terminal_model() {
     assert_eq!(transitions, 1_029);
 }
 
+// The command budget starts before the IPC worker runs. Give both delayed
+// peers time to receive the request even on a busy Windows test runner.
+const DELAYED_RESPONSE_TIMEOUT: Duration = Duration::from_millis(250);
+
 #[test]
 fn delayed_duplex_response_preserves_event_completion_order_and_at_most_once_delivery() {
     let (transport, handle) = DuplexFaultTransport::new([
@@ -573,7 +573,7 @@ fn delayed_duplex_response_preserves_event_completion_order_and_at_most_once_del
         DuplexFaultAction::CoalescedSuccess,
     ]);
     let mut client =
-        MpvJsonIpcClient::new_with_command_timeout(Box::new(transport), Duration::from_millis(250));
+        MpvJsonIpcClient::new_with_command_timeout(Box::new(transport), DELAYED_RESPONSE_TIMEOUT);
     client.take_connection_events();
 
     assert_eq!(
@@ -657,7 +657,7 @@ fn delayed_duplex_response_preserves_event_completion_order_and_at_most_once_del
 
 #[test]
 fn withheld_duplex_response_times_out_once_and_terminally_fences_later_writes() {
-    let command_timeout = Duration::from_millis(30);
+    let command_timeout = DELAYED_RESPONSE_TIMEOUT;
     let (transport, handle) = DuplexFaultTransport::new([DuplexFaultAction::DelayedSuccess]);
     let mut client =
         MpvJsonIpcClient::new_with_command_timeout(Box::new(transport), command_timeout);
@@ -694,13 +694,22 @@ fn withheld_duplex_response_times_out_once_and_terminally_fences_later_writes() 
         1
     );
 
+    // Timing out in the worker queue would also disconnect the client.
+    // Require proof that this exact command reached the response wait.
+    let first = handle.snapshot();
+    assert_eq!(
+        first.writes,
+        [json!({"request_id": 1, "command": ["get_property", "dropped-response"]})]
+    );
+    assert_eq!(first.withheld_at_deadline, Some(1));
+
     let fast_fail_started = Instant::now();
     let next_error = client
         .get_property("must-not-write")
         .expect_err("a timed-out connection must remain terminal");
     assert!(next_error.contains("not connected"), "{next_error}");
     assert!(fast_fail_started.elapsed() < Duration::from_millis(100));
-    assert_eq!(handle.snapshot().writes.len(), 1);
+    assert_eq!(handle.snapshot().writes, first.writes);
     assert!(
         client.take_connection_events().is_empty(),
         "terminal reuse must not duplicate the timeout or disconnect"

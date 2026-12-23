@@ -1460,6 +1460,85 @@ fn v2_pause_ownership_requires_an_accepted_indirect_pause_in_either_message_orde
 }
 
 #[test]
+fn an_early_revisioned_seek_waits_for_its_matching_intent_and_keeps_its_receipt() {
+    for intervening_pause in [false, true] {
+        let mut runtime = ServerRuntime::default();
+        runtime.set_time_now_override_seconds(Some(100.));
+        for peer in ["alice", "bob"] {
+            runtime
+                .handle_line(peer, &readiness_hello(peer, "room"))
+                .unwrap();
+            acknowledge_forced_state(&mut runtime, peer);
+        }
+        let epoch = runtime.room_readiness["room"].participants["alice"]
+            .record
+            .membership_epoch;
+        runtime.room_playback_state_mut("room").position = 50.;
+        let revision = runtime
+            .transport_authority_revision_for_room("room")
+            .unwrap();
+        runtime.claim_user_pause_ownership("room", "alice");
+        assert_eq!(
+            runtime.transport_authority_revision_for_room("room"),
+            Some(revision)
+        );
+        runtime.seed_client_playback_state("alice", Some(50.), 100.);
+        let seek = serde_json::json!({"State":{
+            "playstate":{"position":0., "doSeek":true, "paused":false, "sorotteTransportRevision":revision},
+            "ignoringOnTheFly":{"client":7}
+        }});
+        runtime
+            .handle_line_fanout("alice", &seek.to_string())
+            .unwrap();
+        assert!(runtime.room_playback_state("room").paused);
+        assert_eq!(runtime.client_playback_states["alice"].position, Some(50.));
+        if intervening_pause {
+            runtime.claim_user_pause_ownership("room", "bob");
+        }
+        let reply = send_intent_with_source(
+            &mut runtime,
+            "alice",
+            "replay",
+            1,
+            epoch,
+            UserReadinessIntent::Ready,
+            UserReadinessMutationSource::IndirectPlayer {
+                action: PlayerReadinessAction::Play,
+                surface: PlayerInteractionSurface::SorottePlaybackControl,
+            },
+        );
+        let clock = runtime.room_playback_state("room");
+        assert_eq!(clock.paused, intervening_pause);
+        if intervening_pause {
+            assert_eq!(clock.position, 50.);
+            continue;
+        }
+        assert_eq!(clock.position, 0.);
+        for peer in ["alice", "bob"] {
+            let states = reply
+                .iter()
+                .filter(|line| line.client_id == peer)
+                .map(|line| serde_json::from_str::<serde_json::Value>(&line.line).unwrap())
+                .filter(|msg| msg["State"]["playstate"]["doSeek"] == true)
+                .collect::<Vec<_>>();
+            assert_eq!(states.len(), 1);
+            let state = &states[0]["State"];
+            let sample = &state["playstate"];
+            assert_eq!(sample["position"], 0.);
+            assert_eq!(sample["paused"], false);
+            if peer == "alice" {
+                assert_eq!(state["ignoringOnTheFly"]["client"], 7);
+                assert_eq!(sample["sorotteAcceptedTransportBase"], revision);
+                assert_eq!(sample["sorotteAcceptedSeek"], 0.);
+            } else {
+                assert!(sample["sorotteAcceptedTransportBase"].is_null());
+                assert!(sample["sorotteAcceptedSeek"].is_null());
+            }
+        }
+    }
+}
+
+#[test]
 fn v2_play_transport_requires_matching_indirect_play_in_either_message_order() {
     let play_source = UserReadinessMutationSource::IndirectPlayer {
         action: PlayerReadinessAction::Play,
@@ -4092,4 +4171,98 @@ fn terminal_failure_preserves_intent_and_recovery_does_not_override_later_not_re
     assert!(!recovered.room_ready);
     assert!(!recovered.start_eligible);
     assert!(runtime.room_playback_state("room").paused);
+}
+
+#[test]
+fn explicit_non_playing_remote_does_not_veto_an_all_eligible_start() {
+    for late in [false, true] {
+        let mut runtime = ServerRuntime::default();
+        runtime
+            .handle_line("player", &readiness_hello("alice", "room"))
+            .unwrap();
+        let epoch = runtime.room_readiness["room"].participants["alice"]
+            .record
+            .membership_epoch;
+        send_intent(
+            &mut runtime,
+            "player",
+            "alice-ready",
+            1,
+            epoch,
+            UserReadinessIntent::Ready,
+        );
+        if late {
+            start_barrier(&mut runtime, "player");
+        }
+        runtime.handle_line("remote", r#"{"Hello":{"username":"remote","room":{"name":"room"},"version":"1.7.5","features":{"sorotteReadinessV2":true,"sorotteRemoteOnly":true}}}"#).unwrap();
+        if !late {
+            start_barrier(&mut runtime, "player");
+        }
+        for id in ["remote", "player"] {
+            let snapshot = runtime.forced_state_sync_message_for_client(id, 0., true, false, None);
+            assert_eq!(
+                serde_json::to_value(snapshot).unwrap()["State"]["playstate"]["sorottePreparing"]
+                    .as_bool(),
+                (id == "remote").then_some(true)
+            );
+        }
+        let member = &runtime.room_readiness["room"].participants["remote"].record;
+        assert_eq!(member.participation_role, StartParticipationRole::Spectator);
+        assert!(!member.start_eligible);
+        assert!(
+            runtime.room_playback_barriers["room"]
+                .excluded_unsupported_clients
+                .is_empty()
+        );
+        send_technical(
+            &mut runtime,
+            "player",
+            unscoped_technical_report(1, TechnicalPlayabilityPhase::Playable),
+        );
+        send_barrier_ready(&mut runtime, "player", 1, true);
+        assert_eq!(
+            runtime.room_playback_barriers["room"].phase,
+            PlaybackBarrierPhase::Committed
+        );
+    }
+}
+
+#[test]
+fn remote_can_answer_a_pending_decision_without_becoming_a_player() {
+    let (mut runtime, _) = awaiting_controller_decision_runtime("decision", true);
+    runtime.handle_line_fanout("phone", r#"{"Hello":{"username":"phone","version":"1.7.5","room":{"name":"decision"},"features":{"sharedPlaylists":true,"sorotteReadinessV2":true,"sorotteRemoteOnly":true}}}"#).unwrap();
+    acknowledge_forced_state(&mut runtime, "phone");
+    assert!(
+        !runtime.room_playback_barriers["decision"]
+            .participants
+            .contains_key("phone")
+    );
+    let tick = runtime
+        .periodic_state_sync_message_for_client_at("phone", 0., true, None, 102.)
+        .unwrap();
+    assert!(
+        serde_json::to_string(&tick)
+            .unwrap()
+            .contains("sorotteAwaitingDecision")
+    );
+    let epoch = runtime.room_readiness["decision"].participants["phone"]
+        .record
+        .membership_epoch;
+    send_intent_with_source(
+        &mut runtime,
+        "phone",
+        "stay",
+        1,
+        epoch,
+        UserReadinessIntent::NotReady,
+        UserReadinessMutationSource::IndirectPlayer {
+            action: PlayerReadinessAction::Pause,
+            surface: PlayerInteractionSurface::SorottePlaybackControl,
+        },
+    );
+    assert_eq!(
+        runtime.room_playback_barriers["decision"].phase,
+        PlaybackBarrierPhase::Degraded
+    );
+    assert!(runtime.room_playback_state("decision").paused);
 }

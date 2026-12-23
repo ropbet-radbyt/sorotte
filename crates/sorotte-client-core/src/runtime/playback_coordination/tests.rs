@@ -22,6 +22,7 @@ use std::time::Duration;
 mod native_pause_regressions;
 mod playback_status_regressions;
 mod readiness_selection;
+mod rejoin;
 mod seek_echo_tests;
 mod terminal_sync_races;
 
@@ -117,6 +118,7 @@ fn participant_status_accepted_barrier_fixture() -> (RuntimePlaybackCoordination
         )
         .media_generation;
     coordination.barrier.accepted_barrier = Some(PlaybackBarrierOperation {
+        playlist_start: None,
         local_media_generation,
         load_intent: MediaLoadIntent::NewPlayback,
         include_start_barrier: true,
@@ -627,6 +629,8 @@ fn participant_status_adopted_generation_requires_matching_logical_media() {
         0.0,
     );
     coordination.desired_fingerprint = Some(RoomDesiredFingerprint {
+        selection_held: false,
+        offset_held: false,
         paused: false,
         position_seconds: 0.0,
         do_seek: false,
@@ -2664,6 +2668,7 @@ fn has_pause_play_or_seek(actions: &[PlaybackCoordinatorAction]) -> bool {
 
 #[derive(Default)]
 struct CoordinatedTestPlayer {
+    retained_frame: Option<(PlayerAttachmentEpoch, LoadAttemptId, PlayerMediaGeneration)>,
     ordered_batches: VecDeque<PlayerEventBatch>,
     acknowledged_batches: Vec<PlayerEventAcknowledgementToken>,
     scripted_sequence: u64,
@@ -2748,6 +2753,12 @@ impl CoordinatedTestPlayer {
 }
 
 impl PlayerAdapter for CoordinatedTestPlayer {
+    fn retained_end_frame(
+        &self,
+    ) -> Option<(PlayerAttachmentEpoch, LoadAttemptId, PlayerMediaGeneration)> {
+        self.retained_frame
+    }
+
     fn name(&self) -> &'static str {
         "coordinated-test-player"
     }
@@ -4317,23 +4328,603 @@ fn rejected_local_offset_seek_retains_pending_natural_completion() {
 }
 
 #[test]
+fn legacy_players_discard_unrelated_or_premature_ends_without_a_clock_guard() {
+    for (name, duration) in [("different.mkv", 240.), ("episode1.mkv", 233.)] {
+        let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
+        runtime
+            .observe_external_player_end_of_file(
+                LocalFileUpdate::new(name).with_duration_seconds(duration),
+                Some(duration),
+                unix_wall_clock_time_seconds(),
+            )
+            .unwrap();
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        assert!(!runtime.has_pending_natural_playback_completion());
+        assert!(runtime.control().outbound_messages().is_empty());
+        assert_eq!(
+            runtime.session().current_room_playlist().unwrap().index,
+            Some(0)
+        );
+    }
+}
+
+#[test]
+fn a_load_before_readiness_can_bind_only_its_first_membership_while_active() {
+    for mode in [
+        "first",
+        "new-epoch",
+        "reconnect",
+        "room",
+        "replay",
+        "already-ended",
+        "wrong-file",
+    ] {
+        let mut r = natural_completion_eof_race_runtime();
+        let crate::ConnectionPhase::Active(caps) = &mut r.session.model.connection.phase else {
+            unreachable!()
+        };
+        caps.playlist_completion = true;
+        caps.readiness_v2 = true;
+        let frame = Some((
+            PlayerAttachmentEpoch::new(1),
+            LoadAttemptId::new(1),
+            PlayerMediaGeneration::new(1),
+        ));
+        let name = if mode == "wrong-file" {
+            "other.mkv"
+        } else {
+            "episode.mkv"
+        };
+        r.last_local_file_update = Some(LocalFileUpdate::new(name).with_duration_seconds(240.));
+        assert_eq!(r.session.local_membership_epoch(), None);
+        assert!(!r.confirm_initial_playlist_selection_for_current_player());
+        match mode {
+            "reconnect" => r.begin_protocol_connection_generation(),
+            "room" => {
+                for room in ["other", "room1"] {
+                    r.session_mut()
+                        .apply_message_json(
+                            &serde_json::json!({"Set":{"room":{"name":room}}}).to_string(),
+                        )
+                        .unwrap();
+                    assert_eq!(r.session.room(), Some(room));
+                }
+            }
+            "replay" => r.session.model.playlist.playback_reset_generation += 1,
+            "already-ended" => r.player.retained_frame = frame,
+            _ => (),
+        }
+        r.session.model.readiness.canonical_snapshot = readiness_v2_session(1, 73, 0)
+            .model
+            .readiness
+            .canonical_snapshot;
+        assert_eq!(r.session.local_membership_epoch(), Some(73));
+        assert_eq!(
+            r.confirm_initial_playlist_selection_for_current_player(),
+            matches!(mode, "first" | "new-epoch"),
+            "{mode}"
+        );
+        if mode == "new-epoch" {
+            r.session.model.readiness.canonical_snapshot = readiness_v2_session(1, 74, 0)
+                .model
+                .readiness
+                .canonical_snapshot;
+        }
+        assert!(
+            !r.confirm_initial_playlist_selection_for_current_player(),
+            "{mode}"
+        );
+        r.player.retained_frame = frame;
+        r.session_mut().apply_message_json(r#"{"State":{"playstate":{"position":242,"paused":false,"sorotteTransportRevision":9}}}"#).unwrap();
+        assert_eq!(
+            r.run_advance_playlist_after_natural_completion().unwrap(),
+            mode == "first",
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn a_retained_frame_is_revalidated_at_the_room_end_and_consumed_once() {
+    for mode in [
+        "current",
+        "zero",
+        "shorter",
+        "negative",
+        "paused-zero",
+        "rewind-zero",
+        "early",
+        "paused",
+        "longer",
+        "seek",
+        "offset",
+        "moved",
+        "missing",
+        "wrong-file",
+        "rejoined",
+        "attachment",
+        "attempt",
+        "generation",
+        "revoked",
+        "reset",
+        "legacy",
+        "gap",
+    ] {
+        let mut runtime = natural_completion_eof_race_runtime();
+        let crate::ConnectionPhase::Active(caps) = &mut runtime.session.model.connection.phase
+        else {
+            unreachable!()
+        };
+        caps.playlist_completion = mode != "legacy";
+        let epoch = PlayerAttachmentEpoch::new(1);
+        let attempt = LoadAttemptId::new(1);
+        let generation = PlayerMediaGeneration::new(1);
+        let name = if mode == "wrong-file" {
+            "other.mkv"
+        } else {
+            "episode.mkv"
+        };
+        runtime.last_local_file_update =
+            Some(LocalFileUpdate::new(name).with_duration_seconds(240.));
+        runtime.playback_coordination.local_offset_seconds = match mode {
+            "zero" | "shorter" | "paused-zero" | "rewind-zero" => 0.,
+            "negative" => -2.,
+            _ => 8.,
+        };
+        runtime.player.retained_frame = Some((epoch, attempt, generation));
+        let state = |p, paused, revision| {
+            serde_json::json!({"State": {"playstate": {
+                "position": p, "paused": paused, "sorotteTransportRevision": revision
+            }}})
+            .to_string()
+        };
+        runtime
+            .session_mut()
+            .apply_message_json(&state(236., true, 7))
+            .unwrap();
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        runtime
+            .session_mut()
+            .apply_message_json(&state(236., false, 8))
+            .unwrap();
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        assert!(!runtime.has_pending_natural_playback_completion());
+        let position = match mode {
+            "early" => 238.,
+            "seek" | "rewind-zero" => 12.,
+            "shorter" | "negative" => 242.,
+            _ => 240.,
+        };
+        runtime
+            .session_mut()
+            .apply_message_json(&state(
+                position,
+                matches!(mode, "paused" | "paused-zero"),
+                9,
+            ))
+            .unwrap();
+        match mode {
+            "longer" => {
+                let update = serde_json::json!({"Set": {"user": {"bob": {
+                    "room": {"name": "room1"},
+                    "file": {"name": "episode.mkv", "duration": 270}
+                }}}});
+                runtime
+                    .session_mut()
+                    .apply_message_json(&update.to_string())
+                    .unwrap();
+            }
+            "moved" => {
+                let update = serde_json::json!({"Set": {"playlistIndex": {
+                    "index": 1, "user": "bob", "sorottePlaylistEpoch": 5
+                }}});
+                runtime
+                    .session_mut()
+                    .apply_message_json(&update.to_string())
+                    .unwrap();
+            }
+            "rejoined" => {
+                runtime.session.model.readiness.canonical_snapshot = readiness_v2_session(1, 73, 0)
+                    .model
+                    .readiness
+                    .canonical_snapshot;
+                assert_eq!(runtime.session.local_membership_epoch(), Some(73));
+            }
+            "offset" => runtime.playback_coordination.local_offset_seconds = -2.,
+            "missing" => runtime.player.retained_frame = None,
+            "attachment" => {
+                runtime.player.retained_frame =
+                    Some((PlayerAttachmentEpoch::new(2), attempt, generation));
+            }
+            "attempt" => {
+                runtime.player.retained_frame = Some((epoch, LoadAttemptId::new(2), generation));
+            }
+            "generation" => {
+                runtime.player.retained_frame =
+                    Some((epoch, attempt, PlayerMediaGeneration::new(2)));
+            }
+            "revoked" => runtime
+                .ordered_player_events
+                .revoke_logical_ownership(attempt, generation),
+            "reset" => runtime.session.model.playlist.playback_reset_generation += 1,
+            "gap" => runtime.playback_coordination.awaiting_ordered_snapshot = true,
+            _ => (),
+        }
+        let completed = matches!(mode, "current" | "zero" | "shorter" | "negative");
+        assert_eq!(
+            runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap(),
+            completed,
+            "{mode}"
+        );
+        assert_eq!(
+            runtime.session.submitted_playback_end(),
+            completed.then_some(240.)
+        );
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn scoped_native_eof_waits_for_room_time_and_rechecks_a_late_copy_or_seek() {
+    for (index, name) in [(0, "episode1.mkv"), (2, "episode3.mkv")] {
+        for mode in [
+            "offset", "longer", "seek", "pause", "raise", "same", "lower",
+        ] {
+            let mut runtime = natural_completion_playlist_runtime(index, name);
+            let crate::ConnectionPhase::Active(caps) = &mut runtime.session.model.connection.phase
+            else {
+                unreachable!()
+            };
+            caps.playlist_completion = true;
+            runtime.playback_coordination.local_offset_seconds = 10.;
+            let clock = |position, revision| {
+                serde_json::json!({"State":{"playstate":{
+                "position":position,"paused":false,"doSeek":revision!=7,"sorotteTransportRevision":revision}}}).to_string()
+            };
+            runtime
+                .session_mut()
+                .apply_message_json(&clock(230., 7))
+                .unwrap();
+            runtime
+                .observe_external_player_end_of_file(
+                    LocalFileUpdate::new(name).with_duration_seconds(240.),
+                    Some(230.),
+                    unix_wall_clock_time_seconds(),
+                )
+                .unwrap();
+            assert!(
+                !runtime
+                    .run_advance_playlist_after_natural_completion()
+                    .unwrap()
+            );
+            assert!(runtime.has_pending_natural_playback_completion());
+            if matches!(mode, "raise" | "same" | "lower") {
+                // Lowering an offset to exactly the physical boundary
+                // still leaves the same attempt at EOF.
+                for offset in match mode {
+                    "raise" => [12., 15.],
+                    "same" => [10., 10.],
+                    _ => [15., 10.],
+                } {
+                    let changed = runtime.local_playback_offset_seconds() != offset;
+                    assert_eq!(
+                        runtime
+                            .set_local_playback_offset_seconds(
+                                offset,
+                                unix_wall_clock_time_seconds()
+                            )
+                            .unwrap(),
+                        changed
+                    );
+                    assert_eq!(runtime.local_playback_offset_seconds(), offset);
+                    assert!(runtime.has_pending_natural_playback_completion());
+                    assert!(
+                        !runtime
+                            .player
+                            .commands
+                            .iter()
+                            .any(|action| matches!(action, PlayerCommand::SetPosition(_)))
+                    );
+                }
+            }
+            let mut boundary = 240.;
+            if mode == "longer" {
+                boundary = 246.;
+                let frame = serde_json::json!({"Set":{"user":{"bob":{"room":{"name":"room1"},"file":{"name":name,"duration":boundary}}}}});
+                runtime
+                    .session_mut()
+                    .apply_message_json(&frame.to_string())
+                    .unwrap();
+                runtime
+                    .session_mut()
+                    .apply_message_json(&clock(240., 7))
+                    .unwrap();
+                assert!(
+                    !runtime
+                        .run_advance_playlist_after_natural_completion()
+                        .unwrap()
+                );
+                assert!(runtime.has_pending_natural_playback_completion());
+            }
+            assert!(runtime.control().outbound_messages().is_empty());
+            if mode == "pause" {
+                let pause = serde_json::json!({"State":{"playstate":{"position":230.,"paused":true,"sorotteTransportRevision":7}}});
+                runtime
+                    .session_mut()
+                    .apply_message_json(&pause.to_string())
+                    .unwrap();
+                assert!(
+                    !runtime
+                        .run_advance_playlist_after_natural_completion()
+                        .unwrap()
+                );
+                assert!(runtime.has_pending_natural_playback_completion());
+                assert!(runtime.control().outbound_messages().is_empty());
+            }
+            let revision = if mode == "seek" { 8 } else { 7 };
+            runtime
+                .session_mut()
+                .apply_message_json(&clock(boundary, revision))
+                .unwrap();
+            assert!(
+                runtime
+                    .run_advance_playlist_after_natural_completion()
+                    .unwrap()
+            );
+            assert!(!runtime.has_pending_natural_playback_completion());
+            assert!(
+                !runtime
+                    .run_advance_playlist_after_natural_completion()
+                    .unwrap()
+            );
+            let messages = runtime.control().outbound_messages();
+            {
+                let frame = serde_json::to_value(&messages[0]).unwrap();
+                let position = if index == 0 {
+                    &frame["Set"]["playlistIndex"]["sorottePlaylistCompletion"]["endPosition"]
+                } else {
+                    &frame["State"]["playstate"]["position"]
+                };
+                assert_eq!(*position, boundary, "{frame}");
+            }
+        }
+    }
+}
+
+#[test]
+fn scoped_native_end_between_list_and_index_waits_for_the_confirmed_occurrence() {
+    for (selected, before_list) in [(0, true), (1, true), (0, false), (1, false)] {
+        let mut runtime = natural_completion_eof_race_runtime();
+        let crate::ConnectionPhase::Active(caps) = &mut runtime.session.model.connection.phase
+        else {
+            unreachable!()
+        };
+        caps.playlist_completion = true;
+        runtime.last_local_file_update =
+            Some(LocalFileUpdate::new("episode.mkv").with_duration_seconds(240.));
+        runtime.session_mut().apply_message_json(
+            r#"{"State":{"playstate":{"position":240,"paused":false,"sorotteTransportRevision":7}}}"#,
+        ).unwrap();
+        let epoch = PlayerAttachmentEpoch::new(1);
+        runtime.player.ordered_batches.push_back(ordered_batch(
+            epoch,
+            2,
+            2,
+            None,
+            vec![SequencedPlayerEvent {
+                order: PlayerEventOrder::new(epoch, 2),
+                event: PlayerEvent::LogicalPlaybackTerminal {
+                    attempt_id: LoadAttemptId::new(1),
+                    media_generation: PlayerMediaGeneration::new(1),
+                    outcome: PlayerPhysicalLoadOutcome::Ended,
+                },
+            }],
+            Vec::new(),
+        ));
+        if before_list {
+            runtime.drain_player_transport_coordination(2.).unwrap();
+        }
+        runtime.session_mut().apply_message_json(
+            r#"{"Set":{"playlistChange":{"files":["episode2.mkv","episode.mkv","episode3.mkv"],"user":"bob","sorottePlaylistEpoch":5}}}"#,
+        ).unwrap();
+        if !before_list {
+            runtime.drain_player_transport_coordination(2.).unwrap();
+        }
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        assert!(runtime.has_pending_natural_playback_completion());
+        assert!(runtime.control().outbound_messages().is_empty());
+        let index = serde_json::json!({"Set":{"playlistIndex":{
+            "index":selected,"user":"bob","sorottePlaylistEpoch":5
+        }}});
+        runtime
+            .session_mut()
+            .apply_message_json(&index.to_string())
+            .unwrap();
+        assert_eq!(
+            runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap(),
+            selected == 1
+        );
+        assert!(!runtime.has_pending_natural_playback_completion());
+        let messages = runtime.control().outbound_messages();
+        if selected == 1 {
+            let frame = serde_json::to_value(&messages[0]).unwrap();
+            assert_eq!(frame["Set"]["playlistIndex"]["index"], 2);
+            assert_eq!(
+                frame["Set"]["playlistIndex"]["sorotteExpectedPlaylistEpoch"],
+                5
+            );
+        } else {
+            assert!(messages.is_empty());
+        }
+    }
+}
+
+#[test]
+fn conditional_native_finish_waits_for_confirmation_and_retries_only_the_retained_occurrence() {
+    for mode in [
+        "append",
+        "remove",
+        "wrong-receipt",
+        "replay",
+        "member",
+        "withdraw",
+    ] {
+        let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
+        let crate::ConnectionPhase::Active(caps) = &mut runtime.session.model.connection.phase
+        else {
+            unreachable!()
+        };
+        caps.playlist_completion = true;
+        let playlist = |files: &[&str], epoch| {
+            serde_json::json!({"Set":{"playlistChange":{
+                "files":files,"user":"bob","sorottePlaylistEpoch":epoch
+            }}})
+            .to_string()
+        };
+        if mode == "append" {
+            runtime
+                .session_mut()
+                .apply_message_json(&playlist(&["episode1.mkv"], 3))
+                .unwrap();
+        }
+        let clock = |revision| {
+            serde_json::json!({"State":{"playstate":{
+                "position":240., "paused":false, "sorotteTransportRevision":revision
+            }}})
+            .to_string()
+        };
+        runtime.session_mut().apply_message_json(&clock(7)).unwrap();
+        runtime
+            .observe_external_player_end_of_file(
+                LocalFileUpdate::new("episode1.mkv").with_duration_seconds(240.),
+                Some(240.),
+                unix_wall_clock_time_seconds(),
+            )
+            .unwrap();
+        assert!(
+            runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        assert_eq!(
+            runtime.session().current_room_playlist().unwrap().index,
+            Some(0)
+        );
+        assert_eq!(runtime.session().submitted_playback_end(), Some(240.));
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        if mode == "replay" {
+            runtime.session_mut().apply_message_json(r#"{"Set":{"playlistIndex":{"index":0,"user":"bob","sorottePlaylistEpoch":4}}}"#).unwrap();
+        } else {
+            let mut files = vec!["episode1.mkv"];
+            if mode == "append" {
+                files.push("episode2.mkv");
+            }
+            runtime
+                .session_mut()
+                .apply_message_json(&playlist(&files, 4))
+                .unwrap();
+            let revision = if mode == "wrong-receipt" { 6 } else { 7 };
+            let retry = serde_json::json!({"Set":{"playlistIndex":{
+                "index":0,"user":"room1","sorottePlaylistEpoch":4,
+                "sorotteCompletionRetry":{"previousRevision":revision,"transportRevision":8}
+            }}});
+            runtime
+                .session_mut()
+                .apply_message_json(&retry.to_string())
+                .unwrap();
+            if mode == "member" {
+                runtime
+                    .pending_natural_playback_completion
+                    .as_mut()
+                    .unwrap()
+                    .scope
+                    .as_mut()
+                    .unwrap()
+                    .membership_epoch = Some(30);
+            }
+            if mode == "withdraw" {
+                runtime.invalidate_pending_natural_playback_completion();
+            }
+        }
+        // The index alone cannot authorize a request using the prior clock.
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        runtime.session_mut().apply_message_json(&clock(8)).unwrap();
+        let retained = matches!(mode, "append" | "remove");
+        assert_eq!(
+            runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap(),
+            retained,
+            "{mode}"
+        );
+        assert!(
+            !runtime
+                .run_advance_playlist_after_natural_completion()
+                .unwrap()
+        );
+        let sent = runtime.control().outbound_messages();
+        assert_eq!(sent.len(), 1 + usize::from(retained));
+        if retained {
+            let request = serde_json::to_value(&sent[1]).unwrap();
+            let scope = if mode == "append" {
+                assert_eq!(
+                    request["Set"]["playlistIndex"]["sorotteExpectedPlaylistEpoch"],
+                    4
+                );
+                &request["Set"]["playlistIndex"]["sorottePlaylistCompletion"]
+            } else {
+                assert_eq!(request["State"]["playstate"]["position"], 240.);
+                &request["State"]["playstate"]["sorottePlaylistCompletion"]
+            };
+            assert_eq!(scope["transportRevision"], 8);
+        }
+    }
+}
+
+#[test]
 fn natural_completion_advances_once_only_while_completed_file_is_canonical() {
     let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the selected playlist should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch,
-        playlist_index,
         completed_file: Some(
             LocalFileUpdate::new("episode1.mkv").with_path("C:/library/show/episode1.mkv"),
         ),
@@ -4378,24 +4969,18 @@ fn natural_completion_retains_legacy_unconditional_index_compatibility_without_e
         .session_mut()
         .apply_message_json(r#"{"Set":{"playlistIndex":{"index":0,"user":"alice"}}}"#)
         .expect("legacy index snapshot should apply");
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the selected playlist should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     assert_eq!(
         runtime.session().current_room_playlist_canonical_epoch(),
         None
     );
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch: None,
-        playlist_index,
         completed_file: Some(LocalFileUpdate::new("episode1.mkv")),
     });
 
@@ -4423,29 +5008,22 @@ fn natural_completion_retains_legacy_unconditional_index_compatibility_without_e
 fn final_no_loop_natural_completion_publishes_one_bounded_terminal_pause() {
     for offset in [-10.0, 0.0, 10.0] {
         let mut runtime = natural_completion_playlist_runtime(2, "episode3.mkv");
-        runtime.local_playback_offset_seconds = offset;
+        runtime.playback_coordination.local_offset_seconds = offset;
         runtime
         .session_mut()
         .apply_message_json(
             r#"{"State":{"playstate":{"position":239.5,"paused":false,"doSeek":false,"setBy":"bob","sorotteTransportRevision":9}}}"#,
         )
         .expect("canonical playing state should apply");
-        let (playlist_revision, playlist_index) = runtime
-            .session()
-            .current_room_playlist()
-            .map(|playlist| (Some(playlist.revision), playlist.index))
-            .expect("the final selection should exist");
-        let playlist_selection_revision =
-            runtime.session().current_room_playlist_selection_revision();
+        let selection = OrderedCompletionSelection::capture(runtime.session());
         let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
         runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
+            scope: runtime.session.playback_scope(),
             terminal_position_seconds: None,
             attempt_id: Some(LoadAttemptId::new(4)),
             media_generation: Some(PlayerMediaGeneration::new(7)),
-            playlist_revision,
-            playlist_selection_revision,
+            selection,
             canonical_playlist_epoch,
-            playlist_index,
             completed_file: Some(LocalFileUpdate::new("episode3.mkv").with_duration_seconds(240.0)),
         });
 
@@ -4476,6 +5054,19 @@ fn final_no_loop_natural_completion_publishes_one_bounded_terminal_pause() {
         assert_eq!(terminal.paused, Some(true));
         assert_eq!(terminal.do_seek, Some(false));
         assert_eq!(terminal.transport_revision().unwrap(), Some(9));
+        let end: sorotte_protocol::TerminalCompletion = serde_json::from_value(
+            terminal.extra[sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION].clone(),
+        )
+        .unwrap();
+        assert_eq!(end.playback.room, "room1");
+        assert_eq!(
+            (
+                end.index,
+                end.playlist_epoch,
+                end.playback.transport_revision
+            ),
+            (2, 2, 9)
+        );
         assert!(runtime.pending_natural_playback_completion.is_none());
         assert!(
             !runtime
@@ -4515,19 +5106,14 @@ fn controlled_room_noncontroller_cannot_publish_terminal_pause() {
         CoordinatedTestPlayer::default(),
         QueuedRuntimeControl::default(),
     );
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the controlled final selection should exist");
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision: runtime.session().current_room_playlist_selection_revision(),
+        selection,
         canonical_playlist_epoch: runtime.session().current_room_playlist_canonical_epoch(),
-        playlist_index,
         completed_file: Some(LocalFileUpdate::new("episode2.mkv").with_duration_seconds(240.0)),
     });
 
@@ -4562,12 +5148,7 @@ fn natural_completion_uses_verified_path_when_published_name_is_lossy() {
             r#"{"Set":{"playlistIndex":{"index":0,"user":"alice","sorottePlaylistEpoch":4}}}"#,
         )
         .expect("absolute-path selection should apply");
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the absolute-path playlist should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
 
     assert!(
@@ -4578,13 +5159,12 @@ fn natural_completion_uses_verified_path_when_published_name_is_lossy() {
         "the ordinary Next surface must retain its filename-projection guard"
     );
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch,
-        playlist_index,
         completed_file: Some(
             LocalFileUpdate::new("episode1.mkv").with_path("C:/library/show/episode1.mkv"),
         ),
@@ -4609,25 +5189,19 @@ fn natural_completion_uses_verified_path_when_published_name_is_lossy() {
 #[test]
 fn late_natural_completion_cannot_skip_a_selection_advanced_by_a_peer() {
     let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the completed selection should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
     runtime
         .session_mut()
         .apply_message_json(r#"{"Set":{"playlistIndex":{"index":1,"user":"bob"}}}"#)
         .expect("the peer playlist advance should apply");
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch,
-        playlist_index,
         completed_file: Some(LocalFileUpdate::new("episode1.mkv")),
     });
 
@@ -4651,12 +5225,10 @@ fn late_natural_completion_cannot_skip_a_selection_advanced_by_a_peer() {
 #[test]
 fn late_natural_completion_cannot_advance_after_same_row_reselection() {
     let mut runtime = natural_completion_playlist_runtime(0, "episode1.mkv");
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the completed selection should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
+    let playlist = runtime.session().current_room_playlist().unwrap();
+    let identity = (Some(playlist.revision), playlist.index);
+    let revision = runtime.session().current_room_playlist_selection_revision();
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
 
     runtime
@@ -4669,23 +5241,22 @@ fn late_natural_completion_cannot_advance_after_same_row_reselection() {
             .session()
             .current_room_playlist()
             .map(|playlist| (Some(playlist.revision), playlist.index)),
-        Some((playlist_revision, playlist_index)),
+        Some(identity),
         "same-row replay leaves the visible content revision and index unchanged"
     );
     assert_ne!(
         runtime.session().current_room_playlist_selection_revision(),
-        playlist_selection_revision,
+        revision,
         "same-row replay must establish a new canonical selection generation"
     );
 
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch,
-        playlist_index,
         completed_file: Some(LocalFileUpdate::new("episode1.mkv")),
     });
 
@@ -4732,25 +5303,19 @@ fn late_natural_completion_cannot_skip_a_duplicate_playlist_target() {
         CoordinatedTestPlayer::default(),
         QueuedRuntimeControl::default(),
     );
-    let (playlist_revision, playlist_index) = runtime
-        .session()
-        .current_room_playlist()
-        .map(|playlist| (Some(playlist.revision), playlist.index))
-        .expect("the completed duplicate selection should exist");
-    let playlist_selection_revision = runtime.session().current_room_playlist_selection_revision();
+    let selection = OrderedCompletionSelection::capture(runtime.session());
     let canonical_playlist_epoch = runtime.session().current_room_playlist_canonical_epoch();
     runtime
         .session_mut()
         .apply_message_json(r#"{"Set":{"playlistIndex":{"index":1,"user":"bob"}}}"#)
         .expect("peer should select the second duplicate row");
     runtime.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
+        scope: runtime.session.playback_scope(),
         terminal_position_seconds: None,
         attempt_id: Some(LoadAttemptId::new(4)),
         media_generation: Some(PlayerMediaGeneration::new(7)),
-        playlist_revision,
-        playlist_selection_revision,
+        selection,
         canonical_playlist_epoch,
-        playlist_index,
         completed_file: Some(LocalFileUpdate::new("same.mkv")),
     });
 
@@ -8232,6 +8797,7 @@ fn server_enforced_prepare_timeout_action_is_captured_once_for_controller_ui() {
         90.0,
     );
     coordination.barrier.initiated_barrier = Some(PlaybackBarrierOperation {
+        playlist_start: None,
         local_media_generation: plan.media_generation,
         load_intent: MediaLoadIntent::NewPlayback,
         include_start_barrier: true,
@@ -11032,8 +11598,7 @@ fn playlist_selection_holds_predecessor_play_until_physical_reset_and_new_author
     );
 }
 
-#[test]
-fn playlist_selection_replays_canonical_seek_received_before_physical_reset() {
+fn playlist_selection_with_held_seek() -> (ClientSession, RuntimePlaybackCoordination) {
     let mut session = ClientSession::default();
     session
         .apply_message_json_at(
@@ -11067,6 +11632,9 @@ fn playlist_selection_replays_canonical_seek_received_before_physical_reset() {
         MediaTransportKind::LocalFile,
         0.4,
     );
+    // The successor is prepared before mpv finishes its physical reset.
+    // An unbound player would skip the held clock entirely.
+    coordination.bind_prepared_playlist_selection(&session);
     coordination.update_desired_from_session(&session, 0.4);
     coordination.observe_transport(
         paused_transport(
@@ -11093,6 +11661,12 @@ fn playlist_selection_replays_canonical_seek_received_before_physical_reset() {
         } if (*position_seconds - 2.0).abs() <= f64::EPSILON
     )));
 
+    (session, coordination)
+}
+
+#[test]
+fn playlist_selection_replays_canonical_seek_received_before_physical_reset() {
+    let (mut session, mut coordination) = playlist_selection_with_held_seek();
     assert_eq!(
         session.take_pending_playlist_index_reset_intent(),
         Some(false)
@@ -11108,6 +11682,65 @@ fn playlist_selection_replays_canonical_seek_received_before_physical_reset() {
         )),
         "the newest canonical Seek must replay only after the successor load/reset fence opens"
     );
+}
+
+#[test]
+fn playlist_selection_replays_a_held_seek_after_a_periodic_state_clears_do_seek() {
+    let (mut session, mut coordination) = playlist_selection_with_held_seek();
+    // A periodic snapshot for the same revision carries the position, but
+    // only the original frame marked it as an explicit seek.
+    let heartbeat = r#"{"State":{"playstate":{"position":2.0,"paused":true,"doSeek":false,"setBy":"bob","sorotteTransportRevision":12}}}"#;
+    session.apply_message_json_at(heartbeat, 0.55).unwrap();
+    assert_eq!(
+        session.current_room_playstate().unwrap().do_seek,
+        Some(false)
+    );
+    assert_eq!(
+        session.take_pending_playlist_index_reset_intent(),
+        Some(false)
+    );
+
+    let released = coordination.update_desired_from_session(&session, 0.6);
+    assert!(
+        released.iter().any(|action| matches!(
+            action,
+            PlaybackCoordinatorAction::Execute {
+                command: CoordinatorPlayerCommand::SetPosition(position),
+                ..
+            } if (*position - 2.0).abs() <= f64::EPSILON
+        )),
+        "the held seek was lost: {released:?}"
+    );
+    session.apply_message_json_at(heartbeat, 0.7).unwrap();
+    let repeated = coordination.update_desired_from_session(&session, 0.7);
+    assert!(!repeated.iter().any(|action| matches!(
+        action,
+        PlaybackCoordinatorAction::Execute {
+            command: CoordinatorPlayerCommand::SetPosition(_),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn playlist_selection_uses_the_latest_target_when_a_held_seek_is_superseded() {
+    let (mut session, mut coordination) = playlist_selection_with_held_seek();
+    session.apply_message_json_at(
+        r#"{"State":{"playstate":{"position":4.0,"paused":true,"doSeek":false,"setBy":"bob","sorotteTransportRevision":13}}}"#,
+        0.55,
+    ).unwrap();
+    assert_eq!(
+        session.take_pending_playlist_index_reset_intent(),
+        Some(false)
+    );
+    let released = coordination.update_desired_from_session(&session, 0.6);
+    assert!(matches!(
+        released.as_slice(),
+        [PlaybackCoordinatorAction::Execute {
+            command: CoordinatorPlayerCommand::SetPosition(4.0),
+            ..
+        }]
+    ));
 }
 
 #[test]
@@ -12459,6 +13092,7 @@ fn managed_player_single_native_play_edge_emits_one_ready_before_gate_hold_pause
     runtime
         .drain_player_transport_coordination(0.1)
         .expect("one native Playing edge should be preserved before correction");
+    assert!(!runtime.publish_native_transport_if_needed(false));
 
     let intents = runtime
         .control()
@@ -12810,6 +13444,95 @@ fn native_play_after_seek_position_convergence_beats_stale_pause_correction() {
             .and_then(|extension| extension.intent)
             .is_some_and(|intent| intent.desired == UserReadinessIntent::Ready)
     }));
+    // The last timer tick could have been one millisecond before Play.
+    // No further inbound message or player sample is needed to publish it.
+    assert!(runtime.publish_native_transport_if_needed(false));
+    assert!(!runtime.publish_native_transport_if_needed(false));
+    let mutations: Vec<_> = runtime
+        .control()
+        .outbound_messages()
+        .iter()
+        .filter_map(|message| {
+            let ProtocolMessage::State(state) = message else {
+                return None;
+            };
+            state.state.playstate.as_ref()
+        })
+        .collect();
+    assert_eq!(mutations.len(), 1);
+    assert_eq!(mutations[0].paused, Some(false));
+    assert_eq!(mutations[0].transport_revision().unwrap(), Some(24));
+    assert_ne!(mutations[0].do_seek, Some(true));
+}
+
+#[test]
+fn only_an_unsent_current_native_gesture_gets_prompt_transport() {
+    for mode in [
+        "pause",
+        "already sent",
+        "new revision",
+        "outstanding",
+        "legacy",
+    ] {
+        let mut session = readiness_v2_session_with_intent(1, 41, 0, UserReadinessIntent::Ready);
+        let mut clock = serde_json::json!({"State":{"playstate":{
+            "position":7., "paused":false, "doSeek":false, "setBy":"bob"
+        }}});
+        if mode != "legacy" {
+            clock["State"]["playstate"]["sorotteTransportRevision"] = serde_json::json!(24);
+        }
+        let now = unix_wall_clock_time_seconds();
+        session
+            .apply_message_json_at(&clock.to_string(), now)
+            .unwrap();
+        session.model.playback.local_position = Some(7.);
+        session.model.playback.local_paused = Some(true);
+        let mut runtime = ClientRuntime::new(
+            session,
+            CoordinatedTestPlayer::default(),
+            QueuedRuntimeControl::default(),
+        );
+        runtime.prepare_playback_media(
+            LogicalMediaId::new("native-pause").unwrap(),
+            MediaTransportKind::LocalFile,
+            now,
+        );
+        runtime
+            .dispatch_native_player_readiness_action(
+                NativePlayerAction::Pause,
+                PlayerInteractionSurface::NativePlayerControl,
+            )
+            .unwrap();
+        match mode {
+            "already sent" => {
+                assert!(runtime.run_state_sync_heartbeat_with_ping(false));
+                runtime.session.model.playback.client_ignoring_on_the_fly = 0;
+            }
+            "new revision" => {
+                clock["State"]["playstate"]["sorotteTransportRevision"] = serde_json::json!(25);
+                runtime
+                    .session_mut()
+                    .apply_message_json_at(&clock.to_string(), now)
+                    .unwrap();
+            }
+            "outstanding" => runtime.session.model.playback.client_ignoring_on_the_fly = 1,
+            _ => {}
+        }
+        assert_eq!(
+            runtime.publish_native_transport_if_needed(false),
+            mode == "pause",
+            "{mode}"
+        );
+        assert!(!runtime.publish_native_transport_if_needed(false));
+        let pauses = runtime.control().outbound_messages().iter().filter(|message|
+            matches!(message, ProtocolMessage::State(state) if state.state.playstate.as_ref().and_then(|p| p.paused)==Some(true))
+        ).count();
+        assert_eq!(
+            pauses,
+            usize::from(matches!(mode, "pause" | "already sent")),
+            "{mode}"
+        );
+    }
 }
 
 #[test]
@@ -13356,6 +14079,64 @@ fn player_transition_runtime_requires_two_stable_unowned_samples_for_native_gest
 }
 
 #[test]
+fn late_play_receipt_cannot_mask_a_user_pause_during_network_recovery() {
+    let mut runtime = RuntimePlaybackCoordination::default();
+    let session = ClientSession::default();
+    runtime.prepare_media(
+        LogicalMediaId::new("network-video").unwrap(),
+        MediaTransportKind::NetworkVod,
+        0.0,
+    );
+    runtime.observe_transport(
+        paused_transport(1, 0.0, PlayerTransportPhase::ReadyPaused, 0.0),
+        0.0,
+    );
+    let _ = runtime.classify_latest_player_transition(&session);
+    // The coordinator no longer has a pending Play, but mpv hasn't sent its
+    // completion receipt. Preserve the binding until that receipt arrives.
+    runtime.bind_player_command(
+        PlayerCommandId::new(6),
+        CoordinatorCommandId::new(2),
+        PlayerCommandCause::RemoteRoomSynchronization,
+        Some(false),
+        0.1,
+    );
+    runtime.observe_transport(
+        transport(1, 0.2, PlayerTransportPhase::Rebuffering, 0.0),
+        0.2,
+    );
+    assert!(matches!(
+        runtime.classify_latest_player_transition(&session),
+        Some(PlayerTransitionClassification::OwnedCommand { .. })
+    ));
+    runtime.observe_transport(transport(1, 0.4, PlayerTransportPhase::Playing, 0.2), 0.4);
+    let _ = runtime.classify_latest_player_transition(&session);
+    assert!(runtime.coordinator.ordinary_correction_blocked());
+    assert!(!runtime.coordinator.recovery_blocks_native_pause());
+    runtime.observe_transport(
+        paused_transport(1, 0.5, PlayerTransportPhase::ReadyPaused, 0.3),
+        0.5,
+    );
+    assert!(matches!(
+        runtime.classify_latest_player_transition(&session),
+        Some(PlayerTransitionClassification::AwaitingStability {
+            action: NativePlayerAction::Pause,
+            ..
+        })
+    ));
+    runtime.observe_transport(
+        paused_transport(1, 0.7, PlayerTransportPhase::ReadyPaused, 0.3),
+        0.7,
+    );
+    assert_eq!(
+        runtime.classify_latest_player_transition(&session),
+        Some(PlayerTransitionClassification::NativePlayerGesture {
+            action: NativePlayerAction::Pause
+        })
+    );
+}
+
+#[test]
 fn committed_barrier_does_not_swallow_a_native_pause_after_automatic_start() {
     let logical_id = "native-pause-after-commit";
     let mut session = barrier_session();
@@ -13630,6 +14411,25 @@ fn technical_readiness_treats_eof_as_transition_not_terminal_failure() {
 }
 
 #[test]
+fn external_eof_retires_a_dispatched_seek_and_stale_cache_evidence() {
+    let mut owner = runtime_with_tracked_fetch_seek();
+    let runtime = &mut owner.playback_coordination;
+    let session = readiness_v2_session(1, 41, 0);
+    assert!(runtime.snapshot().seek_preparation.is_some());
+    let mut pending = paused_transport(1, 0.2, PlayerTransportPhase::Seeking, 40.);
+    pending.paused_for_cache = Some(true);
+    runtime.observe_transport(pending, 0.2);
+    assert!(runtime.snapshot().seek_preparation.is_some());
+    runtime.observe_external_end_of_file(0.3);
+    assert!(runtime.snapshot().seek_preparation.is_none());
+    let end = runtime.latest_observation.as_ref().unwrap();
+    assert_eq!(end.seeking, Some(false));
+    assert_eq!(end.paused_for_cache, Some(false));
+    let report = runtime.next_technical_readiness_report(&session).unwrap();
+    assert_eq!(report.reason, Some(TechnicalBlockCause::EndOfFile));
+}
+
+#[test]
 fn legacy_external_eof_is_classified_as_technical_before_native_gesture_detection() {
     let mut runtime = RuntimePlaybackCoordination::default();
     let readiness_session = readiness_v2_session(1, 41, 0);
@@ -13679,5 +14479,110 @@ fn failed_transport_during_active_recovery_is_temporarily_blocked() {
         assert_eq!(report.phase, TechnicalPlayabilityPhase::TemporarilyBlocked);
         assert_eq!(report.reason, Some(TechnicalBlockCause::Recovery));
         assert_eq!(report.recovery, Some(RecoveryStage::Retrying));
+    }
+}
+
+#[test]
+fn native_participation_consumes_only_a_current_selection_grant_once() {
+    for (revision, paused, position, grant, should_start) in [
+        (5, true, 0., false, false),
+        (4, true, 31., true, true), // New index before the new clock
+        (5, true, 0., true, true),
+        (5, false, 1., true, false),
+        (6, true, 0., true, false),
+        (7, false, 16., true, false),
+    ] {
+        let mut session = barrier_session();
+        session
+            .apply_message_json(
+                r#"{"Set":{"playlistChange":{"files":["one","two"],"sorottePlaylistEpoch":1}}}"#,
+            )
+            .unwrap();
+        session
+            .apply_message_json(r#"{"Set":{"playlistIndex":{"index":0,"sorottePlaylistEpoch":1}}}"#)
+            .unwrap();
+        let mut update = serde_json::json!({"Set":{"playlistIndex":{"index":1, "user":"alice", "sorottePlaylistEpoch":2}}});
+        let scope = sorotte_protocol::PlaylistStart {
+            membership: 11,
+            playlist_epoch: 2,
+            transport_revision: 5,
+        };
+        if grant {
+            update["Set"]["playlistIndex"]["sorottePlaylistStart"] = serde_json::json!(scope);
+        }
+        session.apply_message_json(&update.to_string()).unwrap();
+        session
+            .apply_message_json(
+                &serde_json::json!({"State":{"playstate":{
+                    "position":position, "paused":paused, "sorotteTransportRevision":revision
+                }}})
+                .to_string(),
+            )
+            .unwrap();
+        let mut runtime =
+            ClientRuntime::new(session, DisconnectedPlayer, QueuedRuntimeControl::default());
+        runtime.set_playback_barrier_start_config(PlaybackBarrierStartConfig {
+            policy: Some(PlaybackBarrierPolicy::AllEligible),
+            ..Default::default()
+        });
+        for now in [100., 101.] {
+            runtime.prepare_playback_media_for_room_participation(
+                LogicalMediaId::new("youtube:two").unwrap(),
+                MediaTransportKind::NetworkVod,
+                now,
+            );
+            assert!(runtime.session().pending_playlist_start().is_none());
+        }
+        let requests: Vec<_> = runtime
+            .control()
+            .outbound_messages()
+            .iter()
+            .filter_map(|msg| {
+                let ProtocolMessage::Set(set) = msg else {
+                    return None;
+                };
+                set.set.playback_barrier_v1().ok().flatten()
+            })
+            .collect();
+        assert_eq!(
+            requests.len(),
+            usize::from(should_start),
+            "revision {revision}"
+        );
+        if should_start {
+            assert_eq!(requests[0].playlist_start, Some(scope));
+            assert!(requests[0].prepare.is_some() && requests[0].buffering_policy.is_some());
+            let sent = requests[0].prepare.as_ref().unwrap();
+            let result = sorotte_protocol::PlaybackBarrierRequestResultPayload::retry_later(
+                sent.request_id.clone().unwrap(),
+                sent.request_nonce,
+                1_000,
+            );
+            runtime
+                .session_mut()
+                .apply_protocol_message_at(
+                    ProtocolMessage::set(SetPayload::new().with_playback_barrier_v1(
+                        PlaybackBarrierSetExtension::new().with_request_result(result),
+                    )),
+                    102.,
+                )
+                .unwrap();
+            assert_eq!(
+                runtime.pending_playback_barrier_retry_delay_at(102.),
+                Some(1.)
+            );
+            runtime.session_mut().apply_message_json(
+                r#"{"State":{"playstate":{"position":16,"paused":false,"sorotteTransportRevision":7}}}"#,
+            ).unwrap();
+            runtime.run_pending_playback_barrier_retry_at(104.).unwrap();
+            assert!(
+                runtime
+                    .pending_playback_barrier_retry_delay_at(104.)
+                    .is_none()
+            );
+            assert!(!runtime.control().outbound_messages().iter().any(|msg| {
+                matches!(msg, ProtocolMessage::Set(set) if set.set.playback_barrier_v1().ok().flatten().is_some())
+            }));
+        }
     }
 }

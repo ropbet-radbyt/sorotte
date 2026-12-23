@@ -13,7 +13,6 @@ default = []
 test-support = ["sorotte-player-api/test-support"]
 
 [dependencies]
-getrandom.workspace = true
 sorotte-lifecycle-evidence = { path = "../sorotte-lifecycle-evidence" }
 sorotte-media-match = { path = "../sorotte-media-match" }
 sorotte-protocol = { path = "../sorotte-protocol" }
@@ -23,9 +22,12 @@ sorotte-secret = { path = "../sorotte-secret" }
 md-5.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio.workspace = true
 thiserror.workspace = true
 url.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 sorotte-player-api = { path = "../sorotte-player-api", features = ["test-support"] }

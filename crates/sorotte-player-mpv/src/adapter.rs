@@ -1567,6 +1567,8 @@ impl MpvAdapter {
         self.drain_ipc_events_if_attached();
         self.recover_network_media_options_hook_ownership_if_needed();
         self.maintain_network_cache_stall_recovery();
+        self.maintain_youtube_seek(Instant::now());
+        self.maintain_youtube_startup();
         let now_tick =
             u64::try_from(self.observation_clock_origin.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.apply_lifecycle_input(PlayerLifecycleInput::TimerAdvanced { now_tick });
@@ -2661,6 +2663,14 @@ impl MpvAdapter {
         match &kind {
             TrackedCommandKind::Load { .. } => {}
             TrackedCommandKind::Seek { target_seconds, .. } => {
+                self.stream_recovery.youtube_seek = self
+                    .active_load_attempt_id
+                    .filter(|_| {
+                        self.observed_state
+                            .position_seconds
+                            .is_some_and(|s| s > *target_seconds)
+                    })
+                    .map(|attempt| (attempt, id));
                 if let Some(media_generation) = media_generation {
                     self.apply_lifecycle_input(PlayerLifecycleInput::SeekCommandSubmitted {
                         command_id: id,
@@ -3121,6 +3131,7 @@ impl MpvAdapter {
                     .map(|attempt| attempt.id)
             })
         });
+        self.defer_end_pause_confirmation(&mut ordered_delta);
         let lifecycle_epoch = self.lifecycle_epoch();
         let observed_phase = ordered_delta.phase;
         self.apply_lifecycle_input(PlayerLifecycleInput::TransportDelta {
@@ -3367,12 +3378,36 @@ impl MpvAdapter {
         let Some(generation) = self.observation_media_generation() else {
             return false;
         };
-        if !self.active_file_loaded || self.path_metadata_generation != Some(generation) {
+        if !self.active_file_loaded {
             return false;
         }
         let Some(path) = self.observed_state.path.as_deref() else {
             return false;
         };
+        // mpv can announce path before start-file and never repeat it. When
+        // a tracked load falls back to its requested URL, a later duration
+        // sample is still valid for that physical attempt. Use this only for
+        // timeline classification, never as proof of file identity.
+        if self.path_metadata_generation != Some(generation) {
+            let owned_network_load = self.path_metadata_generation.is_none()
+                && self.duration_metadata_generation == Some(generation)
+                && uses_network_media_options(path)
+                && self
+                    .player_lifecycle
+                    .active_attempt()
+                    .is_some_and(|attempt| {
+                        self.active_load_attempt_id == Some(attempt.id)
+                            && attempt.media_generation == generation
+                            && !attempt.logical_ownership_revoked
+                            && attempt.superseded_by.is_none()
+                            && !attempt.state.is_terminal()
+                            && attempt.requested_target == path
+                            && attempt.attachment_epoch == self.lifecycle_epoch()
+                    });
+            if !owned_network_load {
+                return false;
+            }
+        }
         self.timeline_kind = if !uses_network_media_options(path) {
             PlayerTimelineKind::Vod
         } else if self.ytdl_is_live && self.ytdl_is_live_metadata_generation == Some(generation) {
@@ -3557,7 +3592,15 @@ impl MpvAdapter {
         self.observe_network_cache_pause_for_recovery(paused_for_cache);
         let logical_pause = match self.observed_state.paused {
             Some(true) if paused_for_cache => None,
-            Some(true) if self.logical_pause_explicit => Some(true),
+            // A negative cache heartbeat carries no new pause intent. Keep
+            // an already observed native pause even when Sorotte did not
+            // issue it. A real cache stop above clears unowned evidence.
+            Some(true)
+                if self.logical_pause_explicit
+                    || self.observed_state.logical_pause == Some(true) =>
+            {
+                Some(true)
+            }
             Some(true) => None,
             paused => paused,
         };
@@ -3735,18 +3778,21 @@ impl MpvAdapter {
                     self.observed_state.paused = Some(paused);
                     if !paused {
                         self.logical_pause_explicit = false;
-                    } else if matches!(
-                        self.transport_phase,
-                        PlayerTransportPhase::Empty
-                            | PlayerTransportPhase::Loading
-                            | PlayerTransportPhase::ReadyPaused
-                    ) || self
-                        .pending_tracked_commands
-                        .iter()
-                        .any(|command| matches!(command.kind, TrackedCommandKind::Pause { .. }))
+                    } else if (!self.awaiting_end_pause()
+                        && matches!(
+                            self.transport_phase,
+                            PlayerTransportPhase::Empty
+                                | PlayerTransportPhase::Loading
+                                | PlayerTransportPhase::ReadyPaused
+                        ))
+                        || self
+                            .pending_tracked_commands
+                            .iter()
+                            .any(|command| matches!(command.kind, TrackedCommandKind::Pause { .. }))
                     {
                         self.logical_pause_explicit = true;
                     }
+                    self.observe_end_pause(paused);
                     let logical_pause = if paused && self.logical_pause_explicit {
                         Some(true)
                     } else {
@@ -3772,8 +3818,11 @@ impl MpvAdapter {
             }
             MPV_PROPERTY_TIME_POS => {
                 if let Some(position_seconds) = data.and_then(Value::as_f64) {
-                    self.position_seconds = position_seconds;
                     self.observed_state.position_seconds = Some(position_seconds);
+                    if self.hold_youtube_startup_position(position_seconds) {
+                        return;
+                    }
+                    self.position_seconds = position_seconds;
                     self.observe_interrupted_network_stream_recovery_progress(position_seconds);
 
                     let update = self
@@ -4018,12 +4067,8 @@ impl MpvAdapter {
         self.confirm_retained_end_of_file();
     }
 
-    fn confirm_retained_end_of_file(&mut self) {
-        let Some(attempt_id) = self.retained_eof_candidate else {
-            return;
-        };
-        let at_endpoint = self
-            .observed_state
+    fn at_finite_endpoint(&self) -> bool {
+        self.observed_state
             .position_seconds
             .zip(self.observed_state.duration_seconds)
             .is_some_and(|(position, duration)| {
@@ -4031,16 +4076,24 @@ impl MpvAdapter {
                     && duration.is_finite()
                     && duration > 0.0
                     && (position - duration).abs() <= 0.5
-            });
-        if self.active_load_attempt_id != Some(attempt_id)
-            || self.observed_state.eof_reached != Some(true)
-            || self.observed_state.logical_pause != Some(true)
-            || self.observed_state.core_idle != Some(true)
-            || self.observed_state.paused_for_cache == Some(true)
-            || self.observed_state.seeking == Some(true)
-            || self.timeline_kind == PlayerTimelineKind::SlidingLive
-            || !at_endpoint
-        {
+            })
+            && self.timeline_kind != PlayerTimelineKind::SlidingLive
+    }
+
+    fn retaining_last_frame(&self) -> bool {
+        self.at_finite_endpoint()
+            && self.observed_state.eof_reached == Some(true)
+            && self.observed_state.logical_pause == Some(true)
+            && self.observed_state.core_idle == Some(true)
+            && self.observed_state.paused_for_cache != Some(true)
+            && self.observed_state.seeking != Some(true)
+    }
+
+    fn confirm_retained_end_of_file(&mut self) {
+        let Some(attempt_id) = self.retained_eof_candidate else {
+            return;
+        };
+        if self.active_load_attempt_id != Some(attempt_id) || !self.retaining_last_frame() {
             return;
         }
         let Some(playlist_entry_id) = self
@@ -4055,6 +4108,7 @@ impl MpvAdapter {
         });
         if self.player_lifecycle.retained_completion_attempt() == Some(attempt_id) {
             self.transport_phase = PlayerTransportPhase::Ended;
+            self.clear_end_pause();
             self.retained_completion_playing_attempt = None;
         }
         self.retained_eof_candidate = None;

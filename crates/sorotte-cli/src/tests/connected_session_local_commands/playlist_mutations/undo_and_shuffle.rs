@@ -26,6 +26,8 @@ async fn connected_client_session_undoes_playlist_from_local_input_channel() {
         writer
                 .write_all(
                     br#"{"Hello":{"username":"cli-user","room":{"name":"cli-room"},"version":"1.7.5","features":{"chat":true}}}
+{"Set":{"playlistChange":{"files":["episode1.mkv"]}}}
+{"Set":{"playlistIndex":{"index":0}}}
 {"Set":{"playlistChange":{"files":["episode1.mkv","episode2.mkv"],"user":"cli-user"}}}
 {"Set":{"playlistIndex":{"index":1,"user":"cli-user"}}}
 "#,
@@ -53,8 +55,8 @@ async fn connected_client_session_undoes_playlist_from_local_input_channel() {
         }
         assert_eq!(
             undone_files,
-            Some(Vec::<String>::new()),
-            "playlist undo command should emit playlistChange with previous snapshot"
+            Some(vec!["episode1.mkv".to_owned()]),
+            "undo should restore the list from arrival after an actual edit"
         );
         writer
             .shutdown()

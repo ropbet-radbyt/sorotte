@@ -13,7 +13,7 @@ impl RuntimePlaybackCoordination {
     ) {
         let room = session.room().unwrap_or_default().to_owned();
         self.local_control_authority = Some(ConnectionLocalControlAuthority {
-            freshness: if controlled_room_name(&room) {
+            freshness: if ClientSession::is_controlled_room_name(&room) {
                 controlled_freshness
             } else {
                 LocalControlAuthorityFreshness::Authorized
@@ -256,7 +256,7 @@ impl RuntimePlaybackCoordination {
             self.last_local_pause_intent_stage_accepted = None;
             return;
         };
-        let controlled_room = controlled_room_name(room);
+        let controlled_room = ClientSession::is_controlled_room_name(room);
         let authorization =
             if !controlled_room || self.current_connection_local_control_is_authorized(session) {
                 LocalIntentAuthorization::Authorized
@@ -294,6 +294,7 @@ impl RuntimePlaybackCoordination {
             };
         self.pending_local_pause_intent = Some(PendingLocalPauseIntent {
             paused,
+            native_sync_due: false,
             room: room.to_owned(),
             local_media_generation,
             connection_generation: self.connection_generation,
@@ -304,7 +305,7 @@ impl RuntimePlaybackCoordination {
                 .filter(|predecessor| {
                     self.local_transport_scope_matches(predecessor, session)
                         && session.current_room_transport_revision()
-                            == Some(predecessor.base_revision)
+                            == Some(predecessor.receipt.base_revision)
                 })
                 .cloned(),
             authorization,
@@ -321,6 +322,25 @@ impl RuntimePlaybackCoordination {
             play_handoff_started_at_seconds: None,
         });
         self.last_local_pause_intent_stage_accepted = Some(true);
+    }
+
+    /// The physical player has already changed. Publish once at the end
+    /// of this turn, after applying any incoming authority, instead of
+    /// letting a full heartbeat of real progress look like another seek.
+    pub(crate) fn take_native_sync_due(&mut self, session: &ClientSession) -> bool {
+        let Some(intent) = &mut self.pending_local_pause_intent else {
+            return false;
+        };
+        std::mem::take(&mut intent.native_sync_due)
+            && session.model.playback.client_ignoring_on_the_fly == 0
+            && !session.has_pending_playlist_index_reset_intent()
+            && self
+                .active_local_pause_state_mutation_intent(session)
+                .is_some_and(|change| {
+                    change.base_transport_revision.is_some()
+                        && session.current_room_playstate().and_then(|p| p.paused)
+                            == Some(!change.paused)
+                })
     }
 
     pub(super) fn has_active_local_pause_intent(
@@ -493,7 +513,8 @@ impl RuntimePlaybackCoordination {
         let Some(target_room) = target_room else {
             return;
         };
-        let authority_allows_control = !controlled_room_name(target_room) || authorized;
+        let authority_allows_control =
+            !ClientSession::is_controlled_room_name(target_room) || authorized;
         self.local_control_authority = Some(ConnectionLocalControlAuthority {
             room: target_room.to_owned(),
             username: target_username.map(str::to_owned),
@@ -859,16 +880,17 @@ where
         }
 
         let gate_holds = self.readiness_gate_holds_current_playback();
-        let controller_can_own_v2_transport = self.session.server_readiness_v2_supported()
-            && self.session.local_can_control().unwrap_or(false)
-            && !gate_holds;
+        let controller_can_play = self.native_play_can_control_room()
+            && !self
+                .playback_coordination
+                .has_active_local_pause_intent(false, &self.session);
         let pause_correction_cause = self
             .playback_coordination
             .cause_for_coordinator_command(CoordinatorPlayerCommand::SetPaused(true));
         let native_promotion_allowed = matches!(
             pause_correction_cause,
             PlayerCommandCause::ReadinessGateHold | PlayerCommandCause::RemoteRoomSynchronization
-        ) && (gate_holds || controller_can_own_v2_transport);
+        ) && (gate_holds || controller_can_play);
         let promoted = if native_promotion_allowed {
             self.confirm_pending_native_player_play(PlayerInteractionSurface::NativePlayerControl)?
         } else {
@@ -992,23 +1014,41 @@ where
         }
     }
 
+    // An ordinary room has the same transport controls with or without
+    // readiness. Legacy instaplay and Preparing retain their own policy.
+    fn native_play_can_control_room(&self) -> bool {
+        (!self.session.server_readiness_supported() || self.session.server_readiness_v2_supported())
+            && self.session.local_can_control() == Some(true)
+            && !self.readiness_gate_holds_current_playback()
+            && !self.session.has_pending_playlist_index_reset_intent()
+            && self.session.local_paused_for_cache() != Some(true)
+            && !matches!(
+                self.session.current_room_playstate_authority(),
+                Some(RoomPlaystateAuthority::ServerBufferingPolicy { .. })
+            )
+    }
+
     pub(super) fn dispatch_native_player_readiness_action(
         &mut self,
         action: NativePlayerAction,
         surface: PlayerInteractionSurface,
     ) -> Result<(), PlayerError> {
         let paused = action == NativePlayerAction::Pause;
-        let readiness_v2_supported = self.session.server_readiness_v2_supported();
-        let controller_can_own_v2_transport = readiness_v2_supported
-            && self.session.local_can_control().unwrap_or(false)
-            && !self.readiness_gate_holds_current_playback();
-        if !readiness_v2_supported || controller_can_own_v2_transport {
-            // Rooms without coordinated start still need a short transport overlay while the
-            // canonical self-echo is in flight. Readiness V2 uses the same
-            // overlay only after the classifier proves an authorized native
-            // gesture outside the exact Preparing gate.
+        let owns_transport = if paused {
+            !self.session.server_readiness_v2_supported()
+                || (self.session.local_can_control() == Some(true)
+                    && !self.readiness_gate_holds_current_playback())
+        } else {
+            self.native_play_can_control_room()
+                || (self.session.server_readiness_supported()
+                    && !self.session.server_readiness_v2_supported())
+        };
+        if owns_transport {
             self.playback_coordination
                 .stage_local_pause_intent(paused, &self.session);
+            if let Some(intent) = &mut self.playback_coordination.pending_local_pause_intent {
+                intent.native_sync_due = true;
+            }
         }
         let actions = self
             .session
@@ -1041,6 +1081,7 @@ pub(super) struct ConnectionLocalControlAuthority {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PendingLocalPauseIntent {
     pub(super) paused: bool,
+    pub(super) native_sync_due: bool,
     pub(super) room: String,
     pub(super) local_media_generation: u64,
     pub(super) connection_generation: u64,

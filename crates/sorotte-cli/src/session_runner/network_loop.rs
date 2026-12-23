@@ -1,6 +1,6 @@
 use super::*;
 
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+use sorotte_client_app::app_boundary::transport::{DEFAULT_CONNECT_TIMEOUT, connect_tcp};
 
 fn cli_connect_timeout() -> Duration {
     env_non_negative_f64("SOROTTE_CLIENT_CONNECT_TIMEOUT_SECONDS")
@@ -301,11 +301,11 @@ where
     let connect_timeout = cli_connect_timeout();
     let connect_result = await_with_player_integration_maintenance(
         launch.runtime,
-        tokio::time::timeout(connect_timeout, TcpStream::connect(endpoint)),
+        connect_tcp(endpoint, connect_timeout),
     )
     .await;
     match connect_result {
-        Ok(Ok(stream)) => {
+        Ok(stream) => {
             match run_connected_client_session_with_startup_overrides_and_diagnostics(
                 stream, launch,
             )
@@ -320,11 +320,7 @@ where
                 Err(error) => ConnectionAttemptOutcome::SessionFailed(error),
             }
         }
-        Ok(Err(error)) => ConnectionAttemptOutcome::ConnectFailed(error.into()),
-        Err(_) => ConnectionAttemptOutcome::ConnectFailed(anyhow!(
-            "TCP connection to {endpoint} timed out after {:.1} seconds",
-            connect_timeout.as_secs_f64()
-        )),
+        Err(error) => ConnectionAttemptOutcome::ConnectFailed(error),
     }
 }
 

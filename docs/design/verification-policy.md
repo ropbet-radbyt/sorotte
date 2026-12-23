@@ -53,8 +53,10 @@ pip-audit **2.10.1**. The PyPI vulnerability service has no exposed immutable
 database revision; reports therefore record that limitation, query time,
 resolved versions, and exact response digests. They do not claim RustSec-style
 database identity. The three maintenance notices for the Linux AccessKit D-Bus
-stack expire on 18 December 2026 in `coverage/dependency-policy.toml`.
-Review them when AccessKit and AT-SPI adopt zbus 6.
+stack expire on 18 January 2027 in `coverage/dependency-policy.toml`.
+On 19 December the latest AccessKit Unix adapter (0.24.2) still required
+AT-SPI 0.29 and zbus 5.19. The standalone wire types and macros have moved
+into zbus 6. Review the three notices again when the adapter adopts it.
 Any future exception must have an exact advisory identity, rationale, owner,
 and expiry; expired entries fail before scanning. Dependabot proposes small
 weekly Cargo/Python patch groups and monthly action updates, with no automatic

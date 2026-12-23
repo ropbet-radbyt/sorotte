@@ -22,14 +22,16 @@ pub(crate) fn user_file_update_message(
     username: &str,
     room_name: &str,
     file: Value,
+    switched: Option<bool>,
 ) -> ProtocolMessage {
     let mut users = BTreeMap::new();
-    users.insert(
-        username.to_owned(),
-        UserSetPayload::new()
-            .with_room(RoomRef::new(room_name))
-            .with_file(file),
-    );
+    let mut update = UserSetPayload::new()
+        .with_room(RoomRef::new(room_name))
+        .with_file(file);
+    if let Some(switched) = switched {
+        update = update.with_event(json!({(sorotte_protocol::SOROTTE_FILE_SWITCH): switched}));
+    }
+    users.insert(username.to_owned(), update);
     ProtocolMessage::set(SetPayload::new().with_user(users))
 }
 
@@ -97,6 +99,8 @@ pub(crate) fn readiness_syncplay_chat_message(
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StateSyncOptions<'a> {
+    pub(crate) terminal: bool,
+    pub(crate) remote_start_phase: Option<PlaybackBarrierPhase>,
     pub(crate) set_by: Option<&'a str>,
     pub(crate) transport_revision: Option<u64>,
     pub(crate) server_ignoring_counter: Option<u32>,
@@ -120,6 +124,23 @@ pub(crate) fn state_sync_message(
         playstate = playstate.with_do_seek(do_seek);
     } else {
         playstate.extra.insert("doSeek".to_owned(), Value::Null);
+    }
+    if paused {
+        let marker = match options.remote_start_phase {
+            Some(PlaybackBarrierPhase::Preparing) => Some(sorotte_protocol::SOROTTE_PREPARING),
+            Some(PlaybackBarrierPhase::AwaitingDecision) => {
+                Some(sorotte_protocol::SOROTTE_AWAITING_DECISION)
+            }
+            _ => None,
+        };
+        if let Some(marker) = marker {
+            playstate.extra.insert(marker.into(), true.into());
+        }
+    }
+    if paused && options.terminal {
+        playstate
+            .extra
+            .insert(sorotte_protocol::SOROTTE_PLAYLIST_ENDED.into(), true.into());
     }
     if let Some(set_by) = options.set_by {
         playstate = playstate.with_set_by(set_by);
@@ -227,6 +248,12 @@ pub(crate) fn server_feature_list(
         "setOthersReadiness": readiness_enabled,
         SOROTTE_PLAYBACK_BARRIER_V1: true,
         SOROTTE_READINESS_V2: readiness_enabled,
+        (sorotte_protocol::SOROTTE_REMOTE_ONLY): readiness_enabled,
+        (sorotte_protocol::SOROTTE_PLAYLIST_EDIT_ID): true,
+        (sorotte_protocol::SOROTTE_PLAYLIST_EDIT_BASE): true,
+        (sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION): true,
+        (sorotte_protocol::SOROTTE_FILE_COMPLETION): true,
+        (sorotte_protocol::SOROTTE_PLAYLIST_START): true,
         SOROTTE_PARTICIPANT_STATUS_V1: true,
         SOROTTE_LARGE_PROTOCOL_FRAMES_V1: true,
         "uiMode": SYNCPLAY_UI_MODE_UNKNOWN,

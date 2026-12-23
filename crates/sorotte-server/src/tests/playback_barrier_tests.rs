@@ -4221,3 +4221,32 @@ fn playback_request_identity_is_redacted_from_server_runtime_debug() {
     assert!(debug.contains("<redacted-playback-request-id>"));
     assert!(debug.contains("<redacted>"));
 }
+
+#[test]
+fn a_revisioned_seek_racing_preparation_is_rejected_privately() {
+    let mut runtime = ServerRuntime::default();
+    for id in ["alice", "bob"] {
+        runtime.handle_line(id, &hello(id, "room", true)).unwrap();
+    }
+    runtime.handle_line_fanout("alice",
+        r#"{"Set":{"sorottePlaybackBarrierV1":{"prepare":{"mediaGeneration":0,"requestNonce":4,"loadIntent":"newPlayback","logicalMediaId":"one","targetPosition":0.0,"policy":"allEligible","timeoutMs":20000}}}}"#).unwrap();
+    let revision = runtime
+        .transport_authority_revision_for_room("room")
+        .unwrap();
+    let seek = serde_json::json!({"State":{"playstate":{"position":47.0,"doSeek":true,"paused":true,"sorotteTransportRevision":revision},"ignoringOnTheFly":{"client":1}}});
+    let replies = runtime
+        .handle_line_fanout("bob", &seek.to_string())
+        .unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].client_id, "bob");
+    let reply = serde_json::from_str::<serde_json::Value>(&replies[0].line).unwrap();
+    assert_eq!(
+        reply["State"]["playstate"]["sorotteTransportRejected"],
+        true
+    );
+    assert_eq!(reply["State"]["playstate"]["position"], 0.);
+    assert_eq!(
+        runtime.transport_authority_revision_for_room("room"),
+        Some(revision)
+    );
+}

@@ -503,6 +503,38 @@ impl ServerRuntime {
         if self.playback_barrier_fenced_clients.contains(client_id) {
             return Ok(Vec::new());
         }
+        // Check both halves of the policy before either can mutate the room.
+        // A player may have prepared locally just before a peer took control.
+        if let Some(start) = extension.playlist_start {
+            let Some(session) = self.sessions.get(client_id) else {
+                return Err(ServerRuntimeError::MissingSession(client_id.to_owned()));
+            };
+            let clock = self.room_playback_state_at(&session.room, self.current_time_seconds());
+            // The selector may already have sent the original prepare
+            // while the server was sending a renewed grant for a list edit.
+            let epoch = self.room_playlist_state(&session.room).epoch;
+            let valid = self
+                .room_participant_status_scopes
+                .get(&session.room)
+                .is_some_and(|scope| {
+                    scope.pending_start.is_some_and(|original| {
+                        original.membership == start.membership
+                            && ((start.transport_revision == scope.transport_revision
+                                && start.playlist_epoch == epoch)
+                                || (scope.retains(start.transport_revision)
+                                    && start.transport_revision >= original.transport_revision
+                                    && (original.playlist_epoch..epoch)
+                                        .contains(&start.playlist_epoch)))
+                    })
+                });
+            if !valid
+                || start.membership != self.client_room_join_order(client_id)
+                || !clock.paused
+                || clock.position != 0.0
+            {
+                return Ok(Vec::new());
+            }
+        }
         let mut outbound = Vec::new();
         let had_prepare = extension.prepare.is_some();
         let mut apply_buffering_policy = extension.prepare.is_none();
@@ -517,6 +549,13 @@ impl ServerRuntime {
                 policy,
                 had_prepare,
             )?);
+        }
+        if apply_buffering_policy
+            && extension.playlist_start.is_some()
+            && let Some(session) = self.sessions.get(client_id)
+            && let Some(scope) = self.room_participant_status_scopes.get_mut(&session.room)
+        {
+            scope.pending_start = None;
         }
         // Commit, barrier status, and buffering status are server-owned.
         Ok(outbound)
@@ -1909,6 +1948,7 @@ impl ServerRuntime {
         let mut excluded_unsupported_clients = BTreeSet::new();
         for (peer_client_id, peer_session) in &self.sessions {
             if peer_session.room != session.room
+                || peer_session.capabilities.is_remote_only()
                 || self
                     .playback_barrier_fenced_clients
                     .contains(peer_client_id)
@@ -2331,7 +2371,8 @@ impl ServerRuntime {
     ) -> Vec<DirectedProtocolMessage> {
         let authorized = self.sessions.get(client_id).is_some_and(|session| {
             session.room == room_name
-                && session.capabilities.playback_barrier_v1
+                && (session.capabilities.playback_barrier_v1
+                    || session.capabilities.is_remote_only())
                 && self.user_can_control_playlist(&session.username, room_name)
         });
         if !authorized {

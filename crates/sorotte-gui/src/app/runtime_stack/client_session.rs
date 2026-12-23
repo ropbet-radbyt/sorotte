@@ -237,27 +237,13 @@ impl GuiClientSession {
     }
 
     fn client_hello_features(runtime_settings: &StoredClientSettingsRuntimeSnapshot) -> Value {
-        let mut features = Map::new();
-        features.insert(
-            "sharedPlaylists".to_owned(),
-            Value::Bool(runtime_settings.config.playback.shared_playlist_enabled),
+        let mut features = ClientSession::room_features(
+            "GUI",
+            runtime_settings.config.playback.shared_playlist_enabled,
+            true,
         );
-        features.insert("chat".to_owned(), Value::Bool(true));
-        features.insert("uiMode".to_owned(), Value::String("GUI".to_owned()));
-        features.insert("featureList".to_owned(), Value::Bool(true));
-        features.insert("readiness".to_owned(), Value::Bool(true));
-        features.insert("managedRooms".to_owned(), Value::Bool(true));
-        features.insert("persistentRooms".to_owned(), Value::Bool(true));
-        features.insert("setOthersReadiness".to_owned(), Value::Bool(true));
         features.insert("mediaMatch".to_owned(), Value::Bool(true));
-        features.insert("sorottePlexPlaylistUris".to_owned(), Value::Bool(true));
-        ClientSession::advertise_readiness_v2(&mut features);
-        ClientSession::advertise_playback_barrier_v1(&mut features);
-        ClientSession::advertise_participant_status_v1(&mut features);
-        features.insert(
-            sorotte_protocol::SOROTTE_LARGE_PROTOCOL_FRAMES_V1.to_owned(),
-            serde_json::Value::Bool(true),
-        );
+        features.insert("sorottePlexPlaylistUris".into(), Value::Bool(true));
         Value::Object(features)
     }
 
@@ -270,25 +256,11 @@ impl GuiClientSession {
         let mut hello = HelloPayload::new(username, room, SYNCPLAY_WIRE_VERSION)
             .with_realversion(SYNCPLAY_COMPAT_VERSION)
             .with_features(Self::client_hello_features(runtime_settings));
-        if let Some(server_password) = runtime_settings
-            .config
-            .connection
-            .server_password
-            .as_ref()
-            .map(|password| password.expose_secret())
-            .filter(|value| !value.is_empty())
-        {
-            hello.extra.insert(
-                "password".to_owned(),
-                Value::String(syncplay_server_password_token(server_password)),
-            );
-        }
-        if let Some(reconnect_token) = readiness_reconnect_token.filter(|token| !token.is_empty()) {
-            hello.extra.insert(
-                SOROTTE_READINESS_RECONNECT_TOKEN.to_owned(),
-                Value::String(reconnect_token.to_owned()),
-            );
-        }
+        sorotte_client_app::app_boundary::transport::set_server_password(
+            &mut hello,
+            runtime_settings.config.connection.server_password.as_ref(),
+        );
+        hello.set_readiness_reconnect_token(readiness_reconnect_token);
 
         encode_message_line(&ProtocolMessage::hello(hello))
             .expect("client-core GUI startup hello should encode")
@@ -519,6 +491,13 @@ impl GuiClientSession {
         }
 
         let now = Instant::now();
+        if self
+            .runtime
+            .publish_native_transport_if_needed(self.dont_slow_down_with_me)
+        {
+            self.next_state_sync_heartbeat_at = Some(now + Self::STATE_SYNC_HEARTBEAT_INTERVAL);
+            return;
+        }
         let Some(next_heartbeat_at) = self.next_state_sync_heartbeat_at else {
             self.next_state_sync_heartbeat_at = Some(now + Self::STATE_SYNC_HEARTBEAT_INTERVAL);
             return;
@@ -814,7 +793,13 @@ impl GuiClientSession {
             let message = item.message.map_err(|error| {
                 format!("Inbound client-session message decode failed: {error}")
             })?;
-            self.apply_protocol_message(message, received_at_seconds)?;
+            for message in self
+                .runtime
+                .session_mut()
+                .order_room_messages(message, received_at_seconds)
+            {
+                self.apply_protocol_message(message, received_at_seconds)?;
+            }
         }
         Ok(())
     }

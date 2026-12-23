@@ -1,5 +1,5 @@
 use super::*;
-use crate::MAX_PENDING_LOCAL_PLAYLIST_ECHOES;
+use crate::{MAX_PENDING_LOCAL_PLAYLIST_ECHOES, PlaylistEditIntent};
 
 #[test]
 fn queued_runtime_control_set_playlist_and_index_emit_protocol_messages() {
@@ -1525,4 +1525,137 @@ fn client_runtime_delete_playlist_index_is_omitted_for_invalid_index() {
         "delete command should be suppressed for invalid index"
     );
     assert!(runtime.control().outbound_messages().is_empty());
+}
+
+#[test]
+fn native_and_direct_editors_guard_the_observed_row_before_optimistic_projection() {
+    for action in ["relocate", "replay", "append", "queue-and-select", "clear"] {
+        let mut session = ClientSession::default();
+        session.apply_hello_json(r#"{"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.5","features":{"sharedPlaylists":true,"sorottePlaylistEditBase":true}}}"#).unwrap();
+        session.apply_message_json(r#"{"Set":{"playlistChange":{"files":["before","same","same"],"sorottePlaylistEpoch":7}}}"#).unwrap();
+        session
+            .apply_message_json(r#"{"Set":{"playlistIndex":{"index":1,"sorottePlaylistEpoch":7}}}"#)
+            .unwrap();
+        let actions = match action {
+            "append" | "queue-and-select" => session.runtime_actions_for_local_playlist_queue(
+                "next".into(),
+                action == "queue-and-select",
+            ),
+            "clear" => session.runtime_actions_for_local_playlist_replace(vec![], None),
+            _ => session.runtime_actions_for_local_playlist_delete(i64::from(action == "replay")),
+        };
+        let intent = match action {
+            "replay" => PlaylistEditIntent::Replay,
+            "append" => PlaylistEditIntent::Append,
+            _ => PlaylistEditIntent::Replace,
+        };
+        let direct = session.direct_commands_with_intent(&actions, intent);
+        let mut effects = RecordingRuntimeControl::default();
+        assert!(
+            session
+                .send_playlist_edit(&actions, &mut effects, intent)
+                .unwrap()
+        );
+        assert_eq!(
+            effects.playlist_index_updates.len(),
+            usize::from(matches!(action, "relocate" | "replay" | "queue-and-select"))
+        );
+        let mut runtime = ClientRuntime::new(
+            session,
+            RecordingPlayer::default(),
+            QueuedRuntimeControl::default(),
+        );
+        let changed = match action {
+            "append" | "queue-and-select" => {
+                runtime.run_queue_playlist_item("next", action == "queue-and-select")
+            }
+            "clear" => runtime.run_replace_playlist(vec![], None),
+            _ => runtime.run_delete_playlist_index(i64::from(action == "replay")),
+        };
+        assert!(changed.unwrap());
+        assert_eq!(direct.len(), 1);
+        assert_eq!(
+            runtime
+                .control()
+                .outbound_messages()
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            direct
+        );
+        let msg = serde_json::to_value(&direct[0]).unwrap();
+        let base = &msg["Set"]["playlistChange"]["sorottePlaylistEditBase"];
+        assert_eq!(base["index"], 1);
+        assert_eq!(base["epoch"], 7);
+        assert_eq!(base["replay"], action == "replay");
+        assert_eq!(
+            base["appendFrom"].as_u64(),
+            (action == "append").then_some(3)
+        );
+        // Rejection restores the canonical list even after an optimistic delete.
+        let session = runtime.session_mut_for_test();
+        session.apply_message_json(r#"{"Set":{"playlistChange":{"files":["before","same","same"],"user":"room1","sorottePlaylistEpoch":8,"sorottePlaylistRejected":"stale"}}}"#).unwrap();
+        session
+            .apply_message_json(
+                r#"{"Set":{"playlistIndex":{"index":2,"user":"room1","sorottePlaylistEpoch":8}}}"#,
+            )
+            .unwrap();
+        assert_eq!(session.current_room_playlist().unwrap().index, Some(2));
+        assert_eq!(
+            session.current_room_playlist().unwrap().files,
+            ["before", "same", "same"]
+        );
+    }
+}
+
+#[test]
+fn rejected_plans_and_native_projections_preserve_only_confirmed_undo_history() {
+    for (optimistic, guarded) in [(false, false), (false, true), (true, true)] {
+        for undo in [false, true] {
+            let mut session = ClientSession::default();
+            let hello = serde_json::json!({"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.5",
+                "features":{"sharedPlaylists":true,"sorottePlaylistEditBase":guarded}}});
+            session.apply_hello_json(&hello.to_string()).unwrap();
+            let snapshot = |session: &mut ClientSession, files: &[&str], index, epoch| {
+                let frame = serde_json::json!({"Set":{"playlistChange":{"files":files,"user":"bob","sorottePlaylistEpoch":epoch},
+                    "playlistIndex":{"index":index,"sorottePlaylistEpoch":epoch}}});
+                session.apply_message_json(&frame.to_string()).unwrap();
+            };
+            let base = ["One", "Two"];
+            let accepted = ["One", "Two", "Spare"];
+            snapshot(&mut session, &base, 0, 1);
+            snapshot(&mut session, &accepted, 0, 2);
+            // A sequence of stale snapshots with only the selection changed.
+            for epoch in 3..=18 {
+                let actions = if undo {
+                    session.runtime_actions_for_local_playlist_undo()
+                } else {
+                    session.runtime_actions_for_local_playlist_delete(0)
+                };
+                assert!(!actions.is_empty());
+                assert_eq!(session.model.playlist.undo_snapshots["room1"], base);
+                if optimistic {
+                    session.apply_local_playlist_runtime_actions(&actions);
+                }
+                snapshot(&mut session, &accepted, epoch % 2, epoch);
+                assert!(session.can_undo_playlist_change());
+                assert_eq!(session.model.playlist.undo_snapshots["room1"], base);
+            }
+            let actions = session.runtime_actions_for_local_playlist_undo();
+            if optimistic {
+                session.apply_local_playlist_runtime_actions(&actions);
+            }
+            snapshot(&mut session, &["One", "Two", "Spare", "Winner"], 1, 19);
+            assert_eq!(session.model.playlist.undo_snapshots["room1"], accepted);
+            let actions = session.runtime_actions_for_local_playlist_undo();
+            if optimistic {
+                session.apply_local_playlist_runtime_actions(&actions);
+            }
+            snapshot(&mut session, &accepted, 1, 20);
+            assert_eq!(
+                session.model.playlist.undo_snapshots["room1"],
+                ["One", "Two", "Spare", "Winner"]
+            );
+        }
+    }
 }

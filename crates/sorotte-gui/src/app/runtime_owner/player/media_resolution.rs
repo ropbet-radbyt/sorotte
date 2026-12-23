@@ -1,14 +1,9 @@
 use super::*;
 use sorotte_plex::PlexStreamTarget;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum GuiMediaResolutionPriority {
-    CurrentPlayer,
-    LocalExact,
-    IndexedLocal,
-    AlternateMatch,
-    StreamFallback,
-}
+use sorotte_client_core::media_resolution::{
+    MediaResolutionPriority as GuiMediaResolutionPriority, SourceDecision, choose_source,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum GuiMediaResolutionExecution {
@@ -248,25 +243,19 @@ impl GuiMediaResolutionPlan {
         &self,
         fallback_policy: GuiMediaResolutionFallbackPolicy,
     ) -> GuiMediaResolutionDecision {
-        let best_candidate = self.best_candidate();
-        if matches!(
-            fallback_policy,
-            GuiMediaResolutionFallbackPolicy::WaitForHigherPriority
+        match choose_source(
+            self.candidates.iter().map(|candidate| candidate.priority),
+            self.pending_steps.iter().map(|step| step.priority),
+            matches!(
+                fallback_policy,
+                GuiMediaResolutionFallbackPolicy::WaitForHigherPriority
+            ),
         ) {
-            let candidate_priority = best_candidate.map(|candidate| candidate.priority);
-            let has_blocking_pending_step = self
-                .pending_steps
-                .iter()
-                .any(|step| candidate_priority.is_none_or(|priority| step.priority < priority));
-            if has_blocking_pending_step {
-                return GuiMediaResolutionDecision::WaitingForHigherPriority;
-            }
-        }
-
-        match best_candidate {
-            Some(candidate) => GuiMediaResolutionDecision::Ready(candidate.clone()),
-            None if self.pending_steps.is_empty() => GuiMediaResolutionDecision::Exhausted,
-            None => GuiMediaResolutionDecision::WaitingForHigherPriority,
+            SourceDecision::Wait => GuiMediaResolutionDecision::WaitingForHigherPriority,
+            SourceDecision::Ready(_) => GuiMediaResolutionDecision::Ready(
+                self.best_candidate().expect("available candidate").clone(),
+            ),
+            SourceDecision::Exhausted => GuiMediaResolutionDecision::Exhausted,
         }
     }
 

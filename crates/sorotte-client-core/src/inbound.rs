@@ -184,6 +184,8 @@ pub(crate) struct ClientUserUpdate {
     pub(crate) username: String,
     pub(crate) room: Option<String>,
     pub(crate) file: Option<SharedFile>,
+    pub(crate) file_withdrawn: bool,
+    pub(crate) file_switch: Option<bool>,
     pub(crate) left: bool,
     pub(crate) joined: bool,
     pub(crate) capabilities: Option<PeerCapabilities>,
@@ -194,6 +196,7 @@ pub(crate) struct ClientUserUpdate {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ClientListUser {
+    pub(crate) file_order: Option<u64>,
     pub(crate) position: Option<f64>,
     pub(crate) file: Option<SharedFile>,
     pub(crate) capabilities: Option<PeerCapabilities>,
@@ -229,11 +232,14 @@ pub(crate) enum ClientSetCommand {
     NewControlledRoom(ClientNewControlledRoom),
     Ready(ClientReadyUpdate),
     PlaylistChange {
+        renewal: Option<sorotte_protocol::PlaylistStart>,
         files: Vec<String>,
         user: Option<String>,
         canonical_epoch: Option<u64>,
     },
     PlaylistIndex {
+        retry: Option<sorotte_protocol::CompletionRetry>,
+        start: Option<sorotte_protocol::PlaylistStart>,
         index: Option<i64>,
         user: Option<String>,
         canonical_epoch: Option<u64>,
@@ -268,6 +274,7 @@ impl std::fmt::Debug for ClientSetCommand {
                 files,
                 user,
                 canonical_epoch,
+                ..
             } => formatter
                 .debug_struct("PlaylistChange")
                 .field("files_count", &files.len())
@@ -278,6 +285,7 @@ impl std::fmt::Debug for ClientSetCommand {
                 index,
                 user,
                 canonical_epoch,
+                ..
             } => formatter
                 .debug_struct("PlaylistIndex")
                 .field("index", index)
@@ -308,6 +316,11 @@ impl std::fmt::Debug for ClientSetCommand {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ClientPlaystate {
+    // Absent on older servers. A present null denotes a rejected seek.
+    accepted_seek: Option<Option<f64>>,
+    accepted_transport_base: Option<u64>,
+    transport_rejected: bool,
+    pub(crate) ended: bool,
     pub(crate) position: Option<f64>,
     pub(crate) paused: Option<bool>,
     pub(crate) do_seek: Option<bool>,
@@ -327,6 +340,7 @@ pub(crate) struct ClientPing {
 pub(crate) struct ClientIgnoringOnTheFly {
     pub(crate) server: Option<u32>,
     pub(crate) client: Option<u32>,
+    pub(crate) interim_clock: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -504,7 +518,35 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
             let participant_status_v1 =
                 feature_bool(hello.features.as_ref(), SOROTTE_PARTICIPANT_STATUS_V1)
                     .unwrap_or(false);
+            let playlist_completion = feature_bool(
+                hello.features.as_ref(),
+                sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION,
+            )
+            .unwrap_or(false);
             let capabilities = ServerCapabilities {
+                // Servers that first advertised conditional completion already
+                // correlated playlist edits, including with readiness disabled.
+                playlist_edit_ids: feature_bool(
+                    hello.features.as_ref(),
+                    sorotte_protocol::SOROTTE_PLAYLIST_EDIT_ID,
+                )
+                .unwrap_or(playlist_completion),
+                playlist_edit_base: feature_bool(
+                    hello.features.as_ref(),
+                    sorotte_protocol::SOROTTE_PLAYLIST_EDIT_BASE,
+                )
+                .unwrap_or(false),
+                playlist_completion,
+                file_completion: feature_bool(
+                    hello.features.as_ref(),
+                    sorotte_protocol::SOROTTE_FILE_COMPLETION,
+                )
+                .unwrap_or(false),
+                playlist_start: feature_bool(
+                    hello.features.as_ref(),
+                    sorotte_protocol::SOROTTE_PLAYLIST_START,
+                )
+                .unwrap_or(false),
                 readiness: feature_bool(hello.features.as_ref(), "readiness").unwrap_or_else(
                     || {
                         ClientSession::meets_min_version(
@@ -587,6 +629,9 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                             .into_iter()
                             .map(|(username, user)| {
                                 let file = user.file.and_then(normalize_file_value);
+                                let file_withdrawn = user.event.as_ref().and_then(|event| {
+                                    event.get(sorotte_protocol::SOROTTE_FILE_WITHDRAWN)
+                                }) == Some(&Value::Bool(true));
                                 let joined = user
                                     .event
                                     .as_ref()
@@ -610,6 +655,14 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                                     username,
                                     room: user.room.map(|room| room.name),
                                     file,
+                                    file_withdrawn,
+                                    file_switch: user
+                                        .event
+                                        .as_ref()
+                                        .and_then(|event| {
+                                            event.get(sorotte_protocol::SOROTTE_FILE_SWITCH)
+                                        })
+                                        .and_then(Value::as_bool),
                                     left: user
                                         .event
                                         .as_ref()
@@ -648,6 +701,10 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                     "playlistChange" => set.playlist_change.take().map(|playlist| {
                         let canonical_epoch = playlist.playlist_epoch();
                         ClientSetCommand::PlaylistChange {
+                            renewal: playlist
+                                .extra
+                                .get(sorotte_protocol::SOROTTE_PLAYLIST_START)
+                                .and_then(|value| serde_json::from_value(value.clone()).ok()),
                             files: canonical_playlist_files_from_change(&playlist),
                             user: playlist.user,
                             canonical_epoch,
@@ -656,6 +713,14 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                     "playlistIndex" => set.playlist_index.take().map(|playlist| {
                         let canonical_epoch = playlist.playlist_epoch();
                         ClientSetCommand::PlaylistIndex {
+                            retry: playlist
+                                .extra
+                                .get(sorotte_protocol::SOROTTE_COMPLETION_RETRY)
+                                .and_then(|value| serde_json::from_value(value.clone()).ok()),
+                            start: playlist
+                                .extra
+                                .get(sorotte_protocol::SOROTTE_PLAYLIST_START)
+                                .and_then(|value| serde_json::from_value(value.clone()).ok()),
                             index: playlist.index_value(),
                             user: playlist.user,
                             canonical_epoch,
@@ -712,6 +777,10 @@ pub(crate) fn normalize_client_protocol_message(message: ProtocolMessage) -> Cli
                                 (
                                     username,
                                     ClientListUser {
+                                        file_order: user
+                                            .extra
+                                            .get(sorotte_protocol::SOROTTE_FILE_ORDER)
+                                            .and_then(Value::as_u64),
                                         position: user.position.filter(|position| {
                                             position.is_finite() && *position >= 0.0
                                         }),
@@ -796,6 +865,24 @@ fn normalize_client_state_payload_with_participant_status(
         playstate: state.playstate.map(|playstate| {
             let transport_revision = playstate.transport_revision().unwrap_or(Some(0));
             ClientPlaystate {
+                ended: playstate
+                    .extra
+                    .get(sorotte_protocol::SOROTTE_PLAYLIST_ENDED)
+                    .and_then(Value::as_bool)
+                    == Some(true),
+                transport_rejected: playstate
+                    .extra
+                    .get(sorotte_protocol::SOROTTE_TRANSPORT_REJECTED)
+                    .and_then(Value::as_bool)
+                    == Some(true),
+                accepted_transport_base: playstate
+                    .extra
+                    .get(sorotte_protocol::SOROTTE_ACCEPTED_TRANSPORT_BASE)
+                    .map(|v| v.as_u64().unwrap_or(0)),
+                accepted_seek: playstate
+                    .extra
+                    .get(sorotte_protocol::SOROTTE_ACCEPTED_SEEK)
+                    .map(|value| value.as_f64()),
                 position: playstate.position,
                 paused: playstate.paused,
                 do_seek: playstate.do_seek,
@@ -814,10 +901,102 @@ fn normalize_client_state_payload_with_participant_status(
             .map(|ignoring| ClientIgnoringOnTheFly {
                 server: ignoring.server,
                 client: ignoring.client,
+                interim_clock: false,
             }),
         participant_status_snapshot: participant_status.snapshot,
         participant_status_scope: participant_status.scope,
         participant_status_scope_invalid: participant_status.scope_invalid,
+    }
+}
+
+impl ClientStateUpdate {
+    /// A periodic State may still echo the previous command's counter.
+    /// A counter can restart at one after an acknowledgement. A clock
+    /// on the base revision or older cannot release a newer command.
+    /// Acknowledge a forced readiness clock without retiring a seek that
+    /// is still waiting for its matching Play/Pause intent. Otherwise the
+    /// next heartbeat can resend the replay and its rejection can collide
+    /// with a newer command using the same counter.
+    pub(crate) fn protect_pending_transport(
+        &mut self,
+        pending: Option<&crate::session::PendingTransport>,
+    ) {
+        if let Some(command) = pending
+            && command.receipt.matches_counter(self)
+            && let Some(ignore) = &mut self.ignoring_on_the_fly
+            && let Some(clock) = &self.playstate
+            && clock
+                .transport_revision
+                .is_some_and(|rev| rev <= command.receipt.base_revision)
+            && clock.do_seek != Some(true)
+            && clock.accepted_seek.is_none()
+            && clock.accepted_transport_base.is_none()
+            && !clock.transport_rejected
+        {
+            if ignore.server.is_none() {
+                self.ignoring_on_the_fly = None;
+            } else {
+                ignore.interim_clock = ignore.server.is_some_and(|counter| counter > 0)
+                    && command.receipt.is_seek
+                    && clock.transport_revision == Some(command.receipt.base_revision)
+                    && clock.do_seek == Some(false)
+                    && clock.paused == Some(!command.receipt.paused);
+            }
+        }
+    }
+
+    /// Match the input and validate the projected position separately. Callers
+    /// still check wire identity, authority, scope and the admitted revision.
+    pub(crate) fn transport_receipt(
+        &self,
+        session: &ClientSession,
+        mut receipt: crate::session::TransportReceipt,
+    ) -> Option<crate::session::TransportReceipt> {
+        let sample = self.playstate.as_ref()?;
+        if sample.transport_rejected
+            || sample
+                .accepted_transport_base
+                .is_some_and(|base| base != receipt.base_revision)
+        {
+            return None;
+        }
+        // Changing pause ownership and the clock is one atomic server
+        // operation with two revisions. Old servers omit the accepted base.
+        // Permit that second step only on a forced reply to a real transition.
+        if receipt.base_revision.checked_add(2) == Some(sample.transport_revision?)
+            && session.current_room_playstate()?.paused == Some(!receipt.paused)
+            && self.ignoring_on_the_fly.as_ref()?.server? > 0
+            && (sample.accepted_transport_base.is_some()
+                || self.ping.as_ref()?.server_rtt.is_some())
+        {
+            receipt.base_revision += 1;
+        }
+        if !receipt.is_seek {
+            return Some(receipt);
+        }
+        let position = sample.position?;
+        let advance = position - receipt.target_position;
+        match sample.accepted_seek {
+            Some(target) if target != Some(receipt.target_position) => return None,
+            _ if advance == 0. => return Some(receipt),
+            _ if receipt.paused || !(0.0..=90.).contains(&advance) => return None,
+            Some(_) => {}
+            // Legacy servers do not identify the unprojected target. Only
+            // their forced, timed acknowledgement of a playing seek can
+            // include a forward delay. Reject ordinary clocks and corrections.
+            None => {
+                let rtt = self.ping.as_ref()?.server_rtt?;
+                if self.ignoring_on_the_fly.as_ref()?.server? == 0
+                    || !rtt.is_finite()
+                    || rtt < 0.
+                    || advance > (rtt * 2.).clamp(0.25, 1.)
+                {
+                    return None;
+                }
+            }
+        }
+        receipt.target_position = position;
+        Some(receipt)
     }
 }
 

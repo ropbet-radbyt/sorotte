@@ -19,6 +19,25 @@ impl ClientSession {
         self.model.room.name.as_deref()
     }
 
+    pub fn room_switch_pending(&self) -> bool {
+        self.model
+            .controller
+            .pending_local_room_switch_target
+            .is_some()
+    }
+
+    pub(crate) fn server_sends_switch_playlist(&self) -> bool {
+        self.server_capabilities()
+            .is_some_and(|caps| caps.shared_playlists && caps.playlist_completion)
+    }
+
+    pub(crate) fn awaiting_room_playback(&self) -> bool {
+        let playlist = &self.model.playlist;
+        self.room_switch_pending()
+            || (playlist.expect_switch_playlist
+                && !(playlist.received_first_list && playlist.received_first_index))
+    }
+
     /// The next connection follows an outstanding room request even if its
     /// server acknowledgement was lost with the previous transport.
     pub fn connection_target_room(&self) -> Option<&str> {
@@ -91,6 +110,68 @@ impl ClientSession {
             .users
             .get(username)
             .map(|user| user.file.is_some())
+    }
+
+    /// Evidence from a current file-only announcement, including our own.
+    /// Withdrawing a copy removes its evidence before a later publication.
+    pub fn file_host(
+        &self,
+        username: &str,
+    ) -> Option<&sorotte_protocol::file_privacy::FileEvidence> {
+        self.model
+            .room
+            .file_hosts
+            .get(username)
+            .map(|p| &p.evidence)
+    }
+
+    /// A live, uninterrupted player bridges changes among other publishers.
+    /// Remember their latest evidence, including alternate copies, so the
+    /// successor can prove continuity later. A host switch already retired
+    /// the old binding when the publication was applied.
+    pub fn refresh_file_binding(
+        &self,
+        bound: &mut Vec<(String, sorotte_protocol::file_privacy::FileEvidence)>,
+    ) -> bool {
+        let local = self
+            .username()
+            .is_some_and(|name| self.file_host(name).is_some());
+        let mut current = Vec::new();
+        for (name, peer) in &self.model.room.file_hosts {
+            if Some(name.as_str()) == self.username() {
+                continue;
+            }
+            if local
+                || bound.iter().any(|(before, old)| {
+                    old.confirms(&peer.evidence)
+                        || (before == name && !old.conflicts(&peer.evidence))
+                })
+            {
+                current.push((name.clone(), peer.evidence.clone()));
+            }
+        }
+        *bound = current;
+        local || !bound.is_empty()
+    }
+
+    /// A disconnected player cannot vouch for continuity. Require the
+    /// surviving host to confirm the binding. Other people's private copy
+    /// changes neither disprove nor rescue a host that changed videos.
+    pub fn file_binding_continues(
+        &self,
+        bound: &[(String, sorotte_protocol::file_privacy::FileEvidence)],
+    ) -> bool {
+        self.model
+            .room
+            .file_hosts
+            .iter()
+            .filter(|(name, _)| Some(name.as_str()) != self.username())
+            .min_by_key(|(_, peer)| peer.order)
+            .is_some_and(|(name, peer)| {
+                bound
+                    .iter()
+                    .any(|(before, evidence)| name == before && evidence.confirms(&peer.evidence))
+            })
     }
 
     pub fn user_file_name(&self, username: &str) -> Option<&str> {
@@ -312,6 +393,14 @@ impl ClientSession {
 
         if let Some(username) = self.model.connection.username.clone() {
             let file = Self::shared_file_from_file_payload(&sanitized_payload);
+            // Withdraw before opening a replacement. The server echo can
+            // arrive after the next decoder has already attached.
+            if file.is_none()
+                && self.model.room.file_hosts.remove(&username).is_some()
+                && self.model.room.file_hosts.is_empty()
+            {
+                self.retire_playback_controls();
+            }
             self.set_user_file(&username, file);
         }
 
@@ -334,6 +423,74 @@ impl ClientSession {
             .and_then(|room_name| self.model.playlist.rooms.get(room_name))
     }
 
+    fn room_media_durations(&self) -> Option<sorotte_protocol::file_privacy::PlaybackDurations> {
+        let room = self.room()?;
+        let target = self
+            .current_room_playlist()
+            .and_then(|list| list.index)
+            .and_then(|index| self.playlist_target_for_room_index(room, index));
+        let copies = self
+            .model
+            .room
+            .users
+            .values()
+            .filter(|user| user.room.as_deref() == Some(room))
+            .filter_map(|user| user.file.as_ref())
+            .map(|file| {
+                (
+                    file.name.as_deref(),
+                    file.duration.map(FileDuration::as_seconds),
+                )
+            });
+        sorotte_protocol::file_privacy::PlaybackDurations::from_files(target, copies)
+    }
+
+    pub(super) fn file_endpoint(&self) -> f64 {
+        if self
+            .current_room_playlist()
+            .is_some_and(|list| !list.files.is_empty())
+        {
+            return 0.;
+        }
+        self.selection_end_position(0.)
+    }
+
+    // Record changes as the roster arrives, even if several notifications
+    // restore the original duration before the player polls again.
+    pub(super) fn observe_file_endpoint(&mut self, previous: f64) {
+        if self.file_endpoint() != previous {
+            let revision = &mut self.model.room.file_endpoint_revision;
+            *revision = revision.wrapping_add(1);
+        }
+    }
+
+    pub fn current_room_media_duration(&self) -> Option<f64> {
+        let lengths = self.room_media_durations()?;
+        lengths.selected.or_else(|| {
+            Self::same_fileduration(lengths.shortest, lengths.longest).then_some(lengths.longest)
+        })
+    }
+
+    /// A local EOF can precede the selected video's end. Allow a millisecond
+    /// for timestamp precision, regardless of file difference warning settings.
+    pub fn selection_end_position(&self, local_end: f64) -> f64 {
+        match self.room_media_durations() {
+            Some(lengths) if !lengths.reached(local_end) => lengths.endpoint(),
+            _ => local_end,
+        }
+    }
+
+    /// A local decoder can finish ahead of the room because of its personal
+    /// offset or a shorter copy. Only the room clock can release that hold.
+    pub fn reached_selection_end(&self, local_end: f64, room_clock: f64) -> Option<f64> {
+        let end = self.selection_end_position(local_end);
+        (room_clock >= end).then_some(end)
+    }
+
+    pub fn duration_can_complete_selection(&self, seconds: f64) -> bool {
+        seconds >= self.selection_end_position(seconds)
+    }
+
     /// Identifies actual playback resets, including replay of the same row.
     /// Retiring the reset handshake or editing other rows cannot restore a
     /// predecessor's authority to complete this playback episode.
@@ -350,7 +507,25 @@ impl ClientSession {
             .copied()
     }
 
-    pub(crate) fn current_room_playlist_canonical_epoch(&self) -> Option<u64> {
+    pub(crate) fn record_submitted_end(&mut self, position: f64) {
+        self.model.playlist.completion = self.current_room_transport_revision().map(|revision| {
+            crate::model::CompletionReceipt {
+                position,
+                revision,
+                epoch: self.current_room_playlist_canonical_epoch(),
+                retry_revision: None,
+            }
+        });
+    }
+
+    pub fn submitted_playback_end(&self) -> Option<f64> {
+        self.model
+            .playlist
+            .completion
+            .map(|receipt| receipt.position)
+    }
+
+    pub fn current_room_playlist_canonical_epoch(&self) -> Option<u64> {
         self.model
             .room
             .name
@@ -403,17 +578,30 @@ impl ClientSession {
             match action {
                 ClientRuntimeAction::SetPlaylist { files } => {
                     playlist.revision = playlist.revision.wrapping_add(1);
-                    playlist.files = files.clone();
+                    let before = std::mem::replace(&mut playlist.files, files.clone());
                     if playlist.files.is_empty() {
                         playlist.index = None;
                     }
                     playlist.set_by = Some(local_username.clone());
-                    self.model
+                    let guarded = self
+                        .server_capabilities()
+                        .is_some_and(|c| c.playlist_edit_base);
+                    if !guarded {
+                        // A legacy native player applies edits immediately and
+                        // may receive no acknowledgement. Planning alone never
+                        // consumes Undo, including for unsent or refused edits.
+                        self.capture_playlist_undo_snapshot(&room_name, &before, files);
+                    }
+                    let tracker = self
+                        .model
                         .playlist
                         .pending_local_change_echoes
                         .entry(room_name.clone())
-                        .or_default()
-                        .record(playlist.revision, files);
+                        .or_default();
+                    if guarded {
+                        tracker.confirmed_files.get_or_insert(before);
+                    }
+                    tracker.record(playlist.revision, files);
                     playlist_changed = true;
                 }
                 ClientRuntimeAction::SetPlaylistIndex { index } => {
@@ -469,7 +657,53 @@ impl ClientSession {
             .copied()
     }
 
-    pub(crate) fn current_room_transport_revision(&self) -> Option<u64> {
+    pub fn current_room_playstate_receipt_sequence(&self) -> Option<u64> {
+        let room = self.room()?;
+        self.model
+            .room
+            .playstate_receipt_sequences
+            .get(room)
+            .copied()
+    }
+
+    pub(crate) fn local_membership_epoch(&self) -> Option<u64> {
+        self.canonical_participant_readiness(self.username()?)
+            .map(|participant| participant.membership_epoch)
+    }
+
+    pub(crate) fn playback_scope(&self) -> Option<sorotte_protocol::PlaybackScope> {
+        self.username()?;
+        Some(sorotte_protocol::PlaybackScope {
+            room: self.room()?.to_owned(),
+            membership_epoch: self.local_membership_epoch(),
+            transport_revision: self.current_room_transport_revision()?,
+        })
+    }
+
+    /// The index can arrive just before its initial paused-zero clock.
+    /// Never promote an older selection after a new transport action.
+    pub fn pending_playlist_start(&self) -> Option<sorotte_protocol::PlaylistStart> {
+        self.model
+            .playlist
+            .selection_start
+            .filter(|start| self.playlist_start_is_current(*start))
+    }
+
+    pub(crate) fn playlist_start_is_current(&self, start: sorotte_protocol::PlaylistStart) -> bool {
+        if self.current_room_playlist_canonical_epoch() != Some(start.playlist_epoch) {
+            return false;
+        }
+        let Some(revision) = self.current_room_transport_revision() else {
+            return true;
+        };
+        revision < start.transport_revision
+            || (revision == start.transport_revision
+                && self
+                    .current_room_playstate()
+                    .is_some_and(|state| state.paused == Some(true) && state.position == Some(0.)))
+    }
+
+    pub fn current_room_transport_revision(&self) -> Option<u64> {
         let room_name = self.model.room.name.as_deref()?;
         self.model
             .room
@@ -492,6 +726,20 @@ impl ClientSession {
             }
         }
         Some(playstate)
+    }
+
+    /// When the requested frame falls outside this copy, its physical
+    /// position and pause cannot describe the user's room controls.
+    /// This is a coordinate conversion, never proof of completion.
+    pub fn room_playstate_for_clipped_player_at(
+        &self,
+        now_seconds: f64,
+        offset_seconds: f64,
+        duration_seconds: Option<f64>,
+    ) -> Option<RoomPlaystateView> {
+        let clock = self.current_room_playstate_at(now_seconds)?;
+        let frame = clock.position? + offset_seconds;
+        (frame < 0. || duration_seconds.is_some_and(|d| d > 0. && frame >= d)).then_some(clock)
     }
 
     pub fn current_room_playstate_has_remote_authority(&self) -> bool {

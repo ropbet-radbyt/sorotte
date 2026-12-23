@@ -1,23 +1,33 @@
 use super::*;
 
 impl ClientSession {
+    pub(crate) fn confirmed_playback_end(&self) -> bool {
+        self.model.playlist.confirmed_end_revision.is_some()
+            && self.model.playlist.confirmed_end_revision == self.current_room_transport_revision()
+    }
+
+    // Only an explicit Play on the accepted terminal pause means replay.
+    // Ordinary samples, physical EOF and manual near-end pauses never do.
+    pub(super) fn play_restarts_selection(&self, pause: Option<bool>) -> bool {
+        pause == Some(false)
+            && self.confirmed_playback_end()
+            && self.local_can_control() == Some(true)
+    }
+
+    pub(crate) fn terminal_playstate(&self, position: f64) -> PlaystatePayload {
+        self.with_current_transport_revision(
+            PlaystatePayload::new()
+                .with_position(position)
+                .with_paused(true)
+                .with_do_seek(false),
+        )
+    }
+
     pub fn runtime_actions_for_local_seek(
         &mut self,
         target_position: f64,
     ) -> Vec<ClientRuntimeAction> {
-        let previous_position = self
-            .model
-            .playback
-            .local_position
-            .or_else(|| {
-                self.current_room_playstate()
-                    .and_then(|playstate| playstate.position)
-            })
-            .unwrap_or(0.0);
-        self.runtime_actions_for_local_seek_with_previous_position(
-            target_position,
-            previous_position,
-        )
+        self.plan_manual_seek(Some(target_position), None)
     }
 
     pub fn local_seek_target_allowed(&self, target_position: f64, _now_seconds: f64) -> bool {
@@ -32,23 +42,42 @@ impl ClientSession {
         Some(target_position.max(0.0))
     }
 
-    pub(super) fn runtime_actions_for_local_seek_with_previous_position(
+    pub(crate) fn plan_manual_seek(
         &mut self,
-        target_position: f64,
-        previous_position: f64,
+        target: Option<f64>,
+        room_origin: Option<f64>,
     ) -> Vec<ClientRuntimeAction> {
+        let (target_position, fallback_origin) = match target {
+            Some(position) if self.redundant_end_seek(position, None) => return Vec::new(),
+            Some(position) => (position, 0.),
+            None => match self.last_manual_seek_origin() {
+                Some(origin) => (origin, origin),
+                None => return Vec::new(),
+            },
+        };
+        let previous_position = room_origin
+            .or_else(|| self.manual_seek_position())
+            .unwrap_or(fallback_origin);
+        let actions = self.stage_manual_seek(target_position);
+        if !actions.is_empty() {
+            self.record_seek_origin(previous_position);
+        }
+        actions
+    }
+
+    pub(crate) fn record_seek_origin(&mut self, position: f64) {
+        self.model.playlist.last_seek_position_before_manual_seek = Some(position);
+    }
+
+    pub(super) fn stage_manual_seek(&mut self, target_position: f64) -> Vec<ClientRuntimeAction> {
         let Some(target_position) = self.normalized_local_seek_target(target_position) else {
             return Vec::new();
         };
-
-        self.model.playlist.last_seek_position_before_manual_seek = Some(previous_position);
         self.model.playback.local_position = Some(target_position);
         vec![ClientRuntimeAction::SetPosition(target_position)]
     }
 
-    /// Builds the ordered protocol edge paired with a runtime-owned local
-    /// seek. The public action API keeps its established exhaustive enum
-    /// surface; only `ClientRuntime` consumes this internal state obligation.
+    /// Pair a local seek with its ordered protocol edge for both player adapters.
     pub(crate) fn causal_state_for_local_seek_actions(
         &mut self,
         actions: &[ClientRuntimeAction],
@@ -72,24 +101,82 @@ impl ClientSession {
             })
             .or(self.model.playback.local_paused)
             .unwrap_or(true);
-        self.model.playback.client_ignoring_on_the_fly = self
-            .model
-            .playback
-            .client_ignoring_on_the_fly
-            .saturating_add(1);
+        Some(self.local_transport_state(*target_position, paused, true))
+    }
+
+    /// Play resumes a revisioned pause at the accepted room position. A
+    /// delayed decoder can still be reporting either side of the last seek.
+    /// Explicit seeks (including replay) carry their own positions.
+    pub(super) fn transport_command_position(
+        &self,
+        position: f64,
+        pause: Option<bool>,
+        seek: bool,
+    ) -> f64 {
+        if !seek
+            && pause == Some(false)
+            && self.current_room_transport_revision().is_some()
+            && let Some(state) = self.current_room_playstate()
+            && state.paused == Some(true)
+            && let Some(frozen) = state.position
+        {
+            return sorotte_protocol::resume_position(frozen, position);
+        }
+        position
+    }
+
+    pub(crate) fn local_transport_state(
+        &mut self,
+        position: f64,
+        paused: bool,
+        seek: bool,
+    ) -> StatePayload {
+        let position = self.transport_command_position(position, Some(paused), seek);
         let playstate = self.with_current_transport_revision(
             PlaystatePayload::new()
-                .with_position(*target_position)
+                .with_position(position)
                 .with_paused(paused)
-                .with_do_seek(true),
+                .with_do_seek(seek),
         );
-        Some(
-            StatePayload::new()
-                .with_playstate(playstate)
-                .with_ignoring_on_the_fly(
-                    IgnoringOnTheFlyPayload::new()
-                        .with_client(self.model.playback.client_ignoring_on_the_fly),
-                ),
+        // A user command is not a receipt for a pending server correction.
+        StatePayload::new()
+            .with_playstate(playstate)
+            .with_ignoring_on_the_fly(
+                IgnoringOnTheFlyPayload::new().with_client(self.advance_local_transport_counter()),
+            )
+    }
+
+    /// A shorter alternate copy cannot turn a forward gesture into
+    /// a rewind. Classify against the accepted endpoint before clamping.
+    fn confirmed_seek_endpoint(&self, position: f64) -> Option<f64> {
+        let end = self.current_room_playstate()?.position?;
+        (self.confirmed_playback_end() && position >= end).then_some(end)
+    }
+
+    /// A rewind already on the wire or in the queue makes a return to
+    /// the endpoint meaningful. Once queued, another skip must leave
+    /// that return and its Undo origin intact.
+    pub(crate) fn redundant_end_seek(
+        &self,
+        position: f64,
+        pending: Option<&PendingTransport>,
+    ) -> bool {
+        self.confirmed_seek_endpoint(position)
+            .is_some_and(|end| pending.is_none_or(|command| command.seek_anchor(end) >= end))
+    }
+
+    /// Bound room-time commands using the selection, independently of the
+    /// local decoder. Physical scrubbing and seek undo retain their own time.
+    pub fn room_seek_target(&self, position: f64) -> f64 {
+        if !position.is_finite() {
+            return position;
+        }
+        if let Some(end) = self.confirmed_seek_endpoint(position) {
+            return end;
+        }
+        position.clamp(
+            0.,
+            self.current_room_media_duration().unwrap_or(f64::INFINITY),
         )
     }
 
@@ -105,27 +192,27 @@ impl ClientSession {
             .and_then(|playstate| playstate.position)
             .or(self.model.playback.local_position)
             .unwrap_or(0.0);
-        self.runtime_actions_for_local_seek(baseline_position + offset_seconds)
+        self.runtime_actions_for_local_seek(
+            self.room_seek_target(baseline_position + offset_seconds),
+        )
+    }
+
+    fn manual_seek_position(&self) -> Option<f64> {
+        if self.confirmed_playback_end() {
+            return self.current_room_playstate().and_then(|p| p.position);
+        }
+        self.model.playback.local_position.or_else(|| {
+            self.current_room_playstate()
+                .and_then(|playstate| playstate.position)
+        })
+    }
+
+    pub(super) fn last_manual_seek_origin(&self) -> Option<f64> {
+        self.model.playlist.last_seek_position_before_manual_seek
     }
 
     pub fn runtime_actions_for_local_seek_undo(&mut self) -> Vec<ClientRuntimeAction> {
-        let Some(target_position) = self.model.playlist.last_seek_position_before_manual_seek
-        else {
-            return Vec::new();
-        };
-        let current_position = self
-            .model
-            .playback
-            .local_position
-            .or_else(|| {
-                self.current_room_playstate()
-                    .and_then(|playstate| playstate.position)
-            })
-            .unwrap_or(target_position);
-        self.runtime_actions_for_local_seek_with_previous_position(
-            target_position,
-            current_position,
-        )
+        self.plan_manual_seek(None, None)
     }
 
     pub(super) fn evaluate_desync_correction_for_room_playstate(

@@ -298,3 +298,70 @@ fn initial_legacy_self_echo_preserves_the_newer_local_position() {
         assert_eq!(session.local_position_seconds(), Some(12.5));
     }
 }
+
+#[test]
+fn pause_or_play_during_seek_convergence_preserves_the_accepted_trajectory() {
+    for (paused, expected) in [(true, 20.), (false, 20.5)] {
+        for stale in [3., 27.5] {
+            let mut session = joined_session();
+            let first = reconcile(
+                &mut session,
+                state(Some(12), 20., paused, true),
+                1.,
+                paused,
+                10.,
+                None,
+            );
+            assert!(first.playstate.is_none());
+            let reply = reconcile(
+                &mut session,
+                StatePayload::new(),
+                stale,
+                !paused,
+                10.5,
+                Some(LocalPauseMutationIntent {
+                    paused: !paused,
+                    base_transport_revision: Some(12),
+                }),
+            );
+            let play = reply.playstate.unwrap();
+            assert_eq!(play.position, Some(expected));
+            assert_ne!(play.do_seek, Some(true));
+            assert_eq!(play.paused, Some(!paused));
+            assert_eq!(session.model.playback.local_position, Some(stale));
+        }
+    }
+}
+
+#[test]
+fn play_carries_real_native_progress_while_a_delayed_seek_sample_cannot_move_the_room() {
+    for seek in [true, false] {
+        for (sample, expected) in [(6.95, 7.), (7., 7.), (7.75, 7.75), (8., 8.), (8.01, 7.)] {
+            let mut session = joined_session();
+            let first = reconcile(
+                &mut session,
+                state(Some(12), 7., true, seek),
+                sample,
+                true,
+                10.,
+                None,
+            );
+            assert!(first.playstate.is_none());
+            let reply = reconcile(
+                &mut session,
+                StatePayload::new(),
+                sample,
+                false,
+                11.1,
+                Some(LocalPauseMutationIntent {
+                    paused: false,
+                    base_transport_revision: Some(12),
+                }),
+            );
+            let play = reply.playstate.unwrap();
+            assert_eq!(play.position, Some(expected), "sample={sample} seek={seek}");
+            assert_ne!(play.do_seek, Some(true));
+            assert_eq!(play.paused, Some(false));
+        }
+    }
+}

@@ -13,6 +13,7 @@ use super::media_resolution::{
     GuiMediaResolutionCandidate, GuiMediaResolutionDecision, GuiMediaResolutionFallbackPolicy,
     GuiMediaResolutionPlan, GuiMediaResolutionTarget,
 };
+use sorotte_client_core::media_resolution::LocalMediaSearchAliases as GuiLocalMediaSearchAliases;
 use sorotte_plex::{
     PlexClientConfig, PlexMatchCacheStagedWrite, cache::PlexMatchCache, http::PlexHttpClient,
     is_plex_playlist_uri, library::PlexStreamTarget, parse_plex_playlist_uri,
@@ -32,56 +33,6 @@ fn is_direct_http_media_url(target: &str) -> bool {
     matches!(parsed.scheme(), "http" | "https")
         && parsed.host_str().is_some()
         && browser_stream_target_kind(target, None) == GuiStreamTargetKind::DirectMediaUrl
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct GuiLocalMediaSearchAliases {
-    exact_file_name: Option<String>,
-    fallback_title: Option<String>,
-    direct_target: Option<String>,
-}
-
-impl GuiLocalMediaSearchAliases {
-    fn for_target(target: &str) -> Self {
-        if !is_plex_playlist_uri(target) {
-            return Self {
-                direct_target: Some(target.to_owned()),
-                ..Self::default()
-            };
-        }
-
-        let Ok(uri) = parse_plex_playlist_uri(target) else {
-            return Self::default();
-        };
-        let exact_file_name = uri.file_name.and_then(|file_name| {
-            Path::new(&file_name)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned)
-        });
-        let fallback_title = uri
-            .title
-            .map(|title| title.trim().to_owned())
-            .filter(|title| !title.is_empty())
-            .filter(|title| exact_file_name.as_deref() != Some(title.as_str()));
-
-        Self {
-            exact_file_name,
-            fallback_title,
-            direct_target: None,
-        }
-    }
-
-    fn ordered_candidates(&self) -> Vec<&str> {
-        self.exact_file_name
-            .iter()
-            .chain(self.fallback_title.iter())
-            .chain(self.direct_target.iter())
-            .map(String::as_str)
-            .collect()
-    }
 }
 
 struct GuiPlaylistSourceStateUpdate<'a> {

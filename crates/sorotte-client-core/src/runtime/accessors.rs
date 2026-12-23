@@ -226,6 +226,111 @@ impl<'a> ClientSessionUpdate<'a> {
         self.cancel_playback_barrier_request_after_room_change(previous_room);
     }
 
+    /// Sorotte can send the destination State immediately before the room
+    /// echo. State has no room name. Deliver membership and selection first so
+    /// its clock, acknowledgement and player evidence all use the new scope.
+    pub fn order_room_messages(
+        &mut self,
+        message: ProtocolMessage,
+        received_at_seconds: f64,
+    ) -> impl Iterator<Item = ProtocolMessage> + use<> {
+        let mut clock = None;
+        let awaiting = self.session.awaiting_room_playback();
+        let membership_pending = self.session.room_switch_pending();
+        // No flags from a previous membership can complete a new snapshot.
+        let have_list = !membership_pending && self.session.model.playlist.received_first_list;
+        let have_index = !membership_pending && self.session.model.playlist.received_first_index;
+        // Sorotte suppresses periodic samples until the forced State is
+        // acknowledged. Keep that protection until the player can load the
+        // destination. Otherwise an older queued heartbeat can replace the
+        // projected clock during a slow playlist transfer.
+        let completes_snapshot = !self.session.server_sends_switch_playlist()
+            || matches!(&message, ProtocolMessage::Set(msg)
+                if (have_list || msg.set.playlist_change.is_some())
+                    && (have_index || msg.set.playlist_index.is_some()));
+        let user = self.session.model.connection.username.as_deref();
+        let switch = &mut self.session.model.controller;
+        let first = match message {
+            frame if !awaiting => Some(frame),
+            ProtocolMessage::State(state) => {
+                if state.state.playstate.is_some() {
+                    switch.pending_room_clock = Some((state, received_at_seconds));
+                }
+                None
+            }
+            ProtocolMessage::Error(_) | ProtocolMessage::Hello(_) => {
+                switch.set_room_switch_target(None);
+                self.session.model.playlist.expect_switch_playlist = false;
+                Some(message)
+            }
+            frame if !membership_pending => {
+                if completes_snapshot {
+                    clock = switch.pending_room_clock.take();
+                }
+                Some(frame)
+            }
+            frame => {
+                let membership = match &frame {
+                    ProtocolMessage::Set(msg) => msg
+                        .set
+                        .room
+                        .as_ref()
+                        .or_else(|| msg.set.user.as_ref()?.get(user?)?.room.as_ref())
+                        .map(|room| &room.name),
+                    ProtocolMessage::List(msg) => match &msg.list {
+                        ListPayload::Rooms(rooms) => user.and_then(|name| {
+                            rooms
+                                .iter()
+                                .find_map(|(room, users)| users.contains_key(name).then_some(room))
+                        }),
+                        ListPayload::Request(_) => None,
+                    },
+                    _ => None,
+                };
+                if let Some(room) = membership {
+                    if let Some(previous) = switch.superseded_room_switches.front() {
+                        switch.pending_room_clock = None;
+                        if previous == room {
+                            switch.superseded_room_switches.pop_front();
+                        }
+                        None
+                    } else if Some(room) == switch.pending_local_room_switch_target.as_ref() {
+                        if completes_snapshot {
+                            clock = switch.pending_room_clock.take();
+                        }
+                        Some(frame)
+                    } else if matches!(&frame, ProtocolMessage::Set(msg) if msg.set.room.is_some())
+                    {
+                        // An explicit server redirect retires the request,
+                        // but the unscoped clock cannot follow the redirect.
+                        switch.set_room_switch_target(None);
+                        Some(frame)
+                    } else {
+                        switch.pending_room_clock = None;
+                        None
+                    }
+                } else {
+                    // Ignore old-room playlist and readiness traffic.
+                    None
+                }
+            }
+        };
+        first.into_iter().chain(clock.map(|(mut state, arrived)| {
+            // Confirmation can take another round trip. Preserve the age of
+            // a running clock without backdating the membership or ping.
+            let elapsed = received_at_seconds - arrived;
+            if elapsed.is_finite()
+                && elapsed > 0.
+                && let Some(play) = state.state.playstate.as_mut()
+                && play.paused == Some(false)
+                && let Some(position) = play.position.as_mut()
+            {
+                *position += elapsed;
+            }
+            ProtocolMessage::State(state)
+        }))
+    }
+
     pub fn apply_protocol_message(
         &mut self,
         message: ProtocolMessage,
@@ -351,7 +456,9 @@ impl<'a> ClientSessionUpdate<'a> {
         now_seconds: f64,
     ) -> Result<(), ProtocolError> {
         for item in decode_message_line_items(json_line)? {
-            self.apply_protocol_message_at(item.message?, now_seconds)?;
+            for frame in self.order_room_messages(item.message?, now_seconds) {
+                self.apply_protocol_message_at(frame, now_seconds)?;
+            }
         }
         Ok(())
     }
@@ -741,7 +848,6 @@ where
             session,
             player,
             control,
-            local_playback_offset_seconds: 0.0,
             ping_metrics: ClientPingMetrics::default(),
             pending_player_playback_telemetry_updates: EffectOutbox::default(),
             pending_ordered_local_file_updates: EffectOutbox::default(),
@@ -770,7 +876,14 @@ where
                 .with_paused(true)
                 .with_position_seconds(0.0),
         );
-        if !self.session.is_active() {
+        // A guarded edit includes any replay. A second, independent seek
+        // could land on the winner of a rejected edit.
+        if !self.session.is_active()
+            || self
+                .session
+                .server_capabilities()
+                .is_some_and(|caps| caps.playlist_edit_base)
+        {
             return Ok(());
         }
         let playstate = self.session.with_current_transport_revision(
@@ -791,8 +904,20 @@ where
         actions: &[ClientRuntimeAction],
         causal_state: Option<StatePayload>,
     ) -> Result<(), PlayerError> {
+        // At a retained EOF the old room pause still owns the final
+        // frame. Moving mpv before the new seek is admitted lets a late
+        // correction drag it back there. Apply the accepted target once,
+        // just like a remote rewind. Native gestures have already moved.
+        let wait_for_room = !actions.is_empty()
+            && causal_state.is_some()
+            && self.session.confirmed_playback_end()
+            && self.session.local_can_control() == Some(true);
         let result = self
-            .dispatch_runtime_actions_with_causal_tracking(actions)
+            .dispatch_runtime_actions_with_causal_tracking(if wait_for_room {
+                &[]
+            } else {
+                actions
+            })
             .and_then(|()| {
                 let Some(state) = causal_state else {
                     return Ok(());
@@ -801,8 +926,11 @@ where
                 self.control
                     .emit_causal_state(state.clone())
                     .map_err(client_effect_player_error)?;
-                self.playback_coordination
-                    .record_emitted_local_transport(&self.session, &state);
+                self.playback_coordination.record_emitted_local_transport(
+                    &self.session,
+                    &state,
+                    !wait_for_room,
+                );
                 Ok(())
             });
         match result {
@@ -874,7 +1002,7 @@ where
         &mut self,
         actions: &[ClientRuntimeAction],
         pause_cause: PlayerCommandCause,
-        expected_playlist_state: Option<(i64, u64)>,
+        expected_playlist_state: Option<(i64, u64, Option<f64>)>,
     ) -> Result<(), PlayerError> {
         for action in actions {
             if let ClientRuntimeAction::SetPaused(paused) = action {
@@ -888,11 +1016,17 @@ where
                 self.player_mut().set_position(position)?;
             } else if let (
                 ClientRuntimeAction::SetPlaylistIndex { index },
-                Some((expected_index, expected_epoch)),
+                Some((expected, epoch, end_position)),
             ) = (action, expected_playlist_state)
             {
+                let completion = self.session.playback_scope().map(|playback| {
+                    sorotte_protocol::PlaylistCompletion {
+                        playback,
+                        end_position,
+                    }
+                });
                 self.control
-                    .emit_playlist_index_if_current(*index, expected_index, expected_epoch)
+                    .emit_playlist_index_if_current(*index, expected, epoch, completion)
                     .map_err(client_effect_player_error)?;
             } else {
                 ClientSession::dispatch_runtime_actions(
@@ -984,6 +1118,11 @@ where
                     // media, connection generation, and controller authority.
                     self.playback_coordination
                         .stage_local_pause_intent(paused, &self.session);
+                    if !paused && self.holding_first_frame(unix_wall_clock_time_seconds()) {
+                        // Publish Play at room time without starting a
+                        // decoder whose first frame is still in the future.
+                        return Ok(());
+                    }
                 }
                 let result = self.execute_causal_pause_command(
                     paused,

@@ -111,7 +111,7 @@ class MutationSelectionTests(unittest.TestCase):
 
     def test_new_boundary_shards_require_actual_selected_tests_and_zero_survivors(self):
         expected = {
-            "plex-http-origin": ("sorotte-plex", "http_boundary_tests::canonical_origin_"),
+            "plex-http-origin": ("sorotte-plex", "native::http_boundary_tests::canonical_origin_"),
             "settings-duplicate-keys": ("sorotte-client-app", "sorotte_ini::duplicate_tests::"),
             "server-local-clock": ("sorotte-server", "local_clock::tests::"),
             "server-resource-permits": ("sorotte-server", "resources::tests::"),

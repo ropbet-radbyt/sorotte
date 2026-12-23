@@ -96,7 +96,11 @@ fn tokenized_media_debug_canary_is_redacted_across_server_domain_carriers() {
         format!("{shared_file:?}"),
         format!(
             "{:?}",
-            ServerInboundCommand::Set(vec![ServerSetCommand::PlaylistChange(vec![target.clone()])])
+            ServerInboundCommand::Set(vec![ServerSetCommand::PlaylistChange(
+                vec![target.clone()],
+                None,
+                crate::inbound::PlaylistEditGuard::Legacy
+            )])
         ),
         format!(
             "{:?}",

@@ -198,6 +198,9 @@ where
             ));
         }
         self.refresh_player_projection_before_local_transport_intent()?;
+        if let Some(paused) = self.pending_command_pause() {
+            return self.run_set_paused(!paused);
+        }
         let original_paused = self.session.model.playback.local_paused;
         let original_ready = self
             .session
@@ -254,6 +257,9 @@ where
             ));
         }
         self.refresh_player_projection_before_local_transport_intent()?;
+        if self.defer_pause_command(paused) {
+            return Ok(true);
+        }
         if paused {
             let _ = self.interrupt_playback_recovery(unix_wall_clock_time_seconds());
         }
@@ -265,12 +271,13 @@ where
         let original_last_paused_on_leave_at_seconds =
             self.session.model.playback.last_paused_on_leave_at_seconds;
         let current_gate_holds_play = self.readiness_gate_holds_current_playback();
-        let actions = self
-            .session
-            .runtime_actions_for_local_pause_set_with_gate_hold(
-                paused,
-                Some(current_gate_holds_play),
-            );
+        let pending_pause = self.pending_command_pause();
+        let actions = self.session.runtime_actions_for_local_pause_change(
+            paused,
+            unix_wall_clock_time_seconds(),
+            Some(current_gate_holds_play),
+            pending_pause,
+        );
         let planned_paused = self.session.model.playback.local_paused;
         let planned_ready = self
             .session
@@ -348,7 +355,7 @@ where
     }
 
     pub fn run_advance_playlist_index(&mut self) -> Result<bool, PlayerError> {
-        let actions = self.session.runtime_actions_for_local_playlist_next();
+        let actions = self.session.runtime_actions_for_explicit_playlist_next();
         self.run_local_playlist_action_batch(actions)
     }
 
@@ -362,7 +369,26 @@ where
     /// pending while authority is absent, but it cannot acquire a selection
     /// identity retroactively and is consumed once that mismatch is knowable.
     pub fn run_advance_playlist_after_natural_completion(&mut self) -> Result<bool, PlayerError> {
-        let Some(completion) = self.pending_natural_playback_completion.as_ref() else {
+        self.advance_after_completion(false)
+    }
+
+    /// Direct players render the confirmed selection. They must not consume
+    /// an optimistic row change when another edit wins the epoch guard.
+    pub fn request_direct_advance_after_completion(&mut self) -> Result<bool, PlayerError> {
+        self.advance_after_completion(true)
+    }
+
+    fn advance_after_completion(&mut self, await_confirmation: bool) -> Result<bool, PlayerError> {
+        let parked = if !await_confirmation && self.pending_natural_playback_completion.is_none() {
+            self.retained_frame_completion()
+        } else {
+            None
+        };
+        let Some(completion) = self
+            .pending_natural_playback_completion
+            .as_ref()
+            .or(parked.as_ref())
+        else {
             return Ok(false);
         };
         let Some(playlist) = self.session.current_room_playlist() else {
@@ -371,20 +397,44 @@ where
         let Some(index) = playlist.index.and_then(|index| usize::try_from(index).ok()) else {
             return Ok(false);
         };
-        let current_selection_revision = self.session.current_room_playlist_selection_revision();
-        let current_canonical_epoch = self.session.current_room_playlist_canonical_epoch();
-        let completion_matches_selection_identity =
-            completion.playlist_selection_revision.is_some()
-                && completion.playlist_selection_revision == current_selection_revision
-                && completion.canonical_playlist_epoch == current_canonical_epoch
-                && completion.playlist_revision == Some(playlist.revision)
-                && completion.playlist_index == playlist.index;
-        if !completion_matches_selection_identity {
-            // File names are not playlist-entry identities: duplicate rows,
-            // loop wraparound, and a peer mutation may all select the same
-            // visible target. Only the exact canonical selection observed at
-            // EOF may advance. A completion received before any playlist
-            // snapshot cannot acquire that identity retroactively.
+        // A held EOF is physical evidence, not permission to send the old
+        // Next. Reuse the attempt's occurrence check even after a row moves.
+        // Older servers and one-shot direct requests keep the exact guard.
+        let current_scope = self.session.playback_scope();
+        let current_epoch = self.session.current_room_playlist_canonical_epoch();
+        let local_end = completion
+            .completed_file
+            .as_ref()
+            .and_then(|file| file.duration_seconds);
+        let scoped = self
+            .session
+            .server_capabilities()
+            .is_some_and(|caps| caps.playlist_completion)
+            && completion
+                .scope
+                .as_ref()
+                .zip(current_scope.as_ref())
+                .is_some_and(|(before, now)| {
+                    before.room == now.room && before.membership_epoch == now.membership_epoch
+                });
+        let held = !await_confirmation && scoped && local_end.is_some();
+        let same_occurrence = if held {
+            completion.selection.matches_current(&self.session)
+        } else {
+            completion.selection
+                == super::playback_coordination::OrderedCompletionSelection::capture(&self.session)
+                && completion.canonical_playlist_epoch == current_epoch
+                && completion.scope == current_scope
+        };
+        if held && !same_occurrence && completion.selection.awaiting_moved_index(&self.session) {
+            return Ok(false);
+        }
+        if !same_occurrence
+            || self
+                .session
+                .current_room_playlist_selection_revision()
+                .is_none()
+        {
             self.pending_natural_playback_completion = None;
             return Ok(false);
         }
@@ -397,24 +447,50 @@ where
             .as_ref()
             .is_some_and(|file| local_file_matches_playlist_target(file, target));
         if !completion_matches_selection {
-            // The canonical room has moved on (or the terminal could not be
-            // tied to a publishable file). Either way, fail closed rather than
-            // advancing an unrelated selection.
             self.pending_natural_playback_completion = None;
             return Ok(false);
         }
 
+        if self.session.submitted_playback_end().is_some() {
+            return Ok(false);
+        }
+        let mut terminal = completion.terminal_position_seconds;
+        let end = if held && let Some(duration) = local_end {
+            let clock = self.current_room_playstate_with_ping_at(unix_wall_clock_time_seconds());
+            let Some(position) = clock
+                .filter(|p| p.paused == Some(false))
+                .and_then(|p| p.position)
+            else {
+                return Ok(false);
+            };
+            if self.session.local_can_control() != Some(true) {
+                self.pending_natural_playback_completion = None;
+                return Ok(false);
+            }
+            let Some(boundary) = self.session.reached_selection_end(duration, position) else {
+                return Ok(false);
+            };
+            terminal = Some(boundary);
+            terminal
+        } else {
+            let observed = if await_confirmation {
+                terminal.or(local_end)
+            } else {
+                local_end
+            };
+            if observed.is_some_and(|end| !self.session.duration_can_complete_selection(end)) {
+                self.pending_natural_playback_completion = None;
+                return Ok(false);
+            }
+            observed
+        };
+
         let expected_index = playlist
             .index
             .expect("validated playlist selection must have an index");
-        let terminal_position_seconds = completion
-            .terminal_position_seconds
+        let terminal_position_seconds = terminal
             .or_else(|| {
-                completion
-                    .completed_file
-                    .as_ref()
-                    .and_then(|file| file.duration_seconds)
-                    .map(|duration| (duration - self.local_playback_offset_seconds).max(0.0))
+                local_end.map(|duration| (duration - self.local_playback_offset_seconds()).max(0.0))
             })
             .filter(|position| position.is_finite() && *position >= 0.0)
             .or_else(|| {
@@ -424,10 +500,16 @@ where
                     .local_position
                     .filter(|position| position.is_finite() && *position >= 0.0)
             });
-        let expected_epoch = completion.canonical_playlist_epoch;
-        let actions = self
-            .session
-            .runtime_actions_for_verified_local_playlist_next();
+        let expected_epoch = current_epoch;
+        // A conditional Next may be rejected. Keep the current decoder
+        // attached until the server broadcasts the accepted selection.
+        let wait_for_server = await_confirmation || held;
+        let actions = if wait_for_server {
+            self.session.runtime_actions_for_direct_playlist_next()
+        } else {
+            self.session
+                .runtime_actions_for_verified_local_playlist_next()
+        };
         let result = if actions.is_empty() {
             match self
                 .session
@@ -463,18 +545,27 @@ where
                 }
                 None => Ok(false),
             }
+        } else if wait_for_server {
+            self.dispatch_runtime_actions_with_pause_cause_and_playlist_guard(
+                &actions,
+                PlayerCommandCause::PlaylistTransition,
+                expected_epoch.map(|epoch| (expected_index, epoch, end)),
+            )?;
+            Ok(true)
         } else {
             self.run_local_playlist_action_batch_with_guard(
                 actions,
-                expected_epoch.map(|epoch| (expected_index, epoch)),
-                false,
+                expected_epoch.map(|epoch| (expected_index, epoch, end)),
+                PlaylistEditIntent::Replace,
             )
         };
-        if result.is_ok() {
-            // A bounded terminal State is emitted when this client owns an
-            // authorized no-loop boundary and has a finite terminal sample.
-            // `Ok(false)` remains legitimate when authority moved, the room
-            // already paused, or the completion cannot safely publish state.
+        if matches!(result, Ok(true))
+            && scoped
+            && let Some(position) = end
+        {
+            self.session.record_submitted_end(position);
+        }
+        if result.is_ok() && !(held && self.session.submitted_playback_end().is_some()) {
             self.pending_natural_playback_completion = None;
         }
         result
@@ -482,6 +573,7 @@ where
 
     pub fn has_pending_natural_playback_completion(&self) -> bool {
         self.pending_natural_playback_completion.is_some()
+            && self.session.submitted_playback_end().is_none()
     }
 
     /// Contradictory current-owner evidence invalidates an unconsumed EOF.
@@ -501,15 +593,16 @@ where
         &mut self,
         actions: Vec<ClientRuntimeAction>,
     ) -> Result<bool, PlayerError> {
-        self.run_local_playlist_action_batch_with_guard(actions, None, false)
+        self.run_local_playlist_action_batch_with_guard(actions, None, PlaylistEditIntent::Replace)
     }
 
     fn run_local_playlist_action_batch_with_guard(
         &mut self,
         mut actions: Vec<ClientRuntimeAction>,
-        expected_playlist_state: Option<(i64, u64)>,
-        force_selection_reset: bool,
+        expected_playlist_state: Option<(i64, u64, Option<f64>)>,
+        intent: PlaylistEditIntent,
     ) -> Result<bool, PlayerError> {
+        let force_selection_reset = intent == PlaylistEditIntent::Replay;
         if actions.is_empty() {
             return Ok(false);
         }
@@ -527,27 +620,16 @@ where
             .then(|| self.v2_replay_media_for_playlist_actions(&actions))
             .flatten();
 
-        if let [
-            ClientRuntimeAction::SetPlaylist { files },
-            ClientRuntimeAction::SetPlaylistIndex { index },
-        ] = actions.as_slice()
-            && (self.session.playback_barrier_v1_negotiated()
-                || self.session.server_readiness_v2_supported())
-            && expected_playlist_state.is_none()
+        if expected_playlist_state.is_none()
+            && self
+                .session
+                .send_playlist_edit(&actions, &mut self.control, intent)?
         {
-            let index = *index;
-            self.control
-                .emit_playlist_edit(files.clone(), index)
-                .map_err(client_effect_player_error)?;
-            if force_selection_reset {
-                // First install the final position atomically so removing the
-                // last active row cannot briefly retire its index. The separate
-                // selection then resets even a same-label successor. Track both
-                // echoes so the intermediate snapshot cannot retire preparation.
-                self.control
-                    .emit(ClientEffect::SetPlaylistIndex(index))
-                    .map_err(client_effect_player_error)?;
-                actions.push(ClientRuntimeAction::SetPlaylistIndex { index });
+            if force_selection_reset
+                && let Some(ClientRuntimeAction::SetPlaylistIndex { index }) = actions.last()
+            {
+                // Track both echoes so the intermediate snapshot cannot retire preparation.
+                actions.push(ClientRuntimeAction::SetPlaylistIndex { index: *index });
             }
         } else {
             self.dispatch_runtime_actions_with_pause_cause_and_playlist_guard(
@@ -630,18 +712,25 @@ where
         let actions = self
             .session
             .runtime_actions_for_local_playlist_queue(file_name.into(), select_after_queue);
-        self.run_local_playlist_action_batch(actions)
+        let intent = if select_after_queue {
+            PlaylistEditIntent::Replace
+        } else {
+            PlaylistEditIntent::Append
+        };
+        self.run_local_playlist_action_batch_with_guard(actions, None, intent)
     }
 
     pub fn run_delete_playlist_index(&mut self, index: i64) -> Result<bool, PlayerError> {
-        let deletes_active_row = self
-            .session
-            .current_room_playlist()
-            .is_some_and(|playlist| playlist.index == Some(index));
         let actions = self
             .session
             .runtime_actions_for_local_playlist_delete(index);
-        self.run_local_playlist_action_batch_with_guard(actions, None, deletes_active_row)
+        let deletes_active_row = self.session.deletion_requires_replay(index, &actions);
+        let intent = if deletes_active_row {
+            PlaylistEditIntent::Replay
+        } else {
+            PlaylistEditIntent::Replace
+        };
+        self.run_local_playlist_action_batch_with_guard(actions, None, intent)
     }
 
     pub fn run_replace_playlist(
@@ -675,43 +764,62 @@ where
     }
 
     pub fn run_seek_to_position(&mut self, target_position: f64) -> Result<bool, PlayerError> {
-        self.playback_coordination.clear_local_transport_echo();
-        self.refresh_player_projection_before_local_transport_intent()?;
-        // Cleanup is retried from subsequent observations if the adapter
-        // rejects it; a failed rate reset must not swallow the user's seek.
-        let _ = self.interrupt_playback_recovery(unix_wall_clock_time_seconds());
-        let session_snapshot = self.session.snapshot_local_action_state();
-        let actions = self.session.runtime_actions_for_local_seek(target_position);
-        let causal_state = self.causal_state_for_local_seek_actions(&actions);
-        let sent = !actions.is_empty();
-        self.dispatch_local_seek_with_session_rollback(session_snapshot, &actions, causal_state)
-            .map(|_| sent)
+        self.run_room_seek(Some((target_position, false)))
     }
 
     pub fn run_seek_by_offset(&mut self, offset_seconds: f64) -> Result<bool, PlayerError> {
-        self.playback_coordination.clear_local_transport_echo();
-        self.refresh_player_projection_before_local_transport_intent()?;
-        let _ = self.interrupt_playback_recovery(unix_wall_clock_time_seconds());
-        let session_snapshot = self.session.snapshot_local_action_state();
-        let actions = self
-            .session
-            .runtime_actions_for_local_seek_offset(offset_seconds);
-        let causal_state = self.causal_state_for_local_seek_actions(&actions);
-        let sent = !actions.is_empty();
-        self.dispatch_local_seek_with_session_rollback(session_snapshot, &actions, causal_state)
-            .map(|_| sent)
+        self.run_room_seek(Some((offset_seconds, true)))
     }
 
     pub fn run_undo_seek(&mut self) -> Result<bool, PlayerError> {
+        self.run_room_seek(None)
+    }
+
+    fn run_room_seek(&mut self, request: Option<(f64, bool)>) -> Result<bool, PlayerError> {
+        if let Err(error) = self.refresh_player_projection_before_local_transport_intent() {
+            self.playback_coordination.clear_local_transport_echo();
+            return Err(error);
+        }
+        let clock = self
+            .held_room_position_at(unix_wall_clock_time_seconds())
+            .or_else(|| {
+                self.session
+                    .current_room_playstate()
+                    .and_then(|p| p.position)
+            })
+            .or(self.session.model.playback.local_position)
+            .unwrap_or(0.);
+        let target = if let Some((value, relative)) = request {
+            let pending = self.waiting_command();
+            let anchor = pending.map_or(clock, |command| command.seek_anchor(clock));
+            let target = if relative { anchor + value } else { value };
+            if !target.is_finite() || self.session.redundant_end_seek(target, pending) {
+                return Ok(false);
+            }
+            Some(self.session.room_seek_target(target))
+        } else {
+            None
+        };
+        if let Some(result) = self.defer_seek_command(target) {
+            return Ok(result);
+        }
+        self.dispatch_room_seek(target)
+    }
+
+    /// Commit a new wire command. A superseding dispatch must invalidate
+    /// all earlier correlation even if the player or sink then fails.
+    pub(super) fn dispatch_room_seek(&mut self, target: Option<f64>) -> Result<bool, PlayerError> {
         self.playback_coordination.clear_local_transport_echo();
-        self.refresh_player_projection_before_local_transport_intent()?;
         let _ = self.interrupt_playback_recovery(unix_wall_clock_time_seconds());
         let session_snapshot = self.session.snapshot_local_action_state();
-        let actions = self.session.runtime_actions_for_local_seek_undo();
+        let history = self.session.last_seek_position_before_manual_seek();
+        let origin = self.held_room_position_at(unix_wall_clock_time_seconds());
+        let actions = self.session.plan_manual_seek(target, origin);
         let causal_state = self.causal_state_for_local_seek_actions(&actions);
         let sent = !actions.is_empty();
-        self.dispatch_local_seek_with_session_rollback(session_snapshot, &actions, causal_state)
-            .map(|_| sent)
+        self.dispatch_local_seek_with_session_rollback(session_snapshot, &actions, causal_state)?;
+        self.defer_seek_history(history);
+        Ok(sent)
     }
 
     pub fn run_disconnect(&mut self, now_seconds: f64) -> Result<(), PlayerError> {
@@ -827,7 +935,7 @@ where
         self.drain_ordered_player_events(unix_wall_clock_time_seconds())
     }
 
-    fn causal_state_for_local_seek_actions(
+    pub(super) fn causal_state_for_local_seek_actions(
         &mut self,
         actions: &[ClientRuntimeAction],
     ) -> Option<StatePayload> {

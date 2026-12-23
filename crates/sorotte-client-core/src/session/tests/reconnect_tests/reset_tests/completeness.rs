@@ -76,6 +76,7 @@ impl PlaybackResetProjection {
 struct PlaylistEchoTrackerProjection {
     room: String,
     pending_revisions: Vec<u64>,
+    confirmed_files: Option<Vec<String>>,
     invalidated: bool,
 }
 
@@ -100,7 +101,11 @@ struct PlaylistResetProjection {
     active_targets_before_index_update: BTreeMap<String, String>,
     undo_snapshots: BTreeMap<String, Vec<String>>,
     shuffle_nonce: u64,
+    received_first_list: bool,
     received_first_index: bool,
+    completion: Option<crate::model::CompletionReceipt>,
+    confirmed_end_revision: Option<u64>,
+    selection_start: Option<sorotte_protocol::PlaylistStart>,
     pending_index_reset_pause_before_sync: Option<bool>,
     pending_index_reset_room: Option<String>,
     pending_index_reset_base_transport_revision: Option<u64>,
@@ -125,6 +130,7 @@ impl PlaylistResetProjection {
                 .pending_local_change_echoes
                 .iter()
                 .map(|(room, tracker)| PlaylistEchoTrackerProjection {
+                    confirmed_files: tracker.confirmed_files.clone(),
                     room: room.clone(),
                     pending_revisions: tracker
                         .pending
@@ -151,7 +157,11 @@ impl PlaylistResetProjection {
             active_targets_before_index_update: playlist.active_targets_before_index_update.clone(),
             undo_snapshots: playlist.undo_snapshots.clone(),
             shuffle_nonce: playlist.shuffle_nonce,
+            received_first_list: playlist.received_first_list,
             received_first_index: playlist.received_first_index,
+            completion: playlist.completion,
+            confirmed_end_revision: playlist.confirmed_end_revision,
+            selection_start: playlist.selection_start,
             pending_index_reset_pause_before_sync: playlist.pending_index_reset_pause_before_sync,
             pending_index_reset_room: playlist.pending_index_reset_room.clone(),
             pending_index_reset_base_transport_revision: playlist
@@ -313,6 +323,8 @@ struct SessionResetProjection {
     connection_participant_status_v1: bool,
     room_name: Option<String>,
     room_users: BTreeMap<String, crate::ClientUserView>,
+    room_file_endpoint_revision: u64,
+    room_file_hosts: BTreeMap<String, sorotte_protocol::file_privacy::FilePublication>,
     room_participant_status_capabilities: BTreeMap<String, bool>,
     room_legacy_list_position_snapshots: BTreeMap<String, f64>,
     room_participant_statuses: BTreeMap<String, crate::ClientParticipantStatusView>,
@@ -373,6 +385,8 @@ impl SessionResetProjection {
             connection_participant_status_v1: connection.participant_status_v1,
             room_name: room.name.clone(),
             room_users: room.users.clone(),
+            room_file_endpoint_revision: room.file_endpoint_revision,
+            room_file_hosts: room.file_hosts.clone(),
             room_participant_status_capabilities: room.participant_status_capabilities.clone(),
             room_legacy_list_position_snapshots: room.list_position_snapshots.clone(),
             room_participant_statuses: room.participant_statuses.clone(),
@@ -815,7 +829,20 @@ fn seed_playlist_state(session: &mut ClientSession, seed: u64) {
         vec![format!("undo-{seed}-a.mkv"), format!("undo-{seed}-b.mkv")],
     );
     playlist.shuffle_nonce = 307 + seed;
+    playlist.received_first_list = true;
     playlist.received_first_index = true;
+    playlist.confirmed_end_revision = Some(307 + seed);
+    playlist.completion = Some(crate::model::CompletionReceipt {
+        position: 42.,
+        revision: seed,
+        epoch: Some(seed),
+        retry_revision: Some(seed + 1),
+    });
+    playlist.selection_start = Some(sorotte_protocol::PlaylistStart {
+        membership: seed,
+        playlist_epoch: seed,
+        transport_revision: seed,
+    });
     playlist.pending_index_reset_pause_before_sync = Some(false);
     playlist.pending_index_reset_room = Some("room1".to_owned());
     playlist.pending_index_reset_base_transport_revision = Some(seed.max(1));

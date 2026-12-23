@@ -25,7 +25,7 @@ impl ClientSession {
             .insert(room_name.to_owned(), current_files.to_vec());
     }
 
-    pub(in crate::session) fn local_playlist_target_index_from_changed_playlist(
+    pub fn local_playlist_target_index_from_changed_playlist(
         current_files: &[String],
         current_index: Option<usize>,
         new_files: &[String],

@@ -379,8 +379,8 @@ fn external_spawn_failure_is_contextual_and_redacts_arguments() {
 
 #[test]
 fn external_launch_returns_ownership_for_caller_to_reap_an_early_exit() {
-    let env = TestEnvGuard::lock(&LEGACY_EXTERNAL_PLAYER_ENV_LOCK);
     let fixture = ProcessFixtureDirectory::new("early-exit");
+    let env = TestEnvGuard::lock(&LEGACY_EXTERNAL_PLAYER_ENV_LOCK);
     env.set_var(PROCESS_FIXTURE_ROLE, "early-exit-leaf");
     env.set_var(PROCESS_FIXTURE_ROOT, &fixture.path);
     let spec = ExternalPlayerLaunchSpec {
@@ -390,6 +390,9 @@ fn external_launch_returns_ownership_for_caller_to_reap_an_early_exit() {
 
     let mut child = crate::spawn_external_player_from_spec(&spec)
         .expect("production external launch should return the child handle");
+    // The child already inherited its environment. Other tests can
+    // observe the restored role while this process waits for the child.
+    drop(env);
     wait_for_process_marker(&fixture.marker("leaf-started"), "early-exit child start");
     let status = child.wait().expect("caller should reap early-exit child");
 
@@ -402,6 +405,13 @@ fn external_launch_returns_ownership_for_caller_to_reap_an_early_exit() {
 
 #[test]
 fn unmanaged_external_launch_hands_process_ownership_to_the_child() {
+    let fixture = ProcessFixtureDirectory::new("ownership-handoff-mpv-parent");
+    let player = CopiedUnmanagedPlayer::new(&fixture);
+    let player_path = player.path.to_string_lossy().into_owned();
+    assert!(
+        !crate::player_path_requests_managed_mpv(&player_path),
+        "the copied fixture must be unmanaged under its mpv-containing parent: {player_path}"
+    );
     let env = TestEnvGuard::lock(&LEGACY_EXTERNAL_PLAYER_ENV_LOCK);
     for key in [
         "SOROTTE_CLIENT_MPV_MANAGED_LAUNCH",
@@ -410,13 +420,6 @@ fn unmanaged_external_launch_hands_process_ownership_to_the_child() {
     ] {
         env.remove_var(key);
     }
-    let fixture = ProcessFixtureDirectory::new("ownership-handoff-mpv-parent");
-    let player = CopiedUnmanagedPlayer::new(&fixture);
-    let player_path = player.path.to_string_lossy().into_owned();
-    assert!(
-        !crate::player_path_requests_managed_mpv(&player_path),
-        "the copied fixture must be unmanaged under its mpv-containing parent: {player_path}"
-    );
     env.set_var(PROCESS_FIXTURE_ROLE, "detached-leaf");
     env.set_var(PROCESS_FIXTURE_ROOT, &fixture.path);
     let overrides = SyncplayClientArgOverrides {
@@ -430,6 +433,7 @@ fn unmanaged_external_launch_hands_process_ownership_to_the_child() {
             .expect("production unmanaged launch should succeed"),
         "the unmanaged external launch path should report that it spawned"
     );
+    drop(env);
     wait_for_process_marker(&fixture.marker("leaf-started"), "detached child start");
     assert!(
         !fixture.marker("leaf-finished").exists(),

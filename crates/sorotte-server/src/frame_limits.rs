@@ -194,6 +194,7 @@ impl ServerRuntime {
                 &candidate.username,
                 &candidate.room,
                 file.to_wire_value(true),
+                Some(false),
             );
             let recipients = projected
                 .iter()
@@ -217,6 +218,9 @@ impl ServerRuntime {
                     file.to_wire_value(
                         recipient.capabilities.media_match && *recipient_id != client_id,
                     ),
+                    (recipient.room == candidate.room
+                        && recipient.capabilities.follows_file_playback())
+                    .then_some(false),
                 );
                 if !message_fits_line_limit(
                     &update,
@@ -306,21 +310,28 @@ impl ServerRuntime {
                 if isolate_rooms && recipient.room != source.room {
                     continue;
                 }
-                rooms.entry(source.room.clone()).or_default().insert(
-                    source.username.clone(),
-                    ListUserEntry::new()
-                        .with_position(0.0)
-                        .with_file(
-                            source
-                                .file
-                                .as_ref()
-                                .map(|file| file.to_wire_value(recipient.capabilities.media_match))
-                                .unwrap_or_else(|| json!({})),
-                        )
-                        .with_controller(false)
-                        .with_is_ready(false)
-                        .with_features(source.capabilities.to_wire_value()),
-                );
+                let file = source
+                    .file
+                    .as_ref()
+                    .map(|file| file.to_wire_value(recipient.capabilities.media_match))
+                    .unwrap_or_else(|| json!({}));
+                let mut entry = ListUserEntry::new()
+                    .with_position(0.0)
+                    .with_file(file)
+                    .with_controller(false)
+                    .with_is_ready(false)
+                    .with_features(source.capabilities.to_wire_value());
+                // This projection covers all viewers, including late file-only
+                // players. Reserve room for the largest publication ordinal.
+                if source.file.is_some() {
+                    entry
+                        .extra
+                        .insert(sorotte_protocol::SOROTTE_FILE_ORDER.into(), u64::MAX.into());
+                }
+                rooms
+                    .entry(source.room.clone())
+                    .or_default()
+                    .insert(source.username.clone(), entry);
             }
             if recipient.capabilities.is_gui_user() {
                 for (index, room) in known_rooms.iter().enumerate() {

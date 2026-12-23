@@ -275,9 +275,19 @@ impl FaultInjectingHttpServer {
     }
 
     pub fn wait_for_requests(&self, count: usize, timeout: Duration) -> bool {
+        self.wait_for_requests_matching(timeout, |requests| requests.len() >= count)
+    }
+
+    /// Each connection records its final byte counts independently. A probe can
+    /// finish before the request being tested, regardless of arrival order.
+    pub fn wait_for_requests_matching(
+        &self,
+        timeout: Duration,
+        mut matches: impl FnMut(&[HttpRequestRecord]) -> bool,
+    ) -> bool {
         let started = std::time::Instant::now();
         while started.elapsed() < timeout {
-            if self.requests.lock().expect("request log poisoned").len() >= count {
+            if matches(&self.requests()) {
                 return true;
             }
             thread::sleep(Duration::from_millis(2));
@@ -711,6 +721,34 @@ mod tests {
         assert_eq!(requests[0].range_start, Some(2));
         assert_eq!(requests[0].status_code, 206);
         assert_eq!(requests[1].status_code, 200);
+    }
+
+    #[test]
+    fn header_probes_cannot_satisfy_a_distant_seek() {
+        let fixture = HttpMediaFixture::static_bytes("audio/wav", vec![0; 4096]);
+        let server =
+            FaultInjectingHttpServer::start(BTreeMap::from([("/seek.wav".to_owned(), fixture)]))
+                .unwrap();
+        let timeout = Duration::from_secs(2);
+        for range in ["bytes=0-43", "bytes=44-127"] {
+            raw_get(server.address(), "/seek.wav", Some(range));
+        }
+        assert!(server.wait_for_requests(2, timeout));
+        let mut issued = false;
+        assert!(server.wait_for_requests_matching(timeout, |records| {
+            if !issued {
+                issued = true;
+                raw_get(server.address(), "/seek.wav", Some("bytes=2048-"));
+            }
+            records
+                .iter()
+                .any(|r| r.status_code == 206 && r.range_start == Some(2048))
+        }));
+        assert!(
+            !server.wait_for_requests_matching(Duration::from_millis(10), |records| {
+                records.iter().any(|r| r.range_start == Some(1024))
+            })
+        );
     }
 
     #[test]

@@ -5,6 +5,8 @@ use local_seek::*;
 use participant_status::ParticipantStatusReportingState;
 use participant_status::*;
 mod barrier;
+mod direct;
+mod followup;
 mod local_intent;
 mod local_offset;
 mod local_seek;
@@ -49,6 +51,7 @@ const LOCAL_PAUSE_INTENT_MISMATCH_WINDOW_SECONDS: f64 = 10.0;
 const MAX_DESYNC_POSITION_SAMPLE_AGE_SECONDS: f64 = 2.0;
 
 mod ordered_events;
+pub(super) use ordered_events::OrderedCompletionSelection;
 pub(crate) use ordered_events::OrderedPlayerEventConsumer;
 
 const PARTICIPANT_STATUS_TRANSPORT_TELEMETRY_STALE_SECONDS: f64 = 5.0;
@@ -144,6 +147,8 @@ pub struct PlaybackCoordinationSnapshot {
 
 #[derive(Debug, Clone, PartialEq)]
 struct RoomDesiredFingerprint {
+    selection_held: bool,
+    offset_held: bool,
     paused: bool,
     position_seconds: f64,
     do_seek: bool,
@@ -221,6 +226,7 @@ impl PreparedPlaylistSelection {
 
 #[derive(Debug, Clone)]
 struct CurrentTransportEvidence {
+    load_restart_baseline: u64,
     adapter_generation: u64,
     observation: PlayerTransportObservation,
     position_observation: Option<LocalPositionObservation>,
@@ -258,6 +264,9 @@ pub(crate) struct RuntimePlaybackCoordination {
     shared_playlist_sync_disabled: bool,
     latest_observation: Option<PlayerTransportObservation>,
     latest_position_observation: Option<LocalPositionObservation>,
+    local_offset_seconds: f64,
+    awaiting_offset_position: bool,
+    releasing_end_frame: bool,
     participant_status_evidence_times: ParticipantStatusEvidenceTimes,
     adapter_clock_offset_seconds: Option<f64>,
     last_external_now_seconds: Option<f64>,
@@ -267,10 +276,11 @@ pub(crate) struct RuntimePlaybackCoordination {
     desired_fingerprint: Option<RoomDesiredFingerprint>,
     pending_local_pause_intent: Option<PendingLocalPauseIntent>,
     pending_local_transport_echo: Option<PendingLocalTransportEcho>,
+    pending_commands: Option<crate::session::PendingTransport>,
     unacknowledged_local_seek: Option<PendingLocalTransportEcho>,
     unacknowledged_local_seek_position_confirmed: bool,
     unacknowledged_local_seek_position: Option<LocalPositionObservation>,
-    rejected_local_seek: Option<(PendingLocalTransportEcho, u64)>,
+    local_seek_to_apply: Option<(PendingLocalTransportEcho, u64)>,
     pending_remote_pause_observation: Option<PlayerCommandRegistration>,
     local_transport_counter_high_watermark: Option<PendingLocalTransportEcho>,
     last_local_pause_intent_stage_accepted: Option<bool>,
@@ -391,12 +401,15 @@ impl RuntimePlaybackCoordination {
         self.last_technical_readiness_fingerprint = None;
         self.latest_observation = None;
         self.latest_position_observation = None;
+        self.awaiting_offset_position = false;
+        self.releasing_end_frame = false;
         self.participant_status_evidence_times = ParticipantStatusEvidenceTimes::default();
         self.desired_generation = None;
         self.desired_fingerprint = None;
         self.pending_local_pause_intent = None;
         self.pending_local_transport_echo = None;
-        self.rejected_local_seek = None;
+        self.pending_commands = None;
+        self.local_seek_to_apply = None;
         self.clear_unacknowledged_local_seek();
         self.pending_remote_pause_observation = None;
         self.last_local_pause_intent_stage_accepted = None;
@@ -456,6 +469,7 @@ impl RuntimePlaybackCoordination {
                         && binding.logical_generation == current_generation
                         && observation.media_generation == current_generation)
                         .then_some(CurrentTransportEvidence {
+                            load_restart_baseline: self.coordinator.load_restart_baseline()?,
                             adapter_generation,
                             observation,
                             position_observation: self.latest_position_observation,
@@ -495,6 +509,8 @@ impl RuntimePlaybackCoordination {
         self.prepared_playlist_selection = None;
         self.latest_observation = None;
         self.latest_position_observation = None;
+        self.awaiting_offset_position = false;
+        self.releasing_end_frame = false;
         self.participant_status_evidence_times = ParticipantStatusEvidenceTimes::default();
         self.transport_telemetry_observed = false;
         self.last_transport_telemetry_received_at_seconds = None;
@@ -533,7 +549,8 @@ impl RuntimePlaybackCoordination {
             self.desired_fingerprint = None;
             self.pending_local_pause_intent = None;
             self.pending_local_transport_echo = None;
-            self.rejected_local_seek = None;
+            self.pending_commands = None;
+            self.local_seek_to_apply = None;
             self.clear_unacknowledged_local_seek();
             self.pending_remote_pause_observation = None;
             self.last_local_pause_intent_stage_accepted = None;
@@ -548,6 +565,7 @@ impl RuntimePlaybackCoordination {
             self.barrier.pending_media_coordination = (plan.load_intent
                 != MediaLoadIntent::TransportRefresh)
                 .then(|| PendingMediaCoordinationIntent {
+                    playlist_start: None,
                     local_media_generation: plan.media_generation,
                     load_intent: plan.load_intent,
                     include_start_barrier: true,
@@ -604,7 +622,9 @@ impl RuntimePlaybackCoordination {
                 },
             );
             self.pending_media_identity = None;
-            let actions = self.coordinator.rebase_observation(evidence.observation);
+            let actions = self
+                .coordinator
+                .rebase_observation(evidence.observation, evidence.load_restart_baseline);
             self.record_observation_outcomes(&actions);
             carried_actions = actions;
         }
@@ -642,6 +662,8 @@ impl RuntimePlaybackCoordination {
         self.last_technical_readiness_fingerprint = None;
         self.latest_observation = None;
         self.latest_position_observation = None;
+        self.awaiting_offset_position = false;
+        self.releasing_end_frame = false;
         self.participant_status_evidence_times = ParticipantStatusEvidenceTimes::default();
         self.adapter_clock_offset_seconds = None;
         self.last_external_now_seconds = None;
@@ -655,7 +677,8 @@ impl RuntimePlaybackCoordination {
         self.participant_status_owner_clock_invalidated = false;
         self.pending_local_pause_intent = None;
         self.pending_local_transport_echo = None;
-        self.rejected_local_seek = None;
+        self.pending_commands = None;
+        self.local_seek_to_apply = None;
         self.clear_unacknowledged_local_seek();
         self.pending_remote_pause_observation = None;
         self.last_local_pause_intent_stage_accepted = None;
@@ -927,7 +950,7 @@ impl RuntimePlaybackCoordination {
         self.connection_generation = self.connection_generation.saturating_add(1).max(1);
         self.clear_unacknowledged_local_seek();
         self.pending_remote_pause_observation = None;
-        self.rejected_local_seek = None;
+        self.local_seek_to_apply = None;
         self.participant_status.next_participant_status_sequence = 0;
         self.participant_status.last_participant_status_fingerprint = None;
         self.participant_status
@@ -949,7 +972,7 @@ impl RuntimePlaybackCoordination {
             LocalControlAuthorityFreshness::Awaiting,
         );
         if let Some(intent) = self.pending_local_pause_intent.as_mut() {
-            if controlled_room_name(&intent.room) {
+            if ClientSession::is_controlled_room_name(&intent.room) {
                 // A controller projection restored from the previous session
                 // is not authority for the replacement transport. Keep the
                 // user's command as dormant semantic intent until this
@@ -1398,9 +1421,15 @@ impl RuntimePlaybackCoordination {
             return;
         }
         self.commit_observation_clock(external_now_seconds, observed_at_seconds, None);
+        // A decoder parked at the end may never send another seek or cache
+        // sample. Retire preparation before reporting the terminal transition.
+        self.coordinator.cancel_seek_preparation_for_lifecycle();
+        self.coordinator.clear_seek_preparation_terminal();
         self.merge_latest_observation(
             PlayerTransportObservation::new(media_generation, observed_at_seconds)
                 .with_phase(sorotte_player_api::PlayerTransportPhase::Ended)
+                .with_seeking(false)
+                .with_cache_pause(false)
                 .with_logical_pause(true),
         );
     }
@@ -1472,6 +1501,28 @@ impl RuntimePlaybackCoordination {
         external_now_seconds: f64,
         allow_command_replay: bool,
     ) -> Vec<PlaybackCoordinatorAction> {
+        self.project_room_target(
+            session,
+            external_now_seconds,
+            allow_command_replay,
+            None,
+            None,
+        )
+    }
+
+    fn project_room_target(
+        &mut self,
+        session: &ClientSession,
+        external_now_seconds: f64,
+        allow_command_replay: bool,
+        direct_target: Option<(f64, bool)>,
+        local_duration: Option<f64>,
+    ) -> Vec<PlaybackCoordinatorAction> {
+        // A cached playlist may still describe a previous visit. Do not
+        // drive that player with a clock received ahead of the snapshot.
+        if session.awaiting_room_playback() {
+            return Vec::new();
+        }
         let playlist_selection_transport_hold = self.canonical_playlist_reset_pending(session);
         if self.playlist_predecessor_is_fenced(session) {
             // The pending selection may still be resolving while this generation
@@ -1485,11 +1536,19 @@ impl RuntimePlaybackCoordination {
         let Some(raw) = session.current_room_playstate().cloned() else {
             return Vec::new();
         };
-        let Some(authority) = session.current_room_playstate_authority() else {
+        // A direct player also follows the initial unowned clock in an empty room.
+        let Some(authority) = session
+            .current_room_playstate_authority()
+            .or_else(|| direct_target.map(|_| RoomPlaystateAuthority::SyncplayRemoteUser))
+        else {
             return Vec::new();
         };
-        let canonical_local_echo = authority == RoomPlaystateAuthority::SyncplayLocalEcho
-            && !self.local_seek_correction_is_current(session);
+        // Direct controls are sent to the server before touching the physical
+        // player. Their echo still needs to be applied locally.
+        let apply_confirmed_position = self.local_seek_correction_is_current(session);
+        let canonical_local_echo = direct_target.is_none()
+            && authority == RoomPlaystateAuthority::SyncplayLocalEcho
+            && !apply_confirmed_position;
         let Some(projected) = session.current_room_playstate_at(external_now_seconds) else {
             return Vec::new();
         };
@@ -1497,6 +1556,9 @@ impl RuntimePlaybackCoordination {
         else {
             return Vec::new();
         };
+        if let Some((target, _)) = direct_target {
+            position_seconds = target;
+        }
         let barrier_state = session
             .playback_barrier_prepare()
             .filter(|prepare| self.current_logical_media_matches(&prepare.logical_media_id))
@@ -1724,7 +1786,9 @@ impl RuntimePlaybackCoordination {
             // connection is now dormant.
             self.pending_local_pause_intent = None;
         } else if authority_may_accept_local_intent {
-            let controlled_room = session.room().is_some_and(controlled_room_name);
+            let controlled_room = session
+                .room()
+                .is_some_and(ClientSession::is_controlled_room_name);
             let local_control_authority = session.local_can_control();
             let connection_authority_allows_overlay =
                 !controlled_room || self.current_connection_local_control_is_authorized(session);
@@ -1772,6 +1836,26 @@ impl RuntimePlaybackCoordination {
             // play/pause command while its server echo is in flight.
             self.pending_local_pause_intent = None;
         }
+        // An applied seek supersedes the previous clock even when a local
+        // offset change has to release a held frame. Never replay an older
+        // doSeek with the new offset. Barriers and selection resets still win.
+        let pending_seek = self.unacknowledged_local_seek.as_ref().filter(|seek| {
+            seek.position_already_applied
+                && self.seek_is_pending(session, seek)
+                && direct_target.is_none()
+                && !playlist_selection_transport_hold
+                && barrier_media_generation.is_none()
+                && buffering_media_generation.is_none()
+                && matches!(
+                    authority,
+                    RoomPlaystateAuthority::SyncplayLocalEcho
+                        | RoomPlaystateAuthority::SyncplayRemoteUser
+                )
+        });
+        if let Some(seek) = pending_seek {
+            position_seconds = self.unacknowledged_seek_position_at(seek, external_now_seconds);
+        }
+        let pending_target = pending_seek.map(|s| s.receipt.target_position);
         let mut local_echo =
             canonical_local_echo || (local_intent_active && !local_intent_requires_player_replay);
         if playlist_selection_transport_hold {
@@ -1790,6 +1874,30 @@ impl RuntimePlaybackCoordination {
             return Vec::new();
         }
 
+        // Project the decoder's first frame into room coordinates. Keep
+        // the room clock running and decide afresh on every tick, seek or
+        // offset change. A local Play echo must also release this hold.
+        let offset_held =
+            !playlist_selection_transport_hold && self.before_first_frame(position_seconds);
+        // A seek away from EOF can leave a keep-open decoder paused.
+        // Reapply the effective room target, including any newer pause or
+        // readiness hold, even if the remote clock has not changed.
+        let offset_changed = (allow_command_replay
+            && std::mem::take(&mut self.releasing_end_frame))
+            || self
+                .desired_fingerprint
+                .as_ref()
+                .is_some_and(|previous| previous.offset_held != offset_held);
+        if offset_held {
+            paused = true;
+        }
+        if !playlist_selection_transport_hold {
+            position_seconds = self.reachable_room_position(position_seconds, local_duration);
+        }
+        if offset_held || offset_changed {
+            local_echo = false;
+        }
+
         // The fingerprint must describe the effective target admitted through
         // the playlist-selection fence. Recording the raw canonical position
         // here would make a Seek received during an asynchronous load appear
@@ -1798,15 +1906,17 @@ impl RuntimePlaybackCoordination {
         // could remain stranded at zero. Keep the held origin in the
         // fingerprint so releasing the fence deterministically replays the
         // newest canonical position onto the now-observed successor media.
-        let fingerprint_position_seconds = if playlist_selection_transport_hold {
+        let fingerprint_position_seconds = if playlist_selection_transport_hold || offset_held {
             position_seconds
         } else {
-            raw.position.unwrap_or(position_seconds)
+            pending_target.or(raw.position).unwrap_or(position_seconds)
         };
         let fingerprint = RoomDesiredFingerprint {
+            selection_held: playlist_selection_transport_hold,
+            offset_held,
             paused,
             position_seconds: fingerprint_position_seconds,
-            do_seek: raw.do_seek == Some(true),
+            do_seek: pending_target.is_none() && raw.do_seek == Some(true),
             local_echo,
             barrier_media_generation,
             barrier_state_revision,
@@ -1822,11 +1932,14 @@ impl RuntimePlaybackCoordination {
             && self.desired_fingerprint.as_ref().is_some_and(|previous| {
                 (previous.position_seconds - fingerprint.position_seconds).abs() > f64::EPSILON
             });
-        let explicit_seek_changed = fingerprint.do_seek
-            && self
-                .desired_fingerprint
-                .as_ref()
-                .is_none_or(|previous| previous != &fingerprint);
+        let explicit_seek_changed = (direct_target.is_some_and(|(_, force)| force)
+            && barrier_media_generation.is_none()
+            && !playlist_selection_transport_hold)
+            || fingerprint.do_seek
+                && self
+                    .desired_fingerprint
+                    .as_ref()
+                    .is_none_or(|previous| previous != &fingerprint);
         let authority_changed = self.desired_fingerprint.as_ref().is_none_or(|previous| {
             previous.local_echo != fingerprint.local_echo
                 || previous.barrier_media_generation != fingerprint.barrier_media_generation
@@ -1843,6 +1956,7 @@ impl RuntimePlaybackCoordination {
             .reconnect_reconciliation
             .is_some_and(|reconciliation| reconciliation.target_revision.is_none());
         let desired_changed = first_for_generation
+            || offset_changed
             || pause_changed
             || paused_position_changed
             || explicit_seek_changed
@@ -1850,10 +1964,21 @@ impl RuntimePlaybackCoordination {
             || reconnect_forced_revision;
         if desired_changed {
             self.desired_revision = self.desired_revision.saturating_add(1).max(1);
-            let authoritative_pause_alignment = !local_echo && pause_changed && paused;
+            let authoritative_pause_alignment =
+                !local_echo && (pause_changed || apply_confirmed_position) && paused;
+            // A periodic State may have replaced the one-shot doSeek frame
+            // while the player was held at zero. Align once to the latest
+            // room target when the physical reset releases that hold.
+            let selection_released = !playlist_selection_transport_hold
+                && self
+                    .desired_fingerprint
+                    .as_ref()
+                    .is_some_and(|previous| previous.selection_held);
             let forced_reconciliation = self.reconnect_reconciliation.is_some()
                 || (!local_echo
                     && (first_for_generation
+                        || selection_released
+                        || offset_held
                         || explicit_seek_changed
                         || barrier_became_authoritative
                         || authoritative_pause_alignment));
@@ -2376,7 +2501,12 @@ impl RuntimePlaybackCoordination {
             } else {
                 self.coordinator.recovery_episode().is_some()
             })
-            .with_seek_preparation(self.coordinator.seek_preparation_snapshot().is_some())
+            // A completed preparation stays visible while recovery proves
+            // stability. Its UI status must not absorb a new native pause
+            // once playback is healthy. Recovery and command guards still apply.
+            .with_seek_preparation(self.coordinator.seek_preparation_snapshot().is_some_and(
+                |preparation| observation.logical_pause != Some(true) || preparation.terminal_outcome.is_none(),
+            ))
             .with_room_buffering_policy(matches!(
                 authority,
                 Some(RoomPlaystateAuthority::ServerBufferingPolicy { .. })
@@ -2403,11 +2533,15 @@ impl RuntimePlaybackCoordination {
                         && session.current_room_playstate().is_some_and(|playstate| {
                             playstate.paused == Some(true)
                         }))
-                    || (self
-                        .player_command_bindings
-                        .values()
-                        .any(|binding| binding.desired_paused.is_some())
-                        && self.coordinator.ordinary_correction_blocked()),
+                    // mpv's completion receipt can lag behind observed playback.
+                    // An old binding must not swallow a new user pause just
+                    // because recovery still owns ordinary drift correction.
+                    || self.player_command_bindings.values().any(|binding| {
+                        binding.desired_paused.is_some()
+                            && self.coordinator.pending_command_pause_target(
+                                binding.coordinator_command_id,
+                            ).is_some()
+                    }),
             )
     }
 
@@ -2715,16 +2849,6 @@ fn logical_media_ids_match(local: &str, room: &str) -> bool {
     local == room
 }
 
-fn controlled_room_name(room_name: &str) -> bool {
-    if !room_name.starts_with('+') {
-        return false;
-    }
-    let Some((_, hash)) = room_name.rsplit_once(':') else {
-        return false;
-    };
-    hash.len() == 12 && hash.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 fn normalized_positive_seconds(value: f64, fallback: f64) -> f64 {
     if value.is_finite() && value > 0.0 {
         value
@@ -2735,7 +2859,7 @@ fn normalized_positive_seconds(value: f64, fallback: f64) -> f64 {
 
 fn new_playback_barrier_request_id(local_media_generation: u64) -> String {
     let mut bytes = [0_u8; 16];
-    if getrandom::fill(&mut bytes).is_ok() {
+    if crate::platform::fill_random(&mut bytes) {
         return bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     }
 
@@ -2845,21 +2969,12 @@ where
         self.record_player_playback_projection(
             PlayerPlaybackTelemetryUpdate::default().with_paused(true),
         );
-        let (playlist_revision, playlist_index) = self
-            .session
-            .current_room_playlist()
-            .map_or((None, None), |playlist| {
-                (Some(playlist.revision), playlist.index)
-            });
-        let playlist_selection_revision = self.session.current_room_playlist_selection_revision();
-        let canonical_playlist_epoch = self.session.current_room_playlist_canonical_epoch();
         self.pending_natural_playback_completion = Some(PendingNaturalPlaybackCompletion {
+            scope: self.session.playback_scope(),
             attempt_id: None,
             media_generation: None,
-            playlist_revision,
-            playlist_selection_revision,
-            canonical_playlist_epoch,
-            playlist_index,
+            selection: OrderedCompletionSelection::capture(&self.session),
+            canonical_playlist_epoch: self.session.current_room_playlist_canonical_epoch(),
             completed_file: Some(completed_file),
             terminal_position_seconds,
         });
@@ -2928,6 +3043,28 @@ where
         kind: MediaTransportKind,
         now_seconds: f64,
     ) -> MediaLoadPlan {
+        // A join snapshot is only participation. Only the connection given
+        // this selection by the server can install its policy, and only once.
+        let start = self.session.pending_playlist_start();
+        self.session.model.playlist.selection_start = None;
+        if let Some(start) = start
+            && self.session.local_can_control() == Some(true)
+        {
+            let plan = self.playback_coordination.prepare_media_with_intent(
+                logical_id,
+                kind,
+                MediaLoadIntent::NewPlayback,
+                now_seconds,
+            );
+            if let Some(intent) = &mut self
+                .playback_coordination
+                .barrier
+                .pending_media_coordination
+            {
+                intent.playlist_start = Some(start);
+            }
+            return self.finish_prepared_playback_media(plan, now_seconds);
+        }
         let plan = self
             .playback_coordination
             .prepare_media_for_room_participation(logical_id, kind, now_seconds);
@@ -3223,9 +3360,15 @@ where
         now_seconds: f64,
         first_error: &mut Option<PlayerError>,
     ) {
-        let mut actions = self
-            .playback_coordination
-            .update_desired_from_session(&self.session, now_seconds);
+        let mut actions = self.playback_coordination.project_room_target(
+            &self.session,
+            now_seconds,
+            true,
+            None,
+            self.last_local_file_update
+                .as_ref()
+                .and_then(|file| file.duration_seconds),
+        );
         if let Err(error) = self.promote_pending_native_play_before_pause_correction(&mut actions)
             && first_error.is_none()
         {
@@ -3236,6 +3379,23 @@ where
             && first_error.is_none()
         {
             *first_error = Some(crate::control::client_effect_player_error(error));
+        }
+        // A new Play can be the first state after reconnect. Renew the
+        // retained attempt before Play, unless alignment already issues a seek.
+        if first_error.is_none()
+            && !actions.iter().any(|a| {
+                matches!(
+                    a,
+                    PlaybackCoordinatorAction::Execute {
+                        command: CoordinatorPlayerCommand::SetPosition(_),
+                        ..
+                    }
+                )
+            })
+            && let Some(target) = self.take_rejoin_seek_target(now_seconds)
+            && let Err(error) = self.player_mut().set_position(target)
+        {
+            *first_error = Some(error);
         }
         if let Err(error) = self.execute_playback_coordinator_actions(actions, now_seconds)
             && first_error.is_none()
@@ -3258,6 +3418,10 @@ where
             )?;
         }
 
+        self.report_technical_readiness()
+    }
+
+    fn report_technical_readiness(&mut self) -> Result<(), PlayerError> {
         if let Some(report) = self
             .playback_coordination
             .next_technical_readiness_report(&self.session)

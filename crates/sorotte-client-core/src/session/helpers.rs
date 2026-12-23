@@ -31,6 +31,27 @@ impl ClientSession {
         {
             return;
         }
+        // Like the completion receipt this belongs to one playback
+        // occurrence. Only an accepted revision can grant or revoke replay.
+        self.model.playlist.confirmed_end_revision = playstate.transport_revision.filter(|_| {
+            playstate.ended
+                && playstate.paused == Some(true)
+                && playstate
+                    .position
+                    .is_some_and(|end| end.is_finite() && end > 0.)
+        });
+        // Only an accepted clock can reopen a completion. An edit also
+        // needs the server's proof that the same occurrence survived.
+        if let Some(mut sent) = self.model.playlist.completion
+            && let Some(revision) = playstate.transport_revision
+            && let (Some(position), Some(paused)) = (playstate.position, playstate.paused)
+        {
+            let retry = sent.retry_revision.take() == Some(revision) && !paused;
+            let playing = !paused && sent.epoch == self.current_room_playlist_canonical_epoch();
+            let reopen =
+                retry || (revision > sent.revision && (position < sent.position || playing));
+            self.model.playlist.completion = (!reopen).then_some(sent);
+        }
         let room_playstate = self.model.room.playstates.entry(room_name).or_default();
         let authority_changed = room_playstate.set_by != playstate.set_by
             || playstate.do_seek == Some(true)
@@ -70,7 +91,7 @@ impl ClientSession {
         *receipt_sequence = receipt_sequence.wrapping_add(1).max(1);
     }
 
-    pub(crate) fn with_current_transport_revision(
+    pub fn with_current_transport_revision(
         &self,
         mut playstate: PlaystatePayload,
     ) -> PlaystatePayload {
@@ -87,7 +108,9 @@ impl ClientSession {
 
         if let Some(server) = ignore.server {
             self.model.playback.server_ignoring_on_the_fly = server;
-            self.model.playback.client_ignoring_on_the_fly = 0;
+            if !ignore.interim_clock {
+                self.model.playback.client_ignoring_on_the_fly = 0;
+            }
         } else if let Some(client) = ignore.client
             && client == self.model.playback.client_ignoring_on_the_fly
         {
@@ -129,13 +152,23 @@ impl ClientSession {
         self.set_user_ready_state(&username, Some(ready));
     }
 
-    pub(super) fn runtime_actions_for_local_pause_change(
+    pub(crate) fn runtime_actions_for_local_pause_change(
         &mut self,
         paused: bool,
         now_seconds: f64,
         current_gate_holds_play: Option<bool>,
+        pending_pause: Option<bool>,
     ) -> Vec<ClientRuntimeAction> {
         let effective_paused = self.effective_local_paused_state(now_seconds);
+        // Before either acknowledgement, both the room and the decoder can
+        // still show the state the user is returning to. Reversing a pending
+        // command needs a causal effect even in that case.
+        let room_change = self.current_room_transport_revision().is_some()
+            && self.local_can_control() == Some(true)
+            && (pending_pause == Some(!paused)
+                || self.current_room_playstate().and_then(|state| state.paused) == Some(!paused));
+        let player_requires_play_command = effective_paused || (room_change && !paused);
+
         // Cache starvation can stop playback while mpv's durable `pause`
         // property remains false. Treat that as paused for Toggle and deferred
         // Play decisions, but never as proof that an explicit/system pause has
@@ -143,13 +176,14 @@ impl ClientSession {
         // observation can swallow Pause while the player is already advancing
         // again.
         let player_requires_pause_command = !effective_paused
+            || (room_change && paused)
             || (self.model.playback.local_paused_for_cache == Some(true)
                 && self.model.playback.local_paused != Some(true));
         if self.model.connection.username.is_none() || !self.server_readiness_supported() {
             let player_state_change_required = if paused {
                 player_requires_pause_command
             } else {
-                effective_paused
+                player_requires_play_command
             };
             if !player_state_change_required {
                 return Vec::new();
@@ -251,7 +285,7 @@ impl ClientSession {
             // controller's Play is an ordinary transport transition. Legacy
             // instaplay readiness predicates do not govern V2 authority.
             self.model.playback.local_paused = Some(false);
-            let mut actions = effective_paused
+            let mut actions = player_requires_play_command
                 .then_some(ClientRuntimeAction::SetPaused(false))
                 .into_iter()
                 .collect::<Vec<_>>();
@@ -285,7 +319,7 @@ impl ClientSession {
         {
             self.model.playback.last_paused_on_leave_at_seconds = None;
             self.model.playback.local_paused = Some(false);
-            let mut actions = effective_paused
+            let mut actions = player_requires_play_command
                 .then_some(ClientRuntimeAction::SetPaused(false))
                 .into_iter()
                 .collect::<Vec<_>>();
@@ -296,7 +330,7 @@ impl ClientSession {
         }
 
         self.model.playback.local_paused = Some(false);
-        let mut actions = effective_paused
+        let mut actions = player_requires_play_command
             .then_some(ClientRuntimeAction::SetPaused(false))
             .into_iter()
             .collect::<Vec<_>>();
@@ -390,7 +424,18 @@ impl ClientSession {
     }
 
     pub(super) fn update_local_room(&mut self, room_name: String) {
-        if self.model.room.name.as_deref() != Some(room_name.as_str()) {
+        let requested = self
+            .model
+            .controller
+            .pending_local_room_switch_target
+            .as_ref()
+            == Some(&room_name);
+        // A rapid A -> B -> A can supersede B before its echo is delivered.
+        // The second A is still a new membership, with a fresh clock.
+        if requested || self.model.room.name.as_deref() != Some(room_name.as_str()) {
+            self.model.room.join_generation = self.model.room.join_generation.wrapping_add(1);
+            self.model.room.file_hosts.clear();
+            self.model.room.file_endpoint_revision = 0;
             // Transport revisions are monotonic only inside one room
             // membership. A room can disappear and later be recreated with a
             // fresh counter, so the first snapshot in a successor membership
@@ -399,11 +444,28 @@ impl ClientSession {
                 .room
                 .playstate_transport_revisions
                 .remove(&room_name);
+            self.model.room.playstates.remove(&room_name);
+            self.model
+                .room
+                .playstate_updated_at_seconds
+                .remove(&room_name);
+            self.model
+                .room
+                .playstate_authority_changed_at_seconds
+                .remove(&room_name);
             self.pending_playstate_transport_evidence = None;
+            // A pending local command cannot be acknowledged by the new
+            // room and must not suppress its first authoritative clock.
+            self.model.playback.client_ignoring_on_the_fly = 0;
+            self.model.playback.server_ignoring_on_the_fly = 0;
             self.clear_participant_status_views();
             self.model.readiness.reconnect_token = None;
             self.reset_playback_barrier();
             self.reset_playlist_index_transition_tracking();
+            // Sorotte sends the playlist and an index (also for an empty
+            // room) after confirming membership. Legacy peers may send neither.
+            self.model.playlist.expect_switch_playlist =
+                requested && self.server_sends_switch_playlist();
             self.model.playlist.pending_local_change_echoes.clear();
             self.model.playlist.pending_local_index_echoes.clear();
         }
@@ -411,19 +473,15 @@ impl ClientSession {
         // a newer room request. Only the matching destination acknowledges
         // that intent; an intermediate membership must not replace it on the
         // next connection if the final acknowledgement is lost.
-        if self
-            .model
-            .controller
-            .pending_local_room_switch_target
-            .as_deref()
-            == Some(room_name.as_str())
-        {
+        if requested {
+            // The forced State can still be waiting for the new playlist.
             self.model.controller.pending_local_room_switch_target = None;
+            self.model.controller.superseded_room_switches.clear();
         }
         self.model.room.name = Some(room_name);
     }
 
-    pub(super) fn is_controlled_room_name(room_name: &str) -> bool {
+    pub fn is_controlled_room_name(room_name: &str) -> bool {
         if !room_name.starts_with('+') {
             return false;
         }
@@ -433,16 +491,29 @@ impl ClientSession {
         hash.len() == 12 && hash.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     }
 
+    /// A controlled room may contain colons in its base. An additional
+    /// component after its suffix can carry a private controller password.
+    pub fn room_has_inline_password(room: &str) -> bool {
+        room.starts_with('+')
+            && !Self::is_controlled_room_name(room)
+            && room.matches(':').nth(1).is_some()
+    }
+
     pub(super) fn normalize_runtime_controlled_room_input(
         room: String,
     ) -> (String, Option<String>) {
-        let parts: Vec<_> = room.split(':').collect();
-        if !room.starts_with('+') || parts.len() < 3 {
+        if !Self::room_has_inline_password(&room) {
             return (room, None);
         }
-
-        let canonical_room = format!("{}:{}", parts[0], parts[1]);
-        let normalized_password = Self::normalize_control_password(parts[2]);
+        let (split, _) = room
+            .match_indices(':')
+            .find(|&(i, _)| Self::is_controlled_room_name(&room[..i]))
+            .or_else(|| room.match_indices(':').nth(1))
+            .expect("inline password has a second delimiter");
+        let canonical_room = room[..split].to_owned();
+        let normalized_password = Self::normalize_control_password(
+            room[split + 1..].split(':').next().unwrap_or_default(),
+        );
         (
             canonical_room,
             (!normalized_password.is_empty()).then_some(normalized_password),
@@ -619,6 +690,9 @@ impl ClientSession {
         };
 
         if previous_room != room_name {
+            if previous_room.is_some() {
+                self.model.room.file_hosts.remove(username);
+            }
             self.model.room.participant_statuses.remove(username);
             self.model.room.participant_status_receipts.remove(username);
             if self.model.connection.username.as_deref() == Some(username) {
@@ -740,6 +814,7 @@ impl ClientSession {
 
     pub(super) fn remove_user(&mut self, username: &str) {
         self.model.room.users.remove(username);
+        self.model.room.file_hosts.remove(username);
         self.model.room.media_match_peer_tiers.remove(username);
         self.model
             .room

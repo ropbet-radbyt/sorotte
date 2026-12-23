@@ -1,5 +1,11 @@
 use super::super::*;
 
+enum PlaylistNext {
+    CheckPublishedFile,
+    Confirmed,
+    Direct,
+}
+
 impl ClientSession {
     pub fn runtime_actions_for_local_playlist_index_set(
         &self,
@@ -26,7 +32,24 @@ impl ClientSession {
     }
 
     pub fn runtime_actions_for_local_playlist_next(&self) -> Vec<ClientRuntimeAction> {
-        self.runtime_actions_for_local_playlist_next_with_selection_proof(false)
+        self.playlist_next_actions(PlaylistNext::CheckPublishedFile)
+    }
+
+    /// An explicit Next command selects from the confirmed playlist. Like a
+    /// row click, it is independent of the user's file disclosure settings.
+    pub fn runtime_actions_for_explicit_playlist_next(&self) -> Vec<ClientRuntimeAction> {
+        if self.local_can_control() != Some(true) {
+            return Vec::new();
+        }
+        self.playlist_next_actions(PlaylistNext::Confirmed)
+    }
+
+    /// Direct players restart via the server even with readiness disabled.
+    pub fn runtime_actions_for_direct_playlist_next(&self) -> Vec<ClientRuntimeAction> {
+        if self.local_can_control() != Some(true) {
+            return Vec::new();
+        }
+        self.playlist_next_actions(PlaylistNext::Direct)
     }
 
     /// Builds the ordinary playlist-next action after the runtime has already
@@ -41,7 +64,7 @@ impl ClientSession {
     pub(crate) fn runtime_actions_for_verified_local_playlist_next(
         &self,
     ) -> Vec<ClientRuntimeAction> {
-        self.runtime_actions_for_local_playlist_next_with_selection_proof(true)
+        self.playlist_next_actions(PlaylistNext::Confirmed)
     }
 
     /// Builds the bounded room pause for an owned natural completion at a
@@ -71,12 +94,21 @@ impl ClientSession {
             return None;
         }
 
-        let playstate = self.with_current_transport_revision(
-            PlaystatePayload::new()
-                .with_position(terminal_position_seconds)
-                .with_paused(true)
-                .with_do_seek(false),
-        );
+        let mut playstate = self.terminal_playstate(terminal_position_seconds);
+        if let Some((playback, playlist_epoch)) = self
+            .playback_scope()
+            .zip(self.current_room_playlist_canonical_epoch())
+        {
+            let terminal = sorotte_protocol::TerminalCompletion {
+                playback,
+                index: expected_index,
+                playlist_epoch,
+            };
+            playstate.extra.insert(
+                sorotte_protocol::SOROTTE_PLAYLIST_COMPLETION.into(),
+                serde_json::json!(terminal),
+            );
+        }
         Some(StatePayload::new().with_playstate(playstate))
     }
 
@@ -109,10 +141,7 @@ impl ClientSession {
         })
     }
 
-    fn runtime_actions_for_local_playlist_next_with_selection_proof(
-        &self,
-        current_selection_already_proven: bool,
-    ) -> Vec<ClientRuntimeAction> {
+    fn playlist_next_actions(&self, source: PlaylistNext) -> Vec<ClientRuntimeAction> {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
@@ -130,7 +159,7 @@ impl ClientSession {
         if current_index >= playlist.files.len() {
             return Vec::new();
         }
-        if !current_selection_already_proven
+        if matches!(source, PlaylistNext::CheckPublishedFile)
             && self.current_user_file_name() != Some(playlist.files[current_index].as_str())
         {
             return Vec::new();
@@ -140,12 +169,13 @@ impl ClientSession {
             if !self.loop_single_files_enabled() {
                 return Vec::new();
             }
-            // A V2 replay is a fresh, server-coordinated playback episode. Sending
-            // the current shared-playlist index deliberately runs it through the
-            // normal playlist reset/barrier path instead of locally unpausing and
-            // bypassing the room readiness gate. Legacy peers retain Syncplay's
-            // direct rewind behavior.
-            if self.server_readiness_v2_supported() {
+            // Reselecting starts a fresh episode through the readiness gate.
+            // Without readiness, a direct player still needs a guarded room
+            // restart, while native players can use the legacy local rewind.
+            if self.server_readiness_v2_supported()
+                || (matches!(source, PlaylistNext::Direct)
+                    && self.current_room_playlist_canonical_epoch().is_some())
+            {
                 return vec![ClientRuntimeAction::SetPlaylistIndex {
                     index: current_index as i64,
                 }];
@@ -185,9 +215,6 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
 
         if file_name.is_empty() {
             return Vec::new();
@@ -202,21 +229,31 @@ impl ClientSession {
                 )
             })
             .unwrap_or_default();
-        if current_files
-            .iter()
-            .any(|current_file| current_file == &file_name)
-        {
+        let Some((file_name, _)) = unique_playlist_additions(&current_files, vec![file_name]).pop()
+        else {
             return Vec::new();
-        }
-        let mut files = current_files.clone();
+        };
+        let mut files = current_files;
         files.push(file_name);
-        self.capture_playlist_undo_snapshot(&room_name, &current_files, &files);
+        if self
+            .server_capabilities()
+            .is_some_and(|caps| caps.playlist_edit_base)
+        {
+            // Use the same edit planner as multi-file appends. Repeating an
+            // unchanged index would turn a safe append into a selection.
+            let target = if select_after_queue {
+                Some(files.len() - 1)
+            } else {
+                current_index
+            };
+            return self.runtime_actions_for_local_playlist_replace(files, target);
+        }
 
         let target_index = if select_after_queue {
             files.len().saturating_sub(1)
         } else {
             current_index
-                .filter(|index| *index < current_files.len())
+                .filter(|index| *index < files.len() - 1)
                 .unwrap_or(0)
         };
 
@@ -235,9 +272,6 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() || index < 0 {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
 
         let Some(playlist) = self.current_room_playlist() else {
             return Vec::new();
@@ -253,9 +287,8 @@ impl ClientSession {
             return Vec::new();
         }
 
-        let mut files = current_files.clone();
+        let mut files = current_files;
         files.remove(delete_index);
-        self.capture_playlist_undo_snapshot(&room_name, &current_files, &files);
 
         if files.is_empty() {
             return vec![ClientRuntimeAction::SetPlaylist { files }];
@@ -290,9 +323,6 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
         if files.iter().any(|file| file.is_empty()) {
             return Vec::new();
         }
@@ -307,9 +337,6 @@ impl ClientSession {
             })
             .unwrap_or_default();
         let playlist_changed = files != current_files;
-        if playlist_changed {
-            self.capture_playlist_undo_snapshot(&room_name, &current_files, &files);
-        }
         if files.is_empty() {
             return playlist_changed
                 .then_some(ClientRuntimeAction::SetPlaylist { files })
@@ -348,28 +375,28 @@ impl ClientSession {
         actions
     }
 
+    fn playlist_undo_snapshot(&self) -> Option<&Vec<String>> {
+        let current = self.current_room_playlist()?;
+        let previous = self.model.playlist.undo_snapshots.get(self.room()?)?;
+        (previous != &current.files).then_some(previous)
+    }
+
+    pub fn can_undo_playlist_change(&self) -> bool {
+        self.shared_playlist_runtime_commands_allowed() && self.playlist_undo_snapshot().is_some()
+    }
+
     pub fn runtime_actions_for_local_playlist_undo(&mut self) -> Vec<ClientRuntimeAction> {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
+        let Some(previous_files) = self.playlist_undo_snapshot().cloned() else {
             return Vec::new();
         };
         let Some(playlist) = self.current_room_playlist() else {
             return Vec::new();
         };
-
         let current_files = playlist.files.clone();
         let current_index = playlist.index.and_then(|index| usize::try_from(index).ok());
-        let Some(previous_files) = self.model.playlist.undo_snapshots.get(&room_name).cloned()
-        else {
-            return Vec::new();
-        };
-        if previous_files == current_files {
-            return Vec::new();
-        }
-
-        self.capture_playlist_undo_snapshot(&room_name, &current_files, &previous_files);
 
         if previous_files.is_empty() {
             return vec![ClientRuntimeAction::SetPlaylist {
@@ -400,9 +427,6 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
         let Some(playlist) = self.current_room_playlist() else {
             return Vec::new();
         };
@@ -427,7 +451,6 @@ impl ClientSession {
             return Vec::new();
         }
 
-        self.capture_playlist_undo_snapshot(&room_name, &current_files, &shuffled_files);
         vec![
             ClientRuntimeAction::SetPlaylist {
                 files: shuffled_files,
@@ -444,9 +467,6 @@ impl ClientSession {
         if !self.shared_playlist_runtime_commands_allowed() {
             return Vec::new();
         }
-        let Some(room_name) = self.model.room.name.clone() else {
-            return Vec::new();
-        };
         let Some(playlist) = self.current_room_playlist() else {
             return Vec::new();
         };
@@ -462,9 +482,6 @@ impl ClientSession {
         Self::shuffle_playlist_slice_in_place(&mut shuffled_files, seed);
 
         let playlist_changed = shuffled_files != current_files;
-        if playlist_changed {
-            self.capture_playlist_undo_snapshot(&room_name, &current_files, &shuffled_files);
-        }
 
         let mut actions = Vec::new();
         if playlist_changed {

@@ -2,8 +2,176 @@ use super::*;
 
 mod offset_progress;
 
+mod command_sequences;
 mod correction_authority;
 mod local_offset;
+mod room_play;
+
+fn native_delta(fixture: &mut SeekFixture, phase: PlayerTransportPhase, position: f64) {
+    fixture.sequence += 1;
+    let epoch = PlayerAttachmentEpoch::new(1);
+    let millis = 1000 + fixture.sequence * 100;
+    let delta = PlayerTransportDelta {
+        load_attempt_id: Some(LoadAttemptId::new(1)),
+        media_generation: Some(fixture.generation),
+        observed_at: Some(PlayerObservationTimestamp::from_adapter_start(
+            Duration::from_millis(millis),
+        )),
+        phase: Some(phase),
+        logical_pause: Some(true),
+        position_seconds: Some(position),
+        playback_rate: Some(1.0),
+        paused_for_cache: Some(phase == PlayerTransportPhase::Rebuffering),
+        core_idle: Some(true),
+        seeking: Some(phase == PlayerTransportPhase::Seeking),
+        ..Default::default()
+    };
+    fixture
+        .runtime
+        .player
+        .ordered_batches
+        .push_back(ordered_batch(
+            epoch,
+            fixture.sequence,
+            fixture.sequence,
+            None,
+            vec![SequencedPlayerEvent {
+                order: PlayerEventOrder::new(epoch, fixture.sequence),
+                event: PlayerEvent::TransportDelta(delta),
+            }],
+            Vec::new(),
+        ));
+    fixture
+        .runtime
+        .drain_player_transport_coordination(millis as f64 / 1000.0)
+        .unwrap();
+}
+
+#[test]
+fn native_paused_seek_survives_rebuffer_then_waits_for_its_room_echo() {
+    let mut fixture = SeekFixture::new();
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 0.0);
+    native_delta(&mut fixture, PlayerTransportPhase::Seeking, 0.0);
+    native_delta(&mut fixture, PlayerTransportPhase::Rebuffering, 11.0);
+    assert!(
+        fixture
+            .runtime
+            .playback_coordination
+            .unacknowledged_local_seek
+            .is_none()
+    );
+    assert!(fixture.runtime.awaiting_native_seek_sample(1.45));
+    assert!(!fixture.runtime.awaiting_native_seek_sample(4.0));
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+    let commands: Vec<_> = fixture
+        .runtime
+        .deliver_queued_protocol_messages()
+        .into_iter()
+        .filter_map(|m| match m {
+            ProtocolMessage::State(s) => s.state.playstate,
+            _ => None,
+        })
+        .filter(|p| p.do_seek == Some(true))
+        .collect();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].position, Some(11.0));
+    assert_eq!(commands[0].paused, Some(true));
+    assert_eq!(commands[0].transport_revision().unwrap(), Some(34));
+    assert!(
+        fixture
+            .runtime
+            .playback_coordination
+            .awaiting_seek_echo(&fixture.runtime.session, 1.7)
+    );
+    assert!(
+        !fixture
+            .runtime
+            .playback_coordination
+            .awaiting_seek_echo(&fixture.runtime.session, 4.0)
+    );
+    fixture
+        .runtime
+        .run_desync_correction_if_needed(1.7, true, false, true)
+        .unwrap();
+    assert!(
+        !fixture
+            .runtime
+            .player
+            .commands
+            .iter()
+            .any(|c| matches!(c, PlayerCommand::SetPosition(_)))
+    );
+}
+
+#[test]
+fn seek_echo_grace_expires_by_elapsed_time_even_late_in_a_session() {
+    let mut fixture = SeekFixture::new();
+    fixture.queue_observation_at(true, 0.0, 60_000);
+    fixture
+        .runtime
+        .drain_player_transport_coordination(60.0)
+        .unwrap();
+    fixture.seek();
+
+    let runtime = &mut fixture.runtime;
+    let coordination = &runtime.playback_coordination;
+    let deadline = 60.0 + MAX_DESYNC_POSITION_SAMPLE_AGE_SECONDS;
+    assert!(coordination.awaiting_seek_echo(&runtime.session, deadline));
+    assert!(!coordination.awaiting_seek_echo(&runtime.session, deadline + 0.001));
+
+    // A different command takes precedence even inside the grace period.
+    runtime.session.model.playback.client_ignoring_on_the_fly += 1;
+    assert!(!coordination.awaiting_seek_echo(&runtime.session, deadline));
+}
+
+#[test]
+fn early_position_needs_a_seek_edge_and_settled_sample() {
+    let mut fixture = SeekFixture::new();
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 0.0);
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+    assert!(fixture.runtime.awaiting_native_seek_sample(1.35));
+    assert!(!fixture.runtime.awaiting_native_seek_sample(1.8));
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+    assert!(
+        fixture
+            .runtime
+            .playback_coordination
+            .unacknowledged_local_seek
+            .is_none()
+    );
+    native_delta(&mut fixture, PlayerTransportPhase::Seeking, 11.0);
+    native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+    assert!(
+        fixture
+            .runtime
+            .playback_coordination
+            .unacknowledged_local_seek
+            .is_some()
+    );
+}
+
+#[test]
+fn ordered_position_jump_without_native_seek_or_after_new_authority_is_not_published() {
+    for newer_authority in [false, true] {
+        let mut fixture = SeekFixture::new();
+        native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 0.0);
+        if newer_authority {
+            native_delta(&mut fixture, PlayerTransportPhase::Seeking, 0.0);
+            fixture.runtime.session_mut().apply_message_json_at(
+                r#"{"State":{"playstate":{"position":0.0,"paused":true,"doSeek":false,"setBy":"bob","sorotteTransportRevision":35}}}"#, 1.35
+            ).unwrap();
+        }
+        native_delta(&mut fixture, PlayerTransportPhase::ReadyPaused, 11.0);
+        assert!(
+            fixture
+                .runtime
+                .playback_coordination
+                .unacknowledged_local_seek
+                .is_none()
+        );
+    }
+}
 
 #[test]
 fn rejected_seek_is_corrected_even_when_canonical_state_names_the_local_user() {
@@ -60,7 +228,7 @@ fn rejected_seek_is_corrected_even_when_canonical_state_names_the_local_user() {
                     fixture
                         .runtime
                         .playback_coordination
-                        .rejected_local_seek
+                        .local_seek_to_apply
                         .is_some()
                 );
                 fixture.emit_seek();
@@ -68,7 +236,7 @@ fn rejected_seek_is_corrected_even_when_canonical_state_names_the_local_user() {
                     fixture
                         .runtime
                         .playback_coordination
-                        .rejected_local_seek
+                        .local_seek_to_apply
                         .is_none(),
                     "a new seek must not inherit an earlier correction"
                 );
@@ -306,7 +474,7 @@ fn an_older_pause_frame_cannot_replace_the_predecessor_of_a_newer_command() {
         fixture
             .runtime
             .playback_coordination
-            .record_emitted_local_transport(&fixture.runtime.session, &older_frame);
+            .record_emitted_local_transport(&fixture.runtime.session, &older_frame, true);
         assert_eq!(
             fixture
                 .runtime
@@ -563,6 +731,10 @@ impl SeekFixture {
             .current_room_transport_revision()
             .unwrap();
         assert!(self.runtime.run_seek_to_position(11.0).unwrap());
+        self.take_issued_seek()
+    }
+
+    fn take_issued_seek(&mut self) -> StatePayload {
         let state = self
             .runtime
             .deliver_queued_protocol_messages()
@@ -672,7 +844,12 @@ fn later_seek_with_a_new_counter_delivers_its_own_following_play() {
     fixture.seek();
     let first_counter = fixture.seek_counter;
     fixture.queue_observation(true, 11.0);
-    fixture.play_after_seek();
+    // Exercise the wire counter guard independently of the command queue.
+    // Normal successive commands now wait for admission (covered below).
+    assert!(fixture.runtime.dispatch_room_seek(Some(11.)).unwrap());
+    fixture.take_issued_seek();
+    fixture.queue_observation(true, 11.);
+    assert!(fixture.runtime.run_set_paused(false).unwrap());
     assert_eq!(fixture.seek_counter, first_counter + 1);
     assert_eq!(fixture.seek_base_revision, 34);
     fixture.queue_observation(false, 11.1);
@@ -763,7 +940,37 @@ fn already_admitted_canonical_seek_cannot_be_replayed_as_a_fresh_acknowledgement
 }
 
 #[test]
+fn admitted_seek_requires_the_projected_clock_even_after_correlating_the_input() {
+    let mut fixture = SeekFixture::with_paused(false);
+    let issued = fixture.emit_seek();
+    let original = crate::session::TransportReceipt::capture(&fixture.runtime.session, &issued)
+        .expect("the issued seek has a revision and counter");
+    let mut echo = fixture.echo();
+    let sample = echo.playstate.as_mut().unwrap();
+    sample.position = Some(11.012);
+    sample
+        .extra
+        .insert(sorotte_protocol::SOROTTE_ACCEPTED_SEEK.into(), 11.0.into());
+    let projected = crate::inbound::normalize_client_state_payload(echo.clone())
+        .transport_receipt(&fixture.runtime.session, original)
+        .expect("the server accepted 11.0 and projected it to 11.012");
+
+    fixture.queue_observation(false, 11.012);
+    fixture.reconcile(echo);
+    // Both receipts have the same valid actor, counter, kind and revision.
+    // Only the projected one describes the clock that Session admitted.
+    assert!(projected.admitted(&fixture.runtime.session));
+    assert!(!original.admitted(&fixture.runtime.session));
+}
+
+#[test]
 fn ordered_playing_seek_echo_preserves_and_delivers_the_later_explicit_pause() {
+    for delay in [0., 0.012] {
+        assert_playing_seek_followed_by_pause(delay);
+    }
+}
+
+fn assert_playing_seek_followed_by_pause(delay: f64) {
     let mut fixture = SeekFixture::with_paused(false);
     fixture.seek();
     fixture.queue_observation(false, 11.0);
@@ -773,7 +980,14 @@ fn ordered_playing_seek_echo_preserves_and_delivers_the_later_explicit_pause() {
     assert!(fixture.take_response().playstate.is_none());
 
     fixture.queue_observation(true, 11.1);
-    let echo = fixture.echo();
+    let mut echo = fixture.echo();
+    if delay > 0. {
+        let state = echo.playstate.as_mut().unwrap();
+        state.position = Some(11. + delay);
+        state
+            .extra
+            .insert(sorotte_protocol::SOROTTE_ACCEPTED_SEEK.into(), 11.0.into());
+    }
     assert!(fixture.reconcile(echo).playstate.is_none());
     assert_eq!(
         fixture
@@ -1285,7 +1499,9 @@ fn later_seek_and_failed_player_dispatch_cannot_reuse_an_older_echo() {
         fixture.play_after_seek();
         let old_echo = fixture.echo();
         fixture.runtime.player.reject_seek_commands = fail_player;
-        let result = fixture.runtime.run_seek_to_position(12.0);
+        // An already-dispatched superseding seek is distinct from a
+        // follow-up still waiting for the first seek to be acknowledged.
+        let result = fixture.runtime.dispatch_room_seek(Some(12.0));
         assert_eq!(result.is_err(), fail_player);
         fixture.runtime.player.reject_seek_commands = false;
         fixture.reconcile(old_echo);
@@ -1653,7 +1869,7 @@ fn malformed_or_unversioned_emitted_states_cannot_arm_seek_correlation() {
         fixture
             .runtime
             .playback_coordination
-            .record_emitted_local_transport(&fixture.runtime.session, &state);
+            .record_emitted_local_transport(&fixture.runtime.session, &state, true);
         assert!(
             fixture
                 .runtime
@@ -1662,5 +1878,34 @@ fn malformed_or_unversioned_emitted_states_cannot_arm_seek_correlation() {
                 .is_none(),
             "{invalid}"
         );
+    }
+}
+
+#[test]
+fn resume_without_seek_uses_the_accepted_position_before_player_convergence() {
+    for play_first in [true, false] {
+        for stale in [0., 3., 27.5] {
+            let mut f = SeekFixture::new();
+            f.seek();
+            if play_first {
+                assert!(f.runtime.run_set_paused(false).unwrap());
+            }
+            assert!(f.reconcile(f.echo()).playstate.is_none());
+            if !play_first {
+                assert!(f.runtime.run_set_paused(false).unwrap());
+            }
+            // A pause transition can arrive with the pre-seek timestamp.
+            f.queue_observation(false, stale);
+            assert!(f.runtime.run_state_sync_heartbeat_with_ping(false));
+            let play = f.take_response().playstate.expect("Play after Seek");
+            assert_eq!(play.paused, Some(false));
+            assert_eq!(play.transport_revision().unwrap(), Some(35));
+            assert_eq!(
+                play.position,
+                Some(11.),
+                "play_first={play_first}, stale={stale}"
+            );
+            assert_ne!(play.do_seek, Some(true));
+        }
     }
 }

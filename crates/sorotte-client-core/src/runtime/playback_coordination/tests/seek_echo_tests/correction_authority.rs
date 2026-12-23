@@ -82,7 +82,7 @@ fn captured_correction_requires_unchanged_intent_scope_and_admitted_room_state()
         admit(&mut fixture, reply);
         match change {
             "none" => {}
-            "new-seek" => assert!(fixture.runtime.run_seek_to_position(12.0).unwrap()),
+            "new-seek" => assert!(fixture.runtime.dispatch_room_seek(Some(12.0)).unwrap()),
             "username" => fixture
                 .runtime
                 .session_mut()
@@ -112,7 +112,7 @@ fn captured_correction_requires_unchanged_intent_scope_and_admitted_room_state()
                 "the corrected seek must no longer hold or rebase a later Play/Pause"
             );
         } else {
-            assert!(owner.rejected_local_seek.is_none(), "{change}");
+            assert!(owner.local_seek_to_apply.is_none(), "{change}");
             assert_eq!(owner.unacknowledged_local_seek, pending, "{change}");
         }
     }
@@ -158,7 +158,110 @@ fn correction_authority_expires_when_room_revision_or_identity_changes() {
             !owner.local_seek_correction_is_current(&fixture.runtime.session),
             "{change} must retire the old physical correction"
         );
-        assert!(owner.rejected_local_seek.is_none(), "{change}");
+        assert!(owner.local_seek_to_apply.is_none(), "{change}");
+    }
+}
+
+#[test]
+fn a_paused_seek_needs_a_strictly_newer_off_target_sample_to_repair() {
+    // Adapter sequence orders delivery, but multiple samples can share a
+    // timestamp. An older or simultaneous frame cannot prove displacement.
+    for observed_ms in [1099, 1100, 1101] {
+        for position in [0., 11.] {
+            let mut f = SeekFixture::new();
+            f.seek();
+            f.queue_observation_at(true, 11., 1100);
+            f.runtime.drain_player_transport_coordination(1.1).unwrap();
+            if observed_ms < 1100 {
+                // Receiving another matching snapshot from even earlier must
+                // not move the confirmation time backwards.
+                f.queue_observation_at(true, 11., 1098);
+                f.runtime.drain_player_transport_coordination(1.15).unwrap();
+            }
+            f.queue_observation_at(true, position, observed_ms);
+            f.runtime.drain_player_transport_coordination(1.2).unwrap();
+            f.reconcile(f.echo());
+            assert_eq!(
+                f.runtime
+                    .playback_coordination
+                    .local_seek_correction_is_current(&f.runtime.session),
+                observed_ms == 1101 && position == 0.,
+                "sample at {observed_ms} ms, position {position}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_paused_receipt_repairs_a_settled_rollback_once_without_another_room_seek() {
+    for mode in [
+        "rollback",
+        "recovered",
+        "near",
+        "still-seeking",
+        "no-target-sample",
+        "playing",
+    ] {
+        let paused = mode != "playing";
+        let mut f = SeekFixture::with_paused(paused);
+        f.seek();
+        if mode != "no-target-sample" {
+            f.queue_observation(paused, 11.);
+            f.runtime.drain_player_transport_coordination(1.1).unwrap();
+        }
+        f.runtime.player.commands.clear();
+        f.queue_observation(paused, if mode == "near" { 10.95 } else { 0. });
+        f.runtime.drain_player_transport_coordination(1.2).unwrap();
+        if mode == "recovered" {
+            f.queue_observation(true, 11.);
+        }
+        if mode == "still-seeking" {
+            f.runtime
+                .playback_coordination
+                .latest_observation
+                .as_mut()
+                .unwrap()
+                .seeking = Some(true);
+        }
+        let response = f.reconcile(f.echo());
+        assert!(!response.playstate.is_some_and(|p| p.do_seek == Some(true)));
+        assert_eq!(
+            f.runtime
+                .playback_coordination
+                .local_seek_correction_is_current(&f.runtime.session),
+            mode == "rollback",
+            "{mode}"
+        );
+        if mode == "rollback" {
+            f.queue_observation(true, 0.);
+            f.runtime.drain_player_transport_coordination(1.4).unwrap();
+            f.queue_observation(true, 11.);
+            f.runtime.drain_player_transport_coordination(1.5).unwrap();
+            f.runtime.drain_player_transport_coordination(1.6).unwrap();
+            let seeks: Vec<_> = f
+                .runtime
+                .player
+                .commands
+                .iter()
+                .filter_map(|c| match c {
+                    PlayerCommand::SetPosition(p) => Some(*p),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(seeks, [11.]);
+            for message in f.runtime.deliver_queued_protocol_messages() {
+                if let ProtocolMessage::State(state) = message {
+                    assert!(
+                        !state
+                            .state
+                            .playstate
+                            .as_ref()
+                            .is_some_and(|p| p.do_seek == Some(true)),
+                        "{state:?}"
+                    );
+                }
+            }
+        }
     }
 }
 

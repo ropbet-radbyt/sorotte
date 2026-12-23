@@ -1304,8 +1304,8 @@ async fn natural_eof_advances_canonical_playlist_and_loads_the_next_item_for_eve
         shutdown_rx,
     ));
 
-    let (_controller_tx, controller_eof, controller_task) =
-        launch_lifecycle_client(address, "controller", false);
+    let (controller_tx, controller_eof, controller_task) =
+        launch_lifecycle_client(address, "controller", true);
     wait_for_server_session(&server_probe, "client-1", "controller").await;
     let (mut observer_lines, mut observer_writer) = connect_canonical_observer(address).await;
     write_observer_protocol_message(
@@ -1328,6 +1328,29 @@ async fn natural_eof_advances_canonical_playlist_and_loads_the_next_item_for_eve
         launch_lifecycle_client(address, "follower", false);
     wait_for_server_session(&server_probe, "client-3", "follower").await;
 
+    // Selecting a row starts paused. An end while paused must not advance
+    // the room, so first establish a playing episode on the real server.
+    acknowledge_observer_server_counter(&server_probe, "client-2", &mut observer_writer).await;
+    controller_tx
+        .send("play".to_owned())
+        .expect("start playback");
+    wait_for_canonical_transport(&mut observer_lines, false)
+        .await
+        .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
+    // The observer can receive Play before the controller processes its
+    // own receipt. Wait for that player to confirm the new revision too.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while server_probe
+            .server_ignoring_counter("client-1")
+            .await
+            .unwrap()
+            != 0
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("controller should acknowledge playback before EOF");
     // The trigger is consumed by the adapter's ordinary maintenance cadence,
     // which produces the same correlated LogicalPlaybackTerminal event as a
     // real mpv end-file reason=eof observation.

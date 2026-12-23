@@ -399,6 +399,26 @@ impl ServerRuntime {
         }
         let room_state = self.refresh_room_playback_state_from_clients_at(&session.room, ticked_at);
 
+        let mut outbound = self.room_clock_update(client_id, &room_state, message_now_seconds);
+
+        if self.client_timed_out(client_id, ticked_at) {
+            self.pending_transport_actions
+                .push(DirectedTransportAction::new(
+                    client_id,
+                    ServerTransportAction::Close,
+                ));
+            outbound.extend(self.timeout_disconnect_messages(client_id)?);
+        }
+
+        Ok(outbound)
+    }
+
+    pub(crate) fn room_clock_update(
+        &mut self,
+        client_id: &str,
+        room_state: &RoomPlaybackState,
+        message_now_seconds: f64,
+    ) -> Vec<DirectedProtocolMessage> {
         let mut outbound = Vec::new();
         if let Some(state_message) = self.periodic_state_sync_message_for_client_at(
             client_id,
@@ -414,16 +434,7 @@ impl ServerRuntime {
             );
         }
 
-        if self.client_timed_out(client_id, ticked_at) {
-            self.pending_transport_actions
-                .push(DirectedTransportAction::new(
-                    client_id,
-                    ServerTransportAction::Close,
-                ));
-            outbound.extend(self.timeout_disconnect_messages(client_id)?);
-        }
-
-        Ok(outbound)
+        outbound
     }
 
     pub(crate) fn fallback_room_set_by_username(&self, room_name: &str) -> Option<String> {
@@ -450,6 +461,18 @@ impl ServerRuntime {
             .unwrap_or(u64::MAX)
     }
 
+    // Spectators do not receive participant barrier messages. Piggyback
+    // their control availability on the authoritative room clock.
+    fn remote_start_phase(&self, client_id: &str) -> Option<PlaybackBarrierPhase> {
+        let session = self.sessions.get(client_id)?;
+        if !session.capabilities.is_remote_only() {
+            return None;
+        }
+        self.room_playback_barriers
+            .get(&session.room)
+            .map(|barrier| barrier.phase)
+    }
+
     pub(crate) fn periodic_state_sync_message_for_client_at(
         &mut self,
         client_id: &str,
@@ -470,6 +493,11 @@ impl ServerRuntime {
             self.participant_status_snapshot_for_client_at(client_id, now_seconds);
         let transport_revision = self.transport_authority_revision_for_room(&room);
         let ping_timestamp = self.record_ping_challenge(client_id, now_seconds);
+        let terminal = self
+            .room_participant_status_scopes
+            .get(&room)
+            .is_some_and(|s| s.terminal);
+        let remote_start_phase = self.remote_start_phase(client_id);
         let build_message = |participant_status| {
             state_sync_message(
                 position,
@@ -478,6 +506,8 @@ impl ServerRuntime {
                 StateSyncOptions {
                     set_by,
                     transport_revision,
+                    terminal,
+                    remote_start_phase,
                     client_latency_calculation: pending_client_latency,
                     client_ignoring_counter: pending_client_ignoring,
                     server_rtt_seconds,
@@ -590,6 +620,9 @@ impl ServerRuntime {
                 .into_iter()
                 .map(|peer_client| DirectedProtocolMessage::new(peer_client, left_message.clone())),
         );
+        if session.file.is_some() {
+            self.file_departed(&session.room, &mut outbound_messages);
+        }
         if self.persistent_rooms_enabled {
             self.enqueue_list_snapshots_for_clients(
                 &mut outbound_messages,
@@ -709,6 +742,50 @@ impl ServerRuntime {
         }
     }
 
+    /// Called after the roster mutation and its notification, regardless
+    /// of whether a copy was withdrawn, moved or disconnected. A changed
+    /// duration is not a new video. Losing the last copy is, even paused.
+    pub(crate) fn file_departed(
+        &mut self,
+        room: &str,
+        outbound: &mut Vec<DirectedProtocolMessage>,
+    ) {
+        if self
+            .room_playlists
+            .get(room)
+            .is_some_and(|list| !list.files.is_empty())
+        {
+            if self.reconcile_playback_end(room) {
+                self.publish_file_clock(room, outbound);
+            }
+            return;
+        }
+        if !self
+            .sessions
+            .values()
+            .any(|peer| peer.room == room && peer.file_evidence.is_some())
+        {
+            self.advance_transport_authority_revision(room);
+        } else {
+            self.reconcile_playback_end(room);
+        }
+        self.publish_file_clock(room, outbound);
+    }
+
+    pub(crate) fn publish_file_clock(
+        &mut self,
+        room: &str,
+        outbound: &mut Vec<DirectedProtocolMessage>,
+    ) {
+        let now = self.current_time_seconds();
+        let clock = self.room_playback_state_at(room, now);
+        for peer in self.clients_in_room(room) {
+            if self.sessions[&peer].capabilities.follows_file_playback() {
+                outbound.extend(self.room_clock_update(&peer, &clock, now));
+            }
+        }
+    }
+
     pub(crate) fn clear_participant_status_for_room(&mut self, room: &str) {
         self.client_participant_status
             .retain(|_, retained| retained.room != room);
@@ -728,6 +805,10 @@ impl ServerRuntime {
         scope.media_generation = authoritative_generation
             .filter(|generation| *generation > 0)
             .unwrap_or_else(|| scope.media_generation.saturating_add(1));
+        scope.retained_since = None;
+        scope.pending_start = None;
+        scope.terminal = false;
+        scope.end_revision = None;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
     }
@@ -738,6 +819,10 @@ impl ServerRuntime {
             .room_participant_status_scopes
             .entry(room.to_owned())
             .or_default();
+        scope.retained_since = None;
+        scope.pending_start = None;
+        scope.terminal = false;
+        scope.end_revision = None;
         scope.transport_revision = scope.transport_revision.saturating_add(1);
         self.participant_status_snapshot_cache.remove(room);
     }
@@ -1577,6 +1662,7 @@ impl ServerRuntime {
             .room_password_provider
             .is_controlled_room_name(room_name);
         let current_transport_revision = self.transport_authority_revision_for_room(room_name);
+        let frozen_position = self.room_playback_states.get(room_name).map(|r| r.position);
         let mut slowest: Option<(String, f64, u64)> = None;
         for (client_id, session) in &self.sessions {
             if session.room != room_name || self.playback_barrier_fenced_clients.contains(client_id)
@@ -1593,6 +1679,18 @@ impl ServerRuntime {
                 .client_playback_states
                 .get(client_id)
                 .and_then(|state| {
+                    // A paused revision can move only through an accepted
+                    // control. A returning player must first demonstrate the
+                    // destination clock before it can slow a playing room.
+                    // Legacy Syncplay peers never report revisions.
+                    if self.client_state_counters.get(client_id).is_some_and(|c| {
+                        c.revisioned_playback
+                            && ((room_paused && state.position != frozen_position)
+                                || c.awaiting_room_alignment
+                                || state.transport_revision.is_none())
+                    }) {
+                        return None;
+                    }
                     if state.transport_revision.is_some()
                         && state.transport_revision != current_transport_revision
                     {
@@ -1903,6 +2001,11 @@ impl ServerRuntime {
             StateSyncOptions {
                 set_by,
                 transport_revision,
+                remote_start_phase: self.remote_start_phase(client_id),
+                terminal: room
+                    .as_ref()
+                    .and_then(|r| self.room_participant_status_scopes.get(r))
+                    .is_some_and(|s| s.terminal),
                 server_ignoring_counter: Some(server_ignoring_counter),
                 client_latency_calculation: pending_client_latency,
                 client_ignoring_counter: pending_client_ignoring,
@@ -2138,6 +2241,21 @@ impl ServerRuntime {
             .is_some_and(|session| session.capabilities.is_gui_user())
         {
             self.add_empty_room_dummy_entries(&mut rooms);
+        }
+        if let Some(viewer) = self.sessions.get(client_id)
+            && viewer.capabilities.follows_file_playback()
+            && let Some(users) = rooms.get_mut(&viewer.room)
+        {
+            for peer in self.sessions.values().filter(|s| s.room == viewer.room) {
+                if let Some(publication) = &peer.file_evidence
+                    && let Some(entry) = users.get_mut(&peer.username)
+                {
+                    entry.extra.insert(
+                        sorotte_protocol::SOROTTE_FILE_ORDER.into(),
+                        publication.order.into(),
+                    );
+                }
+            }
         }
         self.sanitize_list_rooms_snapshot_for_client(client_id, &mut rooms);
         self.compact_list_for_limit(client_id, &mut rooms);

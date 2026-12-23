@@ -43,6 +43,19 @@ fn current_revision_seek_reaches_every_member_while_previous_ack_is_queued() {
                     state.position == Some(11.0) && state.do_seek == Some(true)
                         && state.transport_revision().unwrap() == Some(2)))));
         }
+        for (client, state) in &messages {
+            let ProtocolMessage::State(state) = state else {
+                panic!("expected state")
+            };
+            let extra = &state.state.playstate.as_ref().unwrap().extra;
+            if client == "client-1" {
+                assert_eq!(extra["sorotteAcceptedSeek"], 11.0);
+                assert_eq!(extra["sorotteAcceptedTransportBase"], 1);
+            } else {
+                assert!(!extra.contains_key("sorotteAcceptedSeek"));
+                assert!(!extra.contains_key("sorotteAcceptedTransportBase"));
+            }
+        }
         assert_eq!(runtime.room_playback_state("room1").position, 11.0);
         // An earlier State can cross the next seek on the wire. Reject that
         // stale seek explicitly even before the earlier State is acknowledged.
@@ -68,6 +81,7 @@ fn current_revision_seek_reaches_every_member_while_previous_ack_is_queued() {
                 matches!(&rejected[0], (recipient, ProtocolMessage::State(message))
                 if recipient == "client-1"
                     && message.state.playstate.as_ref().unwrap().position == Some(11.0)
+                    && message.state.playstate.as_ref().unwrap().extra["sorotteAcceptedSeek"].is_null()
                     && message.state.ignoring_on_the_fly.as_ref().unwrap().client == Some(counter))
             );
             assert_eq!(runtime.room_playback_state("room1").position, 11.0);
@@ -1042,6 +1056,114 @@ fn delayed_playstate_sample_cannot_cross_a_newer_transport_revision() {
     assert_eq!(refreshed.set_by.as_deref(), Some("alice"));
 }
 
+fn returning_watcher(paused: bool, revisioned: bool) -> ServerRuntime {
+    let mut runtime = ServerRuntime::default();
+    runtime.set_time_now_override_seconds(Some(0.));
+    for (id, room) in [("owner", "screening"), ("returning", "away")] {
+        runtime
+            .handle_line(
+                id,
+                &serde_json::json!({
+                    "Hello":{"username":id,"room":{"name":room},"version":"1.2.255"}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        acknowledge_server_state_counter(&mut runtime, id, 1);
+    }
+    runtime
+        .handle_line_fanout(
+            "returning",
+            r#"{"Set":{"file":{"name":"One.webm","duration":50}}}"#,
+        )
+        .unwrap();
+    if revisioned {
+        runtime.handle_line_fanout("returning",r#"{"State":{"playstate":{"position":0,"paused":true,"sorotteTransportRevision":1}}}"#).unwrap();
+    }
+    runtime.handle_line_fanout("owner",&serde_json::json!({
+        "State":{"playstate":{"position":32,"paused":paused,"doSeek":true,"sorotteTransportRevision":1}}
+    }).to_string()).unwrap();
+    let switch = runtime
+        .handle_line_fanout("returning", r#"{"Set":{"room":{"name":"screening"}}}"#)
+        .unwrap();
+    acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&switch));
+    assert_eq!(
+        runtime.transport_authority_revision_for_room("screening"),
+        Some(2)
+    );
+    assert_eq!(
+        runtime.client_playback_states["returning"].transport_revision,
+        Some(2)
+    );
+    runtime
+}
+
+#[test]
+fn room_switch_passive_samples_cannot_rewrite_a_paused_revision() {
+    let mut runtime = returning_watcher(true, true);
+    for (i, (pos, revision)) in [(10, false), (10, true), (32, true), (0, true), (12, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let now = 2. * (i + 1) as f64;
+        runtime.set_time_now_override_seconds(Some(now));
+        let mut sample = serde_json::json!({"position":pos,"paused":true});
+        if revision {
+            sample["sorotteTransportRevision"] = serde_json::json!(2);
+        }
+        runtime
+            .handle_line_fanout(
+                "returning",
+                &serde_json::json!({"State":{"playstate":sample}}).to_string(),
+            )
+            .unwrap();
+        let room = runtime.refresh_room_playback_state_from_clients_at("screening", now);
+        assert!(room.paused);
+        assert_eq!(room.position, 32.);
+        assert_eq!(
+            runtime.transport_authority_revision_for_room("screening"),
+            Some(2)
+        );
+    }
+    runtime.handle_line_fanout("returning",r#"{"State":{"playstate":{"position":10,"paused":true,"doSeek":true,"sorotteTransportRevision":2}}}"#).unwrap();
+    assert_eq!(runtime.room_playback_state("screening").position, 10.);
+    assert_eq!(
+        runtime.transport_authority_revision_for_room("screening"),
+        Some(3)
+    );
+}
+
+#[test]
+fn room_switch_waits_for_alignment_before_slowing_a_playing_room() {
+    let mut runtime = returning_watcher(false, true);
+    let slowest = |r: &ServerRuntime| r.slowest_room_playback_client_at("screening", false, 0.);
+    assert!(slowest(&runtime).is_none());
+    for pos in [10, 32, 29] {
+        runtime.handle_line_fanout("returning",&serde_json::json!({
+            "State":{"playstate":{"position":pos,"paused":false,"sorotteTransportRevision":2}}
+        }).to_string()).unwrap();
+        assert_eq!(
+            slowest(&runtime),
+            (pos != 10).then(|| ("returning".to_owned(), f64::from(pos)))
+        );
+    }
+    runtime
+        .handle_line_fanout(
+            "returning",
+            r#"{"State":{"playstate":{"position":0,"paused":false}}}"#,
+        )
+        .unwrap();
+    assert!(slowest(&runtime).is_none());
+    let mut legacy = returning_watcher(false, false);
+    legacy
+        .handle_line_fanout(
+            "returning",
+            r#"{"State":{"playstate":{"position":29,"paused":false}}}"#,
+        )
+        .unwrap();
+    assert_eq!(slowest(&legacy), Some(("returning".to_owned(), 29.)));
+}
+
 #[test]
 fn room_switch_sends_destination_room_playstate() {
     let mut runtime = ServerRuntime::default();
@@ -1227,4 +1349,52 @@ fn state_packets_refresh_timeout_while_forced_sync_ack_is_pending() {
         !has_close_transport_action(&dispatch.transport_actions, "client-2"),
         "bob should not be closed while forced-sync acknowledgement is pending"
     );
+}
+
+#[test]
+fn resume_without_seek_holds_the_accepted_position_for_every_viewer() {
+    for (target, old, resumed) in [
+        (27.5, 3., 27.5),
+        (3., 27.5, 3.),
+        (7., 6.9, 7.),
+        (7., 7.75, 7.75),
+        (7., 8., 8.),
+        (7., 8.01, 7.),
+    ] {
+        for seek in [false, true] {
+            for author in ["controller", "follower"] {
+                let mut runtime = ServerRuntime::default();
+                runtime.set_time_now_override_seconds(Some(0.));
+                for client in ["controller", "follower"] {
+                    runtime.handle_line(client, &format!(
+                        r#"{{"Hello":{{"username":"{client}","room":{{"name":"room1"}},"version":"1.2.255"}}}}"#
+                    )).unwrap();
+                    acknowledge_server_state_counter(&mut runtime, client, 1);
+                }
+                for (rev, position, paused, do_seek) in [
+                    (1, old, true, true),
+                    (2, target, true, true),
+                    (3, old, false, seek),
+                ] {
+                    let lines = runtime.handle_line_fanout(if paused { "controller" } else { author },
+                        &serde_json::json!({"State":{"playstate":{"position":position,"paused":paused,
+                           "doSeek":do_seek,"sorotteTransportRevision":rev}}}).to_string()).unwrap();
+                    let messages = decode_directed_lines(&lines);
+                    assert_eq!(messages.len(), 2);
+                    acknowledge_directed_state_counters(&mut runtime, &messages);
+                    let expected = if do_seek { position } else { resumed };
+                    assert_eq!(runtime.room_playback_state("room1").position, expected);
+                    for (_, state) in messages {
+                        let ProtocolMessage::State(state) = state else {
+                            panic!("expected State")
+                        };
+                        let play = state.state.playstate.unwrap();
+                        assert_eq!(play.position, Some(expected));
+                        assert_eq!(play.paused, Some(paused));
+                        assert_eq!(play.do_seek, Some(do_seek));
+                    }
+                }
+            }
+        }
+    }
 }

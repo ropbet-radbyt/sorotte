@@ -172,6 +172,27 @@ impl GuiPersistedConfigRuntimeOwner {
         }
     }
 
+    fn clipped_player_room_clock(&self) -> Option<sorotte_client_core::RoomPlaystateView> {
+        self.session.as_ref()?.clipped_player_room_clock(
+            self.user_offset_seconds,
+            self.player_local_file
+                .as_ref()
+                .and_then(|file| file.duration_seconds),
+        )
+    }
+
+    pub(in crate::app::runtime_owner) fn position_for_player_control(&self) -> Option<f64> {
+        self.clipped_player_room_clock()
+            .and_then(|clock| clock.position)
+            .or(self.player_position_seconds)
+    }
+
+    pub(in crate::app::runtime_owner) fn pause_for_player_control(&self) -> Option<bool> {
+        self.clipped_player_room_clock()
+            .and_then(|clock| self.pending_local_attached_pause_override.or(clock.paused))
+            .or(self.player_paused)
+    }
+
     pub(in crate::app::runtime_owner) fn sync_manual_seek_into_detached_session_impl(
         &mut self,
         state: &GuiRuntimeState,
@@ -200,13 +221,13 @@ impl GuiPersistedConfigRuntimeOwner {
     ) -> Result<(), String> {
         self.pending_attached_player_pause_confirmation_pump = None;
         self.ensure_detached_client_core_chat_session(state)?;
+        let position = self.position_for_player_control();
         let Some(session) = self.session.as_mut() else {
             return Ok(());
         };
-        session
-            .sync_local_playback_telemetry(Some(previous_paused), self.player_position_seconds)?;
+        session.sync_local_playback_telemetry(Some(previous_paused), position)?;
         let _ = session.set_playback_paused(target_paused)?;
-        session.sync_local_playback_telemetry(Some(target_paused), self.player_position_seconds)?;
+        session.sync_local_playback_telemetry(Some(target_paused), position)?;
         self.sync_pending_local_attached_pause_override_from_session();
         Ok(())
     }
@@ -438,10 +459,11 @@ impl GuiPersistedConfigRuntimeOwner {
         state: &GuiRuntimeState,
     ) -> Result<Option<f64>, String> {
         self.ensure_detached_client_core_chat_session(state)?;
+        let position = self.position_for_player_control();
         let Some(session) = self.session.as_mut() else {
             return Ok(None);
         };
-        session.sync_local_playback_telemetry(self.player_paused, self.player_position_seconds)?;
+        session.sync_local_playback_telemetry(self.player_paused, position)?;
         Ok(session.pending_undo_seek_target_position())
     }
 

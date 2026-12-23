@@ -1703,15 +1703,6 @@ fn media_match_path_is_under_root(normalized_path: &str, normalized_root: &str) 
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct MediaMatchInventoryExactTarget {
-    key: String,
-    folded_key: String,
-    file_name: String,
-    folded_file_name: String,
-    has_path_context: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MediaAliasMatchKind {
     ExactCase,
@@ -1728,74 +1719,6 @@ pub(super) enum MediaMatchInventoryExactResolution {
         candidate_count: usize,
         match_kind: MediaAliasMatchKind,
     },
-}
-
-type MediaMatchInventoryCredibilityRank = (usize, usize, usize, usize, usize);
-
-struct MediaMatchInventoryRankedCandidate {
-    credibility_rank: MediaMatchInventoryCredibilityRank,
-    path: String,
-}
-
-fn media_match_inventory_exact_target(target: &str) -> Option<MediaMatchInventoryExactTarget> {
-    let target = target.trim();
-    if target.is_empty() {
-        return None;
-    }
-    let target_path = Path::new(target);
-    let file_name = target_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::trim)
-        .filter(|name| !name.is_empty())?;
-    let file_name = if cfg!(windows) {
-        file_name.to_ascii_lowercase()
-    } else {
-        file_name.to_owned()
-    };
-    let key = normalize_media_path(target_path);
-    let has_path_context = target.contains('/')
-        || target.contains('\\')
-        || target_path.is_absolute()
-        || target_path.components().count() > 1;
-    Some(MediaMatchInventoryExactTarget {
-        folded_key: key.to_ascii_lowercase(),
-        folded_file_name: file_name.to_ascii_lowercase(),
-        key,
-        file_name,
-        has_path_context,
-    })
-}
-
-fn media_match_inventory_path_target_rank(path: &str, target: &str) -> Option<usize> {
-    if path == target {
-        return Some(0);
-    }
-    path.strip_suffix(target)
-        .filter(|prefix| prefix.ends_with('/'))
-        .map(|_| 1)
-}
-
-fn media_match_inventory_exact_target_rank(
-    normalized_path: &str,
-    folded_path: &str,
-    file_name: &str,
-    folded_file_name: &str,
-    target: &MediaMatchInventoryExactTarget,
-) -> Option<(usize, usize)> {
-    if target.has_path_context {
-        if let Some(target_rank) =
-            media_match_inventory_path_target_rank(normalized_path, &target.key)
-        {
-            return Some((0, target_rank));
-        }
-        return media_match_inventory_path_target_rank(folded_path, &target.folded_key)
-            .map(|target_rank| (1, target_rank));
-    }
-    if file_name == target.file_name {
-        return Some((0, 2));
-    }
-    (folded_file_name == target.folded_file_name).then_some((1, 2))
 }
 
 #[cfg(test)]
@@ -1816,96 +1739,29 @@ pub(super) fn media_match_inventory_exact_resolution_from_paths(
     search_roots: &[PathBuf],
     targets: &[String],
 ) -> Option<MediaMatchInventoryExactResolution> {
-    let targets = targets
-        .iter()
-        .filter_map(|target| media_match_inventory_exact_target(target))
-        .collect::<Vec<_>>();
     if targets.is_empty() || search_roots.is_empty() {
         return None;
     }
-
     let normalized_roots = search_roots
         .iter()
         .map(normalize_media_path)
         .collect::<Vec<_>>();
-    let mut best_match: Option<MediaMatchInventoryRankedCandidate> = None;
-    let mut best_credibility_match_count = 0_usize;
-
+    let mut matches = sorotte_media_match::ExactMatches::new(targets.iter().map(String::as_str));
     for row in rows {
-        if !normalized_roots
+        let Some(order) = normalized_roots
             .iter()
-            .any(|root| media_match_path_is_under_root(&row, root))
-        {
-            continue;
-        }
-        let path = Path::new(&row);
-        let Some(file_name) = path.file_name().and_then(|name| name.to_str()).map(|name| {
-            if cfg!(windows) {
-                name.to_ascii_lowercase()
-            } else {
-                name.to_owned()
-            }
-        }) else {
-            continue;
-        };
-        let folded_path = row.to_ascii_lowercase();
-        let folded_file_name = file_name.to_ascii_lowercase();
-        let Some((alias_rank, case_rank, target_rank)) = targets
-            .iter()
-            .enumerate()
-            .filter_map(|(alias_rank, target)| {
-                media_match_inventory_exact_target_rank(
-                    &row,
-                    &folded_path,
-                    &file_name,
-                    &folded_file_name,
-                    target,
-                )
-                .map(|(case_rank, target_rank)| (alias_rank, case_rank, target_rank))
-            })
-            .min()
+            .position(|root| media_match_path_is_under_root(&row, root))
         else {
             continue;
         };
-        if !path.is_file() {
-            continue;
-        }
-        let root_order = normalized_roots
-            .iter()
-            .position(|root| media_match_path_is_under_root(&row, root))
-            .unwrap_or(usize::MAX);
-        let depth = path.components().count();
-        let credibility_rank = (alias_rank, case_rank, target_rank, root_order, depth);
-        match best_match.as_ref() {
-            None => {
-                best_credibility_match_count = 1;
-                best_match = Some(MediaMatchInventoryRankedCandidate {
-                    credibility_rank,
-                    path: row,
-                });
-            }
-            Some(best) if credibility_rank < best.credibility_rank => {
-                best_credibility_match_count = 1;
-                best_match = Some(MediaMatchInventoryRankedCandidate {
-                    credibility_rank,
-                    path: row,
-                });
-            }
-            Some(best) if credibility_rank == best.credibility_rank => {
-                best_credibility_match_count += 1;
-                if row < best.path {
-                    best_match = Some(MediaMatchInventoryRankedCandidate {
-                        credibility_rank,
-                        path: row,
-                    });
-                }
-            }
-            Some(_) => {}
-        }
+        let path = Path::new(&row);
+        matches.consider(&row, order, path.components().count(), || {
+            path.is_file().then(|| row.clone())
+        });
     }
-
-    let candidate = best_match?;
-    let match_kind = if candidate.credibility_rank.1 == 0 {
+    let candidate = matches.finish()?;
+    let best_credibility_match_count = candidate.count;
+    let match_kind = if candidate.exact_case {
         MediaAliasMatchKind::ExactCase
     } else {
         MediaAliasMatchKind::FoldedCase
@@ -1917,7 +1773,7 @@ pub(super) fn media_match_inventory_exact_resolution_from_paths(
         })
     } else {
         Some(MediaMatchInventoryExactResolution::Resolved {
-            path: candidate.path,
+            path: candidate.candidate,
             match_kind,
         })
     }
