@@ -48,7 +48,7 @@ Supported options include:
 
 Supported environment overrides:
 
-- `SOROTTE_SERVER_PORT`
+- `SOROTTE_SERVER_PORT` accepts 0 through 65535. An empty or missing value uses 8999. An invalid value stops startup unless `--port` overrides it. Port 0 asks the operating system to choose a free port.
 - `SOROTTE_PASSWORD`
 - `SOROTTE_SERVER_PASSWORD`
 - `SOROTTE_SALT`
