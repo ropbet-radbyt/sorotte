@@ -2335,10 +2335,10 @@ impl ServerRuntime {
             .filter(|(client_id, _)| {
                 excluded_client_id.is_none_or(|excluded| *client_id != excluded)
             })
-            .map(|(_, session)| session.username.to_ascii_lowercase())
+            .map(|(_, session)| session.username.to_lowercase())
             .collect();
 
-        if !all_names.contains(&username.to_ascii_lowercase()) {
+        if !all_names.contains(&username.to_lowercase()) {
             return Some(username.to_owned());
         }
 
@@ -2360,7 +2360,7 @@ impl ServerRuntime {
                 .take(prefix_chars)
                 .collect::<String>();
             chosen_username.extend(std::iter::repeat_n('_', suffix_chars));
-            if !all_names.contains(&chosen_username.to_ascii_lowercase()) {
+            if !all_names.contains(&chosen_username.to_lowercase()) {
                 return Some(chosen_username);
             }
         }

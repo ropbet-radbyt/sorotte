@@ -894,6 +894,26 @@ fn hello_username_conflict_is_resolved_with_legacy_underscore_variant() {
 }
 
 #[test]
+fn hello_username_conflicts_ignore_unicode_case_including_suffixes() {
+    let mut runtime = ServerRuntime::default();
+    for (id, requested, assigned) in [
+        ("one", "Élodie", "Élodie"),
+        ("two", "élodie", "élodie_"),
+        ("three", "ÉLODIE", "ÉLODIE__"),
+    ] {
+        runtime
+            .handle_line(
+                id,
+                &format!(
+                    r#"{{"Hello":{{"username":"{requested}","room":{{"name":"film"}},"version":"1.2.255"}}}}"#
+                ),
+            )
+            .unwrap();
+        assert_eq!(runtime.session(id).unwrap().username, assigned);
+    }
+}
+
+#[test]
 fn hello_username_conflict_extends_names_that_already_end_in_underscore() {
     let mut runtime = ServerRuntime::default();
     runtime
