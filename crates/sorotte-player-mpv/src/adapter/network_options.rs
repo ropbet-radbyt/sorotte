@@ -1171,6 +1171,24 @@ impl MpvAdapter {
             .as_ref()
             .map(|observation| observation.path.clone());
         if let Some(observation) = observation {
+            // A short or missing file can finish in the same IPC read as its
+            // on-load result. Complete that load before clearing its identity
+            // for idle, exactly as if the two events arrived in separate reads.
+            // An explicit hook failure still takes precedence over idle.
+            if observation.origin == AuthoritativePathObservationOrigin::EndFileIdle
+                && let Some(result) = self
+                    .network_options
+                    .deferred_network_media_options_hook_transition_result
+                    .take()
+            {
+                self.apply_network_options_hook_transition_result(result, Some(None));
+                if matches!(
+                    self.network_options.network_media_options_policy_state,
+                    MpvNetworkMediaPolicyState::Failed(_)
+                ) {
+                    return;
+                }
+            }
             self.apply_authoritative_path_for_network_options(
                 observation.path.as_deref(),
                 observation.origin,

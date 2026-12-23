@@ -114,6 +114,7 @@ fn real_mpv_bridge_lifecycle_over_json_ipc() {
         );
     }
 
+    #[track_caller]
     fn wait_for_network_outcome(adapter: &mut MpvAdapter) -> MpvNetworkMediaPolicyOutcome {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {

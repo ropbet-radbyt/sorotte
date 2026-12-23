@@ -3649,6 +3649,64 @@ fn successor_start_supersedes_terminal_idle_completion_in_the_same_batch() {
 }
 
 #[test]
+fn local_hook_then_failed_open_reaches_idle_independent_of_ipc_batching() {
+    for split in [true, false] {
+        let mut adapter = configured_v3_hook_reducer_adapter();
+        adapter.set_test_network_options_awaiting_authoritative_transition(true);
+        adapter.begin_test_network_options_event_batch();
+        adapter.observe_test_network_options_pending_start();
+        let path = "C:/missing.mkv";
+        adapter.observe_test_network_options_path(path);
+        defer_v3_transition(&mut adapter, 1, path, path, "local", None);
+        if split {
+            adapter.end_test_network_options_event_batch();
+            adapter.begin_test_network_options_event_batch();
+        }
+        adapter.observe_test_network_options_terminal_end();
+        adapter.observe_test_network_options_null_path();
+        adapter.end_test_network_options_event_batch();
+
+        assert_eq!(
+            adapter.take_network_media_policy_outcome(),
+            Some(MpvNetworkMediaPolicyOutcome::LocalMediaUnchanged)
+        );
+        assert_eq!(
+            adapter.take_network_media_policy_outcome(),
+            Some(MpvNetworkMediaPolicyOutcome::NoActiveMedia),
+            "terminal idle must follow the local hook result (split={split})"
+        );
+        assert_no_network_runtime_events(&mut adapter, "idle is reported only once");
+    }
+}
+
+#[test]
+fn verified_network_hook_and_terminal_end_in_one_batch_leave_no_active_media() {
+    let mut adapter = configured_v3_hook_reducer_adapter();
+    adapter.begin_test_network_options_event_batch();
+    adapter.observe_test_network_options_pending_start();
+    let path = "https://media.example.test/short.mkv";
+    adapter.observe_test_network_options_path(path);
+    adapter.defer_test_network_options_hook_verified_transition(
+        1,
+        path,
+        "network-updated",
+        &[("cache-secs", "applied")],
+        &[("cache-secs", "75")],
+    );
+    adapter.observe_test_network_options_terminal_end();
+    adapter.end_test_network_options_event_batch();
+    assert_eq!(
+        adapter.take_network_media_policy_outcome(),
+        Some(MpvNetworkMediaPolicyOutcome::NetworkMediaUpdated)
+    );
+    assert_eq!(
+        adapter.take_network_media_policy_outcome(),
+        Some(MpvNetworkMediaPolicyOutcome::NoActiveMedia)
+    );
+    assert_no_network_runtime_events(&mut adapter, "idle is reported only once");
+}
+
+#[test]
 fn sequenced_failure_precedes_terminal_idle_fallback_in_the_same_batch() {
     let mut adapter = configured_v3_hook_reducer_adapter();
     adapter.set_test_network_options_awaiting_authoritative_transition(true);
