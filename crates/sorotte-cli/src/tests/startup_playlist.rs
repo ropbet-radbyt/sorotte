@@ -70,6 +70,54 @@ fn protocol_lines_for_startup_playlist_load_from_file_emits_playlist_change_then
 }
 
 #[test]
+fn startup_playlist_skips_blank_and_placeholder_only_input() {
+    let path = std::env::temp_dir().join(format!("sorotte-blank-{}.txt", std::process::id()));
+    std::fs::write(&path, "\u{feff} \r\n(unset)\r\n\t\r\n").unwrap();
+    let lines = protocol_lines_for_startup_playlist_load_from_file(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(lines.is_empty(), "empty input sent {lines:?}");
+}
+
+#[test]
+fn startup_playlist_reads_media_rows_without_m3u_directives() {
+    let path = std::env::temp_dir().join(format!("sorotte-extended-{}.M3U", std::process::id()));
+    std::fs::write(
+        &path,
+        "\u{feff}#EXTM3U\r\n#EXTINF:20,Intro\r\nIntro.mp4\r\n\r\n# comment\r\n./#2.mkv\n",
+    )
+    .unwrap();
+    let lines = protocol_lines_for_startup_playlist_load_from_file(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let ProtocolMessage::Set(change) = decode_message_line(&lines[0]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        change.set.playlist_change.unwrap().files,
+        ["Intro.mp4", "#2.mkv"]
+    );
+}
+
+#[test]
+fn startup_playlist_never_queues_stream_segments() {
+    let mut sent = Vec::new();
+    for extension in ["m3u8", "m3u", "txt"] {
+        let path =
+            std::env::temp_dir().join(format!("sorotte-stream-{}.{extension}", std::process::id()));
+        std::fs::write(
+            &path,
+            "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nchunk1.ts\n#EXT-X-ENDLIST\n",
+        )
+        .unwrap();
+        let lines = protocol_lines_for_startup_playlist_load_from_file(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        if !lines.is_empty() {
+            sent.push((extension, lines));
+        }
+    }
+    assert!(sent.is_empty(), "stream entries sent: {sent:?}");
+}
+
+#[test]
 fn oversized_startup_playlist_cannot_reset_the_existing_room_selection() {
     let mut server = sorotte_server::ServerRuntime::new();
     let join = |name: &str| {

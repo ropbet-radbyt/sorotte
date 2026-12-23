@@ -172,7 +172,7 @@ Useful options:
 - `-r, --room [room]`
 - `-p, --password [password]`
 - `--player-path <path>`
-- `--load-playlist-from-file <path>`
+- `--load-playlist-from-file <path>` loads nonempty rows from a text or M3U playlist. M3U comments and metadata are skipped. Empty lists and HLS streaming manifests leave the existing room queue and selection alone.
 - `--language <language>`
 - `--config-path <file>`
 - `--config-root <dir>`

@@ -19,12 +19,31 @@ pub(super) fn protocol_lines_for_startup_playlist_load_from_file(
     }
     let contents = std::fs::read_to_string(path)
         .map_err(|error| anyhow!("failed reading playlist file {}: {error}", path.display()))?;
-    let files = contents
-        .strip_prefix('\u{feff}')
-        .unwrap_or(&contents)
-        .lines()
-        .map(ToOwned::to_owned)
-        .collect::<Vec<_>>();
+    let m3u = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u") || ext.eq_ignore_ascii_case("m3u8"))
+        || contents
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .lines()
+            .next()
+            == Some("#EXTM3U");
+    let Some(mut files) = sorotte_client_core::playlist_import_lines(&contents, m3u, m3u) else {
+        eprintln!(
+            "warning: --load-playlist-from-file skipped a streaming manifest: {}",
+            path.display()
+        );
+        return Ok(Vec::new());
+    };
+    if m3u {
+        // The desktop M3U writer escapes a leading # so it survives comment parsing.
+        for file in &mut files {
+            if file.starts_with("./#") {
+                file.drain(..2);
+            }
+        }
+    }
     if files.is_empty() {
         return Ok(Vec::new());
     }
