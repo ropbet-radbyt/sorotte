@@ -1028,12 +1028,23 @@ impl ClientSession {
                 .is_some_and(|user| user.file.is_some())
         });
         let mut order = self.next_file_order();
-        self.model.room.users.clear();
-        self.model.room.participant_status_capabilities.clear();
-        self.model.room.list_position_snapshots.clear();
-        self.clear_participant_status_views();
-        self.model.room.media_match_peer_tiers.clear();
-        self.model.room.known_rooms.clear();
+        // A List refresh preserves the status clock and revision.
+        // Keep the existing rows so the setters below can detect file,
+        // room and capability changes without renewing a status receipt.
+        let room = &mut self.model.room;
+        let still_here = |name: &str| present.is_some_and(|users| users.contains_key(name));
+        room.users.retain(|name, _| still_here(name));
+        room.participant_statuses.retain(|name, _| still_here(name));
+        room.participant_status_receipts
+            .retain(|name, _| still_here(name));
+        room.participant_status_capabilities.retain(|name, _| {
+            present
+                .and_then(|users| users.get(name))
+                .is_some_and(|user| user.participant_status_v1.is_some())
+        });
+        room.list_position_snapshots.clear();
+        room.media_match_peer_tiers.clear();
+        room.known_rooms.clear();
 
         let mut resolved_self_room = None;
         let current_username = self.model.connection.username.clone();

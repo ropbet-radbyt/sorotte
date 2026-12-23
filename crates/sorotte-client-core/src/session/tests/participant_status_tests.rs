@@ -28,6 +28,82 @@ fn bob_status_state(revision: u64, report_age_ms: u64, phase: &str) -> String {
 }
 
 #[test]
+fn roster_refresh_keeps_unchanged_peer_status_at_its_original_age() {
+    let mut session = status_session();
+    let roster =
+        r#"{"List":{"room1":{"alice":{},"bob":{"features":{"sorotteParticipantStatusV1":true}}}}}"#;
+    session.apply_message_json_at(roster, 9.0).unwrap();
+    session
+        .apply_message_json_at(&bob_status_state(9, 0, "playing"), 10.0)
+        .unwrap();
+    let before = session.user_participant_status_at("bob", 11.0).unwrap();
+    session.apply_message_json_at(roster, 11.0).unwrap();
+    assert_eq!(
+        session.user_participant_status_at("bob", 11.0),
+        Some(before)
+    );
+    assert_eq!(
+        session
+            .user_participant_status_at("bob", 12.0)
+            .unwrap()
+            .report_age_seconds,
+        Some(2.0)
+    );
+    session.apply_message_json_at(
+        r#"{"List":{"room1":{"alice":{},"bob":{"features":{"sorotteParticipantStatusV1":true},"file":{"name":"new.mkv"}}}}}"#, 12.0
+    ).unwrap();
+    assert!(session.user_participant_status_at("bob", 12.0).is_none());
+}
+
+#[test]
+fn roster_refresh_does_not_let_an_older_status_replace_a_newer_one() {
+    let mut session = status_session();
+    session
+        .apply_message_json_at(&bob_status_state(9, 0, "playing"), 10.0)
+        .unwrap();
+    session.apply_message_json_at(
+        r#"{"List":{"room1":{"alice":{},"bob":{"features":{"sorotteParticipantStatusV1":true}}}}}"#, 11.0
+    ).unwrap();
+    session
+        .apply_message_json_at(&bob_status_state(8, 0, "rebuffering"), 11.5)
+        .unwrap();
+    assert_eq!(session.participant_status_snapshot_revision(), Some(9));
+    assert_eq!(
+        session
+            .user_participant_status_at("bob", 11.5)
+            .unwrap()
+            .status
+            .phase,
+        Some(ParticipantPlaybackPhase::Playing)
+    );
+    session
+        .apply_message_json_at(r#"{"List":{"room1":{"alice":{}}}}"#, 12.0)
+        .unwrap();
+    assert!(session.user_participant_status_at("bob", 12.0).is_none());
+    session
+        .apply_message_json_at(r#"{"Set":{"room":{"name":"room2"}}}"#, 13.0)
+        .unwrap();
+    assert_eq!(session.participant_status_snapshot_revision(), None);
+}
+
+#[test]
+fn roster_refresh_retires_reports_when_a_peer_moves_or_drops_support() {
+    for roster in [
+        r#"{"List":{"room1":{"alice":{},"bob":{}}}}"#,
+        r#"{"List":{"room1":{"alice":{},"bob":{"features":{"sorotteParticipantStatusV1":false}}}}}"#,
+        r#"{"List":{"room1":{"alice":{}},"room2":{"bob":{"features":{"sorotteParticipantStatusV1":true}}}}}"#,
+    ] {
+        let mut session = status_session();
+        session
+            .apply_message_json_at(&bob_status_state(9, 0, "playing"), 10.0)
+            .unwrap();
+        session.apply_message_json_at(roster, 11.0).unwrap();
+        assert!(session.user_participant_status_at("bob", 11.0).is_none());
+        assert_eq!(session.participant_status_snapshot_revision(), Some(9));
+    }
+}
+
+#[test]
 fn participant_status_with_a_rejected_transport_cannot_authorize_a_followup() {
     let session = status_session();
     let receipt = crate::session::TransportReceipt {
