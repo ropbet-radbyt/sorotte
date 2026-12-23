@@ -18,6 +18,12 @@ impl GuiConfigurationContext<'_> {
     pub(super) fn validation_issues(&self) -> Vec<GuiValidationIssue> {
         let mut issues = Vec::new();
 
+        self.push_parse_validation_issue(
+            &mut issues,
+            SettingId::ConnectionHost,
+            |host| PublicServerConfig::parse_address(host).is_some(),
+            "must be a host with an optional port from 1 to 65535.",
+        );
         self.push_u16_validation_issue(
             &mut issues,
             SettingId::ConnectionPort,
@@ -350,27 +356,18 @@ impl GuiConfigurationContext<'_> {
 pub(super) fn saved_session_connect_target(
     configuration: &GuiConfigurationDraft,
 ) -> Option<GuiSavedSessionConnectTarget> {
-    let raw_host = configuration
-        .control_value(SettingId::ConnectionHost)
-        .unwrap_or_default()
-        .trim();
-    if raw_host.is_empty() {
-        return None;
-    }
-    let (normalized_host, _) = parse_host_and_optional_port_from_host_arg(raw_host);
+    let raw_host =
+        normalized_editable_text(configuration.control_value(SettingId::ConnectionHost)?)?;
+    let (normalized_host, embedded_port) = PublicServerConfig::parse_address(&raw_host)?;
     let normalized_host = normalized_host.trim();
-    if normalized_host.is_empty() {
-        return None;
-    }
-
-    let raw_port = configuration
+    // Unedited controls use the same placeholder as the rest of the settings
+    // form. An explicit port wins, just as it does in the connection runtime.
+    let port = match configuration
         .control_value(SettingId::ConnectionPort)
-        .unwrap_or_default()
-        .trim();
-    let port = if raw_port.is_empty() {
-        configuration.to_stored_settings().port.unwrap_or(8999)
-    } else {
-        raw_port.parse::<u16>().ok().filter(|port| *port > 0)?
+        .and_then(normalized_editable_text)
+    {
+        Some(value) => value.parse::<u16>().ok().filter(|port| *port > 0)?,
+        None => embedded_port.map_or(8999, |port| port.get()),
     };
 
     let mut settings = configuration.to_stored_settings();

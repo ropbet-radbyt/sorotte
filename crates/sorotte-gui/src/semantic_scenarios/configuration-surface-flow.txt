@@ -172,6 +172,10 @@ assert-enabled	plugins:plex:disable-sync	true
 assert-enabled	plugins:plex:disable-streaming	true
 activate	configuration-root
 assert-selected	configuration-root	true
+enter-text	settings.connection.host	false	syncplay.example:65536
+assert-value	shell:validation:status	1 issue(s)
+assert-value	settings.connection.host.validation	must be a host with an optional port from 1 to 65535.
+enter-text	settings.connection.host	false	syncplay.example
 enter-text	settings.connection.port	false	70000
 assert-value	shell:validation:status	1 issue(s)
 assert-label	settings.connection.port.validation	Connection / Port
