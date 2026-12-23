@@ -199,7 +199,7 @@ fn apply_startup_file_to_attached_player_if_explicit_mpv_ipc_applies_runtime_com
         player_path: None,
         file: Some("movie.mkv".to_owned()),
         player_args: vec![
-            "--profile=fast".to_owned(),
+            "--profile=fast,quiet".to_owned(),
             "--script-opts=osc=no".to_owned(),
             "--fs".to_owned(),
             "--start".to_owned(),
@@ -259,6 +259,7 @@ fn apply_startup_file_to_attached_player_if_explicit_mpv_ipc_applies_runtime_com
         player.events,
         vec![
             "profile:fast".to_owned(),
+            "profile:quiet".to_owned(),
             "option:script-opts=osc=no".to_owned(),
             "open:movie.mkv".to_owned(),
             "seek:12.5".to_owned(),

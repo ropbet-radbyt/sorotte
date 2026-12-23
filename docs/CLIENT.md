@@ -133,6 +133,8 @@ Useful managed-mode variables:
 
 ## CLI Explicit mpv IPC
 
+When attaching to an existing mpv instance, the CLI applies a player argument such as `--profile=screening,subtitles` one profile at a time, in the order listed.
+
 Start `mpv` yourself with JSON IPC enabled:
 
 ```powershell
