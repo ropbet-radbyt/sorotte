@@ -538,6 +538,51 @@ fn lua_settings_reconfigure_input_and_disable_captured_handlers() -> mlua::Resul
 }
 
 #[test]
+fn lua_chat_paste_limits_the_insert_without_truncating_the_draft() -> mlua::Result<()> {
+    let harness = LuaHarness::new()?;
+    harness.apply("owner-a", "attachment-a", 1, &settings())?;
+    harness.trigger_text("type", "A朝夜Z")?;
+    harness
+        .lua
+        .load(
+            r#"
+        opts.MaxChatMessageLength = 5
+        get_clipboard = function() return "🎬余分" end
+        go_home()
+        next_char()
+        paste(true)
+    "#,
+        )
+        .exec()?;
+    harness.invoke_binding("sorotte-chat-enter")?;
+    assert_eq!(harness.payloads(CHAT_MESSAGE)?[0]["text"], "A🎬朝夜Z");
+    Ok(())
+}
+
+#[test]
+fn lua_chat_full_draft_keeps_its_suffix_and_allows_overwrite() -> mlua::Result<()> {
+    let harness = LuaHarness::new()?;
+    harness.apply("owner-a", "attachment-a", 1, &settings())?;
+    harness.trigger_text("type", "A朝夜Z")?;
+    harness
+        .lua
+        .load(
+            r#"
+        opts.MaxChatMessageLength = 4
+        go_home()
+        next_char()
+        handle_char_input("x")
+        handle_ins()
+        handle_char_input("🎬")
+    "#,
+        )
+        .exec()?;
+    harness.invoke_binding("sorotte-chat-enter")?;
+    assert_eq!(harness.payloads(CHAT_MESSAGE)?[0]["text"], "A🎬夜Z");
+    Ok(())
+}
+
+#[test]
 fn lua_chat_preserves_pipes_alongside_backslashes() -> mlua::Result<()> {
     let harness = LuaHarness::new()?;
     harness.apply("owner-a", "attachment-a", 1, &settings())?;

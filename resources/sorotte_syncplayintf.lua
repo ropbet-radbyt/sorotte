@@ -712,28 +712,20 @@ function wordwrapify_string(line)
 end
 
 
-function trim_input()
--- Naive helper function to find the next UTF-8 character in 'str' after 'pos'
--- by skipping continuation bytes. Assumes 'str' contains valid UTF-8.
-
-    local str = line
-    if str == nil or str == "" or str:len() <= opts['MaxChatMessageLength'] then
-        return
+local function insert_text(text, overwrite)
+    local before = line:sub(1, cursor - 1)
+    local after = line:sub(overwrite and next_utf8(line, cursor) or cursor)
+    local limit = opts['MaxChatMessageLength']
+    if #before + #text + #after > limit then
+        -- Count UTF-8 leading bytes. Only clip incoming text, keeping the
+        -- existing suffix and the cursor immediately after the accepted part.
+        local _, used = (before .. after):gsub('[^\128-\191]', '')
+        if used >= limit then return end
+        text = trim_string(text, limit - used)
     end
-    local pos = 0
-    local oldPos = -1
-    local chars = 0
-
-    repeat
-        oldPos = pos
-        pos = next_utf8(str, pos)
-        chars = chars + 1
-    until pos == oldPos or chars > opts['MaxChatMessageLength']
-    line = line:sub(1,pos-1)
-    if cursor > pos then
-        cursor = pos
-    end
-    return
+    line = before .. text .. after
+    cursor = cursor + #text
+    update()
 end
 
 -- Insert a character at the current cursor position (' '-'~', Shift+Enter)
@@ -744,14 +736,7 @@ function handle_char_input(c)
         key_hints_enabled = false
     end
     set_active(true)
-    if insert_mode then
-        line = line:sub(1, cursor - 1) .. c .. line:sub(next_utf8(line, cursor))
-    else
-        line = line:sub(1, cursor - 1) .. c .. line:sub(cursor)
-    end
-    cursor = cursor + c:len()
-    trim_input()
-    update()
+    insert_text(c, insert_mode)
 end
 
 -- Remove the character behind the cursor (Backspace)
@@ -918,13 +903,7 @@ end
 -- Paste text from the window-system's clipboard. 'clip' determines whether the
 -- clipboard or the primary selection buffer is used (on X11 only.)
 function paste(clip)
-    local text = get_clipboard(clip)
-    local before_cur = line:sub(1, cursor - 1)
-    local after_cur = line:sub(cursor)
-    line = before_cur .. text .. after_cur
-    cursor = cursor + text:len()
-    trim_input()
-    update()
+    insert_text(get_clipboard(clip), false)
 end
 
 -- The REPL has pretty specific requirements for key bindings that aren't
