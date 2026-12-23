@@ -6,6 +6,8 @@ use sorotte_player_api::{
 pub use sorotte_protocol::MediaLoadIntent;
 
 const MIN_ADVANCEMENT_SECONDS: f64 = 0.01;
+// A property change and a periodic read can report the same video frame.
+const SAME_FRAME_WINDOW_SECONDS: f64 = 0.05;
 const NORMAL_PLAYBACK_RATE: f64 = 1.0;
 const CONSERVATIVE_CATCHUP_RATE_WITHOUT_HEADROOM: f64 = 1.03;
 const HEALTHY_CATCHUP_BUFFER_SECONDS: f64 = 2.0;
@@ -530,6 +532,7 @@ impl fmt::Debug for MediaState {
 struct ObservedPositionSample {
     observation_sequence: u64,
     observed_at_seconds: f64,
+    first_observed_at_seconds: f64,
     position_seconds: f64,
 }
 
@@ -1365,10 +1368,7 @@ impl PlaybackCoordinator {
         }
         self.observation_sequence = self.observation_sequence.saturating_add(1);
 
-        let position_sampled = seek_preparation_evidence_is_fresh
-            && observation
-                .position_seconds
-                .is_some_and(|value| value.is_finite() && value >= 0.0);
+        let mut independent_position_sample = false;
         let previous = (!replace_previous_state).then_some(self.observed).flatten();
         if replace_previous_state {
             self.cached_seekable_ranges = None;
@@ -1404,9 +1404,22 @@ impl PlaybackCoordinator {
         {
             observed.position_seconds = Some(value);
             if seek_preparation_evidence_is_fresh {
+                // Anchor duplicates to the first report. A stream of identical
+                // samples from an actual stall must still reset stability.
+                let repeated = observed
+                    .position_sample
+                    .filter(|s| s.position_seconds == value);
+                let first_observed_at_seconds = repeated
+                    .map_or(observation.observed_at_seconds, |s| {
+                        s.first_observed_at_seconds
+                    });
+                independent_position_sample = repeated.is_none()
+                    || observation.observed_at_seconds - first_observed_at_seconds
+                        >= SAME_FRAME_WINDOW_SECONDS;
                 observed.position_sample = Some(ObservedPositionSample {
                     observation_sequence: self.observation_sequence,
                     observed_at_seconds: observation.observed_at_seconds,
+                    first_observed_at_seconds,
                     position_seconds: value,
                 });
             }
@@ -1519,7 +1532,7 @@ impl PlaybackCoordinator {
         );
         if self.seek_preparation.is_none() {
             let recovery_degraded =
-                self.update_recovery_episode(observed, advancing, position_sampled);
+                self.update_recovery_episode(observed, advancing, independent_position_sample);
             if let Some(reason) = recovery_degraded {
                 self.enter_degraded_recovery(reason, &mut actions);
             }

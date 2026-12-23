@@ -2102,6 +2102,52 @@ fn ahead_after_recovery_releases_to_ordinary_correction_after_stable_playback() 
 }
 
 #[test]
+fn recovery_ignores_two_reports_of_the_same_playing_frame() {
+    let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+    coordinator.update_desired_room_state(desired(generation, 1, false, 0.0));
+    coordinator.observe(
+        playing(generation, 0.0, 0.0)
+            .with_phase(PlayerTransportPhase::Rebuffering)
+            .with_cache_pause(true),
+    );
+    for frame in 1..=150 {
+        let now = f64::from(frame) / 25.0;
+        coordinator.observe(playing(generation, now, now));
+        if frame % 50 == 0 {
+            // The periodic property read can land between consecutive frames.
+            coordinator.observe(playing(generation, now + 0.02, now));
+        }
+    }
+    assert!(coordinator.recovery_episode().is_none());
+    assert!(!coordinator.ordinary_correction_blocked());
+}
+
+#[test]
+fn repeated_samples_of_a_stalled_frame_still_restart_recovery_stability() {
+    let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+    coordinator.update_desired_room_state(desired(generation, 1, false, 0.0));
+    coordinator.observe(
+        playing(generation, 0.0, 0.0)
+            .with_phase(PlayerTransportPhase::Rebuffering)
+            .with_cache_pause(true),
+    );
+    coordinator.observe(playing(generation, 1.0, 1.0));
+    coordinator.observe(playing(generation, 2.0, 2.0));
+    assert_eq!(
+        coordinator.recovery_episode().unwrap().stable_since_seconds,
+        Some(2.0)
+    );
+    for sample in 1..=10 {
+        let now = 2.0 + f64::from(sample) * 0.01;
+        coordinator.observe(playing(generation, now, 2.0));
+    }
+    assert_eq!(
+        coordinator.recovery_episode().unwrap().stable_since_seconds,
+        None
+    );
+}
+
+#[test]
 fn recovery_replayed_observations_do_not_restart_playback_stability() {
     let mut coordinator = PlaybackCoordinator::new(PlaybackCoordinatorConfig {
         stability_interval_seconds: 1.0,
