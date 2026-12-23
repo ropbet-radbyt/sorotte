@@ -1,6 +1,88 @@
 use super::*;
 
 #[test]
+fn paste_and_copy_preserve_chat_drafts_and_multiline_playlist_urls() {
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+        chat_input_enabled: Some(true),
+        shared_playlist_enabled: Some(true),
+        ..StoredClientSettings::default()
+    });
+    state.main_window.playback.can_manage_playlist = true;
+    assert!(state.apply(GuiShellAction::BeginSharedPlaylistUrlEdit));
+    state.commands.can_send_chat_message = true;
+    let tree = state.main_window_widget_tree();
+
+    let chat = "Résumé | 映画 🍿";
+    let urls = "https://example.org/watch/AbC\nhttps://example.org/watch/aBc";
+    for (id, text, expected) in [
+        (
+            "main-window:chat-compose",
+            chat,
+            GuiShellAction::ApplyGuiDraftRuntimeSnapshot(GuiDraftRuntimeSnapshot {
+                outgoing_chat_message: Some(chat.to_owned()),
+            }),
+        ),
+        (
+            "main-window:playlist-url-edit:text",
+            urls,
+            GuiShellAction::UpdateSharedPlaylistUrlEdit(urls.to_owned()),
+        ),
+    ] {
+        let node = tree.find(id).unwrap();
+        let context = egui::Context::default();
+        let mut renderer = GuiWidgetEguiRenderer::new(state.shell_widget_tree());
+        let mut frame = |events| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if id == "main-window:chat-compose" {
+                        renderer.render_chat_compose(ui, node, &state);
+                    } else {
+                        renderer.render_field_control(ui, node, &state, true);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output.platform_output.commands
+        };
+        frame(vec![]);
+        let pos = egui::pos2(12.0, 12.0);
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        let commands = frame(vec![
+            egui::Event::Paste(text.to_owned()),
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+            egui::Event::Copy,
+        ]);
+        assert_eq!(renderer.actions, vec![expected], "{id}");
+        assert!(
+            commands.iter().any(|command| {
+                matches!(command, egui::OutputCommand::CopyText(value) if value == text)
+            }),
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn gui_widget_egui_renderer_maps_text_and_checkbox_edits_to_actions() {
     let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings::default());
     assert!(state.apply(GuiShellAction::SelectConfigurationTab(
