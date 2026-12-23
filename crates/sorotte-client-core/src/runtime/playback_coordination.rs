@@ -3085,6 +3085,8 @@ where
             || self.pending_natural_playback_completion.is_some();
         let now_seconds = unix_wall_clock_time_seconds();
         let actions = self.playback_coordination.retire_media();
+        // Readiness can stay enabled, but the countdown belongs to the old video.
+        self.session.stop_autoplay_countdown();
         self.last_local_file_update = None;
         self.pending_natural_playback_completion = None;
         self.pending_player_playback_telemetry_updates = EffectOutbox::default();

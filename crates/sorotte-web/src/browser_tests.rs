@@ -91,6 +91,36 @@ fn new_connection_keeps_only_the_same_viewers_reconnect_identity() {
 }
 
 #[test]
+fn detaching_a_video_cancels_the_legacy_autoplay_countdown() {
+    join();
+    let mut config = call(json!({"op":"defaults"}));
+    config["op"] = json!("configure");
+    config["buffering"] = json!("quorum");
+    config["minUsers"] = json!(1);
+    config["sameNames"] = json!(false);
+    config["countdown"] = json!(3);
+    assert_eq!(call(config), true);
+    attach();
+    receive(json!({"State":{"playstate":{"position":0.,"paused":true}}}));
+    receive(json!({"Set":{"ready":{"username":"Viewer","isReady":true}}}));
+    let poll = |now: f64| call(json!({"op":"poll","now":now}));
+    assert_eq!(poll(2.)["countdown"], 2.);
+    assert_eq!(poll(3.)["countdown"], 1.);
+    call(json!({"op":"detach"}));
+    let detached = poll(4.);
+    call(
+        json!({"op":"attach","file":{"name":"b.mkv","size":42},"streaming":false,
+        "youtube":false,"initiate":false,"now":5.,"key":"b.mkv"}),
+    );
+    crate::sample(5., 0., 1, 1., 0, 2.);
+    let next = poll(6.);
+    assert_eq!(
+        json!([detached["countdown"], next["countdown"]]),
+        json!([null, 2.])
+    );
+}
+
+#[test]
 fn direct_session_applies_the_room_clock_and_keeps_personal_offset_private() {
     join();
     configure(2.5);

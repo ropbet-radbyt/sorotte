@@ -660,7 +660,7 @@ impl ClientSession {
         }
     }
 
-    pub(super) fn stop_autoplay_countdown(&mut self) {
+    pub(crate) fn stop_autoplay_countdown(&mut self) {
         self.model.readiness.autoplay_timer_running = false;
         self.model.readiness.autoplay_time_left_seconds =
             self.model.readiness.config.autoplay_delay_seconds;
