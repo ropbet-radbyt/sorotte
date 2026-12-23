@@ -2591,6 +2591,13 @@ impl MpvAdapter {
             .path
             .clone()
             .or_else(|| self.current_path.clone());
+        // The recovery boundary can subsume the file-loaded event. Only
+        // include metadata observed for the same loaded physical owner.
+        let loaded = self.active_file_loaded
+            && active_attempt_id == self.active_load_attempt_id
+            && active_generation.is_some()
+            && self.path_metadata_generation == active_generation
+            && self.observed_state.path == self.current_path;
         let snapshot = PlayerAuthoritativeSnapshot {
             attachment_epoch,
             sequence_boundary: PlayerSequenceBoundary::new(
@@ -2643,6 +2650,14 @@ impl MpvAdapter {
             current_playlist_entry_id: active_playlist_entry_id
                 .map_or(SnapshotField::KnownAbsent, SnapshotField::Known),
             current_path: current_path.map_or(SnapshotField::KnownAbsent, SnapshotField::Known),
+            file_duration_seconds: Self::lifecycle_snapshot_field(
+                self.observed_state
+                    .duration_seconds
+                    .filter(|_| loaded && self.duration_metadata_generation == active_generation),
+            ),
+            file_size_bytes: Self::lifecycle_snapshot_field(
+                self.observed_state.size_bytes.filter(|_| loaded),
+            ),
         };
         self.apply_lifecycle_input(PlayerLifecycleInput::AuthoritativeSnapshotApplied(snapshot));
     }

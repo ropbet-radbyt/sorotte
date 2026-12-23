@@ -1137,6 +1137,36 @@ pub struct PlayerAuthoritativeSnapshot {
     pub active_load: SnapshotField<PlayerActiveLoadSnapshot>,
     pub current_playlist_entry_id: SnapshotField<i64>,
     pub current_path: SnapshotField<String>,
+    pub file_duration_seconds: SnapshotField<f64>,
+    pub file_size_bytes: SnapshotField<u64>,
+}
+
+impl PlayerAuthoritativeSnapshot {
+    /// Recovery may replace the original LocalFileChanged event. Keep a local
+    /// path for playback and use its basename for the room announcement.
+    pub fn loaded_file_update(&self) -> Option<LocalFileUpdate> {
+        let (SnapshotField::Known(active), SnapshotField::Known(path)) =
+            (&self.active_load, &self.current_path)
+        else {
+            return None;
+        };
+        if !active.physical_file_loaded {
+            return None;
+        }
+        let name = if path.contains("://") {
+            path.as_str()
+        } else {
+            path.rsplit(['/', '\\']).find(|part| !part.is_empty())?
+        };
+        let mut update = LocalFileUpdate::new(name).with_path(path.clone());
+        if let SnapshotField::Known(duration) = self.file_duration_seconds {
+            update.duration_seconds = Some(duration);
+        }
+        if let SnapshotField::Known(size) = self.file_size_bytes {
+            update.size_bytes = Some(size);
+        }
+        Some(update)
+    }
 }
 
 /// Authoritative identity of the load that currently owns player transport.

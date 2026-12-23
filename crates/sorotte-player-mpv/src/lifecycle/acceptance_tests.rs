@@ -159,6 +159,8 @@ fn authoritative_snapshot(
         current_playlist_entry_id: active
             .and_then(|attempt| attempt.playlist_entry_id)
             .map_or(SnapshotField::KnownAbsent, SnapshotField::Known),
+        file_duration_seconds: Default::default(),
+        file_size_bytes: Default::default(),
         current_path: active.map_or(SnapshotField::KnownAbsent, |attempt| {
             SnapshotField::Known(attempt.requested_target.clone())
         }),

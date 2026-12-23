@@ -223,7 +223,7 @@ fn unmanaged_external_mpv_smoke_launch_spec_and_spawn_apply_file_and_player_args
             .expect("legacy unmanaged external spawn should start real mpv"),
     );
 
-    let mut adapter = crate::connect_mpv_adapter_with_retry(
+    let adapter = crate::connect_mpv_adapter_with_retry(
         &pipe_path,
         Duration::from_secs(5),
         Duration::from_millis(50),
@@ -242,34 +242,37 @@ fn unmanaged_external_mpv_smoke_launch_spec_and_spawn_apply_file_and_player_args
     let mut saw_pause_true = false;
     let mut saw_speed = false;
     let mut saw_position = false;
-    let mut last_update = None;
+    let expected_size = media_file.metadata().unwrap().len();
+    // Initial reconciliation may replace file events with a snapshot. Check
+    // the actual room announcement through the same consumer as the CLI.
+    let mut runtime = ClientRuntime::new(
+        ClientSession::default(),
+        adapter,
+        QueuedRuntimeControl::default(),
+    );
     let mut last_telemetry = None;
 
     while started.elapsed() < timeout {
-        let mut files = Vec::new();
-        while let Some(batch) = adapter.take_player_event_batch() {
-            for event in &batch.events {
-                match &event.event {
-                    sorotte_player_api::PlayerEvent::LocalFileChanged { update, .. } => {
-                        files.push(update.clone())
-                    }
-                    sorotte_player_api::PlayerEvent::TransportDelta(delta) => {
-                        last_telemetry = Some(delta.clone())
-                    }
-                    _ => {}
+        if runtime
+            .publish_pending_local_file_update(PrivacyMode::SendRaw, PrivacyMode::SendRaw)
+            .expect("publish unmanaged player metadata")
+        {
+            for message in runtime.control().outbound_messages() {
+                if let sorotte_protocol::ProtocolMessage::Set(set) = message
+                    && let Some(file) = &set.set.file
+                {
+                    assert_eq!(file.name.as_deref(), Some(expected_name.as_str()));
+                    assert!(file.path.is_none());
+                    saw_local_file |= file.duration.is_some_and(|seconds| seconds > 0.0)
+                        && file.size.as_ref().and_then(|size| size.as_u64()) == Some(expected_size);
                 }
             }
-            adapter
-                .acknowledge_player_event_batch(batch.acknowledgement_token)
-                .expect("native metadata receipt");
         }
-        for update in files {
-            if update.name == expected_name {
-                saw_local_file = true;
-            }
-            last_update = Some(update);
+        for telemetry in runtime.drain_player_playback_telemetry_updates() {
+            last_telemetry = Some(telemetry);
         }
 
+        let adapter = runtime.player();
         if adapter.paused() {
             saw_pause_true = true;
         }
@@ -288,6 +291,7 @@ fn unmanaged_external_mpv_smoke_launch_spec_and_spawn_apply_file_and_player_args
 
     // Keep child alive until after diagnostics are captured; kill on drop.
     let _ = &mut child;
+    let adapter = runtime.player();
     panic!(
         "expected unmanaged external mpv launch to apply file/start/pause/speed within {:?} (mpv_bin={}, media={}, pipe={}); state: saw_local_file={}, saw_pause_true={}, saw_speed={}, saw_position={}; adapter_path={:?}; paused={}; position={}; speed={}; last_update={:?}; last_telemetry={:?}",
         timeout,
@@ -302,7 +306,7 @@ fn unmanaged_external_mpv_smoke_launch_spec_and_spawn_apply_file_and_player_args
         adapter.paused(),
         adapter.position_seconds(),
         adapter.playback_rate(),
-        last_update,
+        runtime.last_local_file_update(),
         last_telemetry
     );
 }

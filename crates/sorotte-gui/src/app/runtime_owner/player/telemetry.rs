@@ -1265,9 +1265,9 @@ impl GuiPersistedConfigRuntimeOwner {
         self.ordered_player_events.rebase_snapshot(snapshot);
         match snapshot.active_load {
             SnapshotField::Known(active) if active.physical_file_loaded => {
-                if let Some(path) = snapshot_known_clone(&snapshot.current_path) {
+                if let Some(update) = snapshot.loaded_file_update() {
                     let _ = self.process_attached_local_file_observation(
-                        local_file_update_for_player_path(&path),
+                        update,
                         active.media_generation,
                         snapshot_known_copy(&snapshot.transport.observed_at),
                         true,
@@ -3065,6 +3065,8 @@ mod ordered_delivery_tests {
                 logical_ownership_revoked: false,
             }),
             current_playlist_entry_id: SnapshotField::Known(400),
+            file_duration_seconds: Default::default(),
+            file_size_bytes: Default::default(),
             current_path: SnapshotField::Known("synthetic-current.mkv".to_owned()),
         }
     }
@@ -3275,11 +3277,16 @@ mod ordered_delivery_tests {
         let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
         let mut snapshot = active_snapshot(0, attempt_id, media_generation, 0.0);
         snapshot.current_path = SnapshotField::Known("C:\\private\\shows\\episode.mkv".to_owned());
+        snapshot.file_duration_seconds = SnapshotField::Known(90.0);
+        snapshot.file_size_bytes = SnapshotField::Known(240686);
 
         owner
             .apply_ordered_player_event_batch(&batch(0, 1, Some(snapshot), Vec::new()), 0.0)
             .expect("valid authoritative snapshot batch");
 
+        let file = owner.player_local_file.as_ref().unwrap();
+        assert_eq!(file.duration_seconds, Some(90.0));
+        assert_eq!(file.size_bytes, Some(240686));
         assert_eq!(
             (
                 owner
@@ -3718,6 +3725,8 @@ mod ordered_delivery_tests {
                     logical_ownership_revoked: false,
                 }),
                 current_playlist_entry_id: SnapshotField::Known(77),
+                file_duration_seconds: Default::default(),
+                file_size_bytes: Default::default(),
                 current_path: SnapshotField::Known("new-core.mkv".to_owned()),
             }),
         );

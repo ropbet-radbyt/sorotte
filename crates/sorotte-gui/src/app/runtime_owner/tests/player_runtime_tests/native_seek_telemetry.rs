@@ -2182,6 +2182,8 @@ fn authoritative_rebase_preserves_accepted_seek_ownership_and_has_no_new_media_e
                 },
             ),
             current_playlist_entry_id: sorotte_player_api::SnapshotField::Known(1),
+            file_duration_seconds: Default::default(),
+            file_size_bytes: Default::default(),
             current_path: sorotte_player_api::SnapshotField::Known("current.mkv".to_owned()),
         });
     let mut player = PositionTelemetryPlayer::new(events.clone());

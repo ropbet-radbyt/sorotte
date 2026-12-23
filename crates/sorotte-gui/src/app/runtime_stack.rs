@@ -52,10 +52,7 @@ use super::shell_state::{
 use super::support::{chat_input_enabled, system_time_seconds};
 
 pub(super) use self::client_session::GuiClientSession;
-pub(super) use self::player::{
-    GuiOwnedPlayer, GuiPlayerLaunchRuntimeState, GuiTestPlayerAdapter,
-    local_file_update_for_player_path,
-};
+pub(super) use self::player::{GuiOwnedPlayer, GuiPlayerLaunchRuntimeState, GuiTestPlayerAdapter};
 pub(super) use self::player_sync_types::{
     GuiAttachedPlayerRuntimeAction, GuiLocalPlayerUnpauseDecision, GuiSessionRoomPlaystate,
 };

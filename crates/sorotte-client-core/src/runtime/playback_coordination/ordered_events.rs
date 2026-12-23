@@ -1409,14 +1409,7 @@ where
         // effect after the snapshot has established a possibly newer owner.
         self.pending_natural_playback_completion = None;
         let previous_file = self.last_local_file_update.clone();
-        let snapshot_file = match (&snapshot.active_load, &snapshot.current_path) {
-            (SnapshotField::Known(active), SnapshotField::Known(path))
-                if active.physical_file_loaded =>
-            {
-                Some(LocalFileUpdate::new(path.clone()).with_path(path.clone()))
-            }
-            _ => None,
-        };
+        let snapshot_file = snapshot.loaded_file_update();
         let matching_pending_file = snapshot_file.as_ref().and_then(|snapshot_file| {
             self.pending_ordered_local_file_updates
                 .pending()

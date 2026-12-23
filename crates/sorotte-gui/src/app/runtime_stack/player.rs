@@ -4,8 +4,8 @@ use crate::app::mpv_launch::ManagedMpvLaunchConfig;
 use sorotte_client_app::app_boundary::state::EffectiveMpvStreamingOption;
 use sorotte_client_core::ExternalPlayerAvailability;
 use sorotte_player_api::{
-    LocalFileUpdate, PlayerAdapter, PlayerCommand, PlayerCommandId, PlayerError,
-    PlayerEventAcknowledgementToken, PlayerEventBatch, PlayerMediaGeneration,
+    PlayerAdapter, PlayerCommand, PlayerCommandId, PlayerError, PlayerEventAcknowledgementToken,
+    PlayerEventBatch, PlayerMediaGeneration,
 };
 use sorotte_player_mpv::{MpvAdapter, SyncplayUiSettings};
 
@@ -52,18 +52,6 @@ impl Default for GuiTestPlayerAdapter {
 
 const TEST_PLAYER_OBSERVATION_PATH_ENV: &str = "SOROTTE_GUI_TEST_PLAYER_OBSERVATION_PATH";
 
-pub(in crate::app) fn local_file_update_for_player_path(path: &str) -> LocalFileUpdate {
-    let name = if path.contains("://") {
-        path.to_owned()
-    } else {
-        path.rsplit(['/', '\\'])
-            .find(|component| !component.is_empty())
-            .unwrap_or(path)
-            .to_owned()
-    };
-    LocalFileUpdate::new(name).with_path(path.to_owned())
-}
-
 #[cfg(test)]
 mod path_tests {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -72,28 +60,7 @@ mod path_tests {
         PlayerAdapter, PlayerCommandSemanticResult, PlayerEvent, PlayerSemanticOutcome,
     };
 
-    use super::{GuiOwnedPlayer, GuiTestPlayerAdapter, local_file_update_for_player_path};
-
-    #[test]
-    fn local_file_identity_accepts_both_path_separator_styles() {
-        for path in [
-            "C:\\private\\shows\\episode.mkv",
-            "/private/shows/episode.mkv",
-        ] {
-            let update = local_file_update_for_player_path(path);
-            assert_eq!(update.name, "episode.mkv");
-            assert_eq!(update.path.as_deref(), Some(path));
-        }
-    }
-
-    #[test]
-    fn network_media_identity_preserves_the_full_url() {
-        let path = "https://media.example.test/watch/episode.mkv";
-        let update = local_file_update_for_player_path(path);
-
-        assert_eq!(update.name, path);
-        assert_eq!(update.path.as_deref(), Some(path));
-    }
+    use super::{GuiOwnedPlayer, GuiTestPlayerAdapter};
 
     #[test]
     fn test_player_observation_records_the_exact_open_file_path_as_json() {

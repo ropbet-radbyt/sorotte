@@ -352,6 +352,36 @@ fn attachment_during_file_load_keeps_the_announcement_after_playback_restart() {
 }
 
 #[test]
+fn attachment_snapshot_carries_only_current_file_metadata() {
+    let mut adapter = MpvAdapter::with_test_transport(InterleavedAuthorityTransport::default());
+    adapter.reconcile_initial_playback();
+    for (name, data) in [
+        (MPV_PROPERTY_PATH, json!("C:/media/current.mkv")),
+        (MPV_PROPERTY_DURATION, json!(90.0)),
+        (MPV_PROPERTY_FILE_SIZE, json!(240686)),
+    ] {
+        adapter.handle_ipc_event(&json!({"event": "property-change", "name": name, "data": data}));
+    }
+    // Reacquisition replaces pending file events. The snapshot must carry
+    // what we know about this file without borrowing from a previous load.
+    for expected in [(Some(90.0), Some(240686)), (None, None)] {
+        adapter.publish_authoritative_lifecycle_snapshot();
+        let batch = adapter.player_lifecycle.peek_event_batch().unwrap();
+        let file = batch
+            .authoritative_snapshot
+            .unwrap()
+            .loaded_file_update()
+            .unwrap();
+        assert_eq!(file.name, "current.mkv");
+        assert_eq!((file.duration_seconds, file.size_bytes), expected);
+        adapter
+            .acknowledge_player_event_batch(batch.acknowledgement_token)
+            .unwrap();
+        adapter.reset_timeline_metadata();
+    }
+}
+
+#[test]
 fn attachment_that_observes_start_still_waits_for_file_loaded() {
     let mut adapter = MpvAdapter::with_test_transport(InterleavedAuthorityTransport::default());
     adapter.handle_start_file_observation(41);
