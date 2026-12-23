@@ -122,7 +122,7 @@ async fn run_borderline_fastforward(server_rtt: Option<f64>) -> f64 {
         let server_hello = encode_message_line(&ProtocolMessage::hello(
             HelloPayload::new("server", "cli-room", "1.7.5").with_features(json!({
                 "chat": true,
-                "readiness": false
+                "readiness": true
             })),
         ))
         .expect("server hello should encode");
@@ -198,7 +198,12 @@ async fn run_borderline_fastforward(server_rtt: Option<f64>) -> f64 {
             .expect("server state flush should succeed");
 
         // Keep the connection alive long enough for the sustained fast-forward window to elapse.
-        tokio::time::sleep(Duration::from_millis(5600)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        writer
+            .write_all(b"{\"Chat\":{\"username\":\"host\",\"message\":\"hi\"}}\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(4100)).await;
         writer
             .shutdown()
             .await
@@ -218,7 +223,7 @@ async fn run_borderline_fastforward(server_rtt: Option<f64>) -> f64 {
 
     let mut config = test_client_loop_config_with_addr(addr);
     config.max_connected_runtime_seconds = 17.0;
-    config.readiness_supported_override = Some(false);
+    config.readiness_supported_override = Some(true);
     config.local_can_control_override = Some(false);
     config.rewind_on_desync_override = Some(false);
     config.fastforward_on_desync_override = Some(true);
@@ -235,6 +240,7 @@ async fn run_borderline_fastforward(server_rtt: Option<f64>) -> f64 {
         .expect("real mpv pause seed should succeed");
     crate::retry_explicit_mpv_ipc_startup_player_command(|| runtime.player_mut().set_position(0.2))
         .expect("real mpv position seed should succeed");
+    runtime.with_player_io(|player| player.enable_lifecycle_transcript_capture());
 
     let stream = TcpStream::connect(addr)
         .await
@@ -274,6 +280,22 @@ async fn run_borderline_fastforward(server_rtt: Option<f64>) -> f64 {
         None => env.remove_var(key_managed),
     }
 
+    // A pause immediately undone by room sync is invisible at the end of
+    // the session. Check the actual player transitions after playback starts.
+    let transcript = runtime
+        .with_player_io(|player| player.take_lifecycle_transcript())
+        .unwrap();
+    let mut pauses = transcript
+        .records()
+        .iter()
+        .filter(|record| record.raw_json["name"] == "pause")
+        .filter_map(|record| record.raw_json["data"].as_bool())
+        .collect::<Vec<_>>();
+    pauses.dedup();
+    assert!(
+        pauses == [false] || pauses == [true, false],
+        "a viewer following the running room must keep playing through state and chat updates: {pauses:?}"
+    );
     runtime.player().position_seconds()
 }
 
