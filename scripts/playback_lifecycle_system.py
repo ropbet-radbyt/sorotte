@@ -1633,6 +1633,13 @@ class ProtocolFaultProxy:
             value.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
         except OSError:
             pass
+        # Linux keeps the socket alive while another thread is blocked in
+        # recv(). Wake only the reader so the abortive close still sends RST
+        # instead of a graceful write shutdown.
+        try:
+            value.shutdown(socket.SHUT_RD)
+        except OSError:
+            pass
         try:
             value.close()
         except OSError:
@@ -1666,8 +1673,11 @@ class ProtocolFaultProxy:
                 raise lifecycle_faults.FaultScheduleError(
                     "reset step has no active transport"
                 )
-            self._reset_socket(source)
-            self._reset_socket(destination)
+            # A woken pump must not run its normal shutdown between the
+            # read-side wakeup and the abortive close of either endpoint.
+            with self._lock:
+                self._reset_socket(source)
+                self._reset_socket(destination)
         elif step.action == "channel-hold":
             self._channel_allowed.setdefault(step.value, threading.Event()).clear()
         elif step.action == "channel-release":
@@ -1713,9 +1723,9 @@ class ProtocolFaultProxy:
         channel = self._channel_allowed[1 if observe_client_protocol else 2]
         try:
             while not self._stop.is_set() and not finished.is_set():
-                while not self._stop.is_set() and not channel.wait(0.05):
-                    pass
-                if self._stop.is_set():
+                if not channel.wait(0.05):
+                    continue
+                if self._stop.is_set() or finished.is_set():
                     return
                 self._fault_checkpoint(worker_boundary, source, destination)
                 data = source.recv(16 * 1024)
@@ -1815,9 +1825,10 @@ class ProtocolFaultProxy:
         except OSError:
             return
         finally:
-            finished.set()
-            self._close_socket(source)
-            self._close_socket(destination)
+            with self._lock:
+                self._close_socket(source)
+                self._close_socket(destination)
+                finished.set()
 
     def _run_connection(self, client: socket.socket) -> None:
         while not self._stop.is_set() and not self._upstream_allowed.wait(0.05):
@@ -1862,6 +1873,8 @@ class ProtocolFaultProxy:
         self._close_socket(upstream)
         for pump in pumps:
             pump.join(timeout=1.0)
+        if any(pump.is_alive() for pump in pumps):
+            raise OSError("relay workers did not retire before connection completion")
         with self._lock:
             if self._active_client is client:
                 self._active_client = None

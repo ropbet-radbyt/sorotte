@@ -1296,6 +1296,44 @@ class PlaybackLifecycleSystemTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "verified clean candidate"):
                 system.stage_privacy_safe_evidence(artifact_dir, root / "safe")
 
+    def test_scheduled_reset_interrupts_idle_relay_before_the_next_small_write(self) -> None:
+        faults = system.lifecycle_faults
+        schedule = faults.FaultSchedule(
+            "idle-reset", 1, (
+                faults.FaultStep("hold", "harness-partition", "channel-hold", 1, 1),
+                faults.FaultStep("reset", "harness-partition", "reset", 2, 0),
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
+            listener = resources.enter_context(socket.socket())
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(2.0)
+            proxy = system.ProtocolFaultProxy(
+                upstream_host="127.0.0.1",
+                upstream_port=listener.getsockname()[1],
+                role="follower",
+                ledger=system.TraceLedger(pathlib.Path(directory) / "trace.jsonl", "idle-reset"),
+                fault_cursor=faults.FaultScheduleCursor(schedule),
+            )
+            resources.callback(proxy.close)
+            client = resources.enter_context(
+                socket.create_connection(("127.0.0.1", proxy.port), timeout=2.0)
+            )
+            upstream = resources.enter_context(listener.accept()[0])
+            upstream.settimeout(2.0)
+            client.sendall(b"first\n")
+            self.assertEqual(self.receive_exact(upstream, 6), b"first\n")
+            upstream.sendall(b"ack\n")
+            self.assertEqual(self.receive_exact(client, 4), b"ack\n")
+            proxy.apply_scheduled_write_failure_hold()
+            proxy.apply_scheduled_write_failure_reset()
+            # Neither peer should need to send again to unblock a relay reader.
+            self.wait_until(lambda: proxy.completed_connection_count == 1)
+            with self.assertRaises((BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                client.sendall(b"seek\n")
+            self.assertIsNone(proxy.error)
+
     def test_protocol_fault_proxy_fragments_then_holds_and_releases_reconnect(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
