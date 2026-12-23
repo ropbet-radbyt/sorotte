@@ -1030,9 +1030,7 @@ function handle(message) {
         el("lobby").hidden = true;
         el("roomBar").hidden = el("session").hidden = false;
         revealSelection();
-        const invite = new URLSearchParams({ room: identity.room });
-        if (!el("serverChoice").hidden) invite.set("server", roomServer);
-        history.replaceState(null, "", location.pathname + "#" + invite);
+        refreshInvite();
         document.title = identity.room + " · Sorotte";
         send(call("list"));
         if (switching) {
@@ -1308,9 +1306,20 @@ el("leave").onclick = () => leave();
 el("manageSources").onclick = () => el("sources").showModal();
 el("closeSources").onclick = () => el("sources").close();
 el("configurePlex").onclick = () => library.open(null, null);
+function refreshInvite() {
+    const invite = new URLSearchParams({ room: identity.room });
+    if (!el("serverChoice").hidden) invite.set("server", roomServer);
+    const link = location.origin + location.pathname + "#" + invite;
+    if (location.href !== link) history.replaceState(null, "", link);
+    return link;
+}
+
 el("invite").onclick = async () => {
+    // The fragment can change without a new join. Keep the address bar
+    // fallback and the clipboard tied to the same confirmed membership.
+    const link = refreshInvite();
     try {
-        await navigator.clipboard.writeText(location.href);
+        await navigator.clipboard.writeText(link);
         el("invite").textContent = "Link copied";
         setTimeout(() => { el("invite").textContent = "Copy invite link"; }, 1800);
     } catch { note("Copy the address from your browser to invite someone."); }

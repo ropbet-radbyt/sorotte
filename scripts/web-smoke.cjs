@@ -1764,6 +1764,17 @@ async function run() {
             await host.locator("#people").getByText(/Host .*Controller/).waitFor();
             const name = await host.innerText("#roomTitle");
             assert(!host.url().includes("AB-123-456"));
+            // Opening another invite in the same tab may only change the
+            // fragment. The connected room still owns the invite button.
+            const joinedUrl = host.url();
+            await host.evaluate(() => {
+                navigator.clipboard.writeText = async text => { window.copiedInvite = text; };
+                location.hash = "room=Elsewhere&server=old&password=AB-123-456";
+            });
+            assert.equal(await host.innerText("#roomTitle"), name);
+            await host.click("#invite");
+            assert.equal(await host.evaluate(() => window.copiedInvite), joinedUrl);
+            assert.equal(host.url(), joinedUrl);
             const guest = await join("Friend", name, 480);
             await guest.click("button[data-panel=members]");
             await guest.locator("#people").getByText(/Host .*Controller/).waitFor();
