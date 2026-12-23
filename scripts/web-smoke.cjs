@@ -1648,7 +1648,22 @@ async function run() {
                 return page;
             }
             const base = "Film 20:00" + "\u{1f39e}".repeat(11);
-            const long = await join("Host", base + "b", 1200);
+            const fullName = "\u{1f39e}".repeat(16);
+            const fullMessage = "\u{1f39e}".repeat(150);
+            const long = await join(fullName, base + "b", 1200);
+            await long.fill("#message", fullMessage);
+            assert.deepEqual([
+                [...await long.inputValue("#name")].length,
+                [...await long.inputValue("#message")].length,
+            ], [16, 150], "name and chat limits count Unicode characters");
+            await long.locator("#people").getByText(fullName).waitFor();
+            await long.press("#message", "Enter");
+            await long.getByText(fullMessage).waitFor();
+            const tooLong = "x".repeat(151);
+            await long.fill("#message", tooLong);
+            await long.press("#message", "Enter");
+            await long.locator("#notice").getByText(/150 characters/).waitFor();
+            assert.equal(await long.inputValue("#message"), tooLong);
             await long.click("#roomsButton");
             await long.fill("#controllerPassword", "AB-123-456");
             await long.click("#controlSubmit");

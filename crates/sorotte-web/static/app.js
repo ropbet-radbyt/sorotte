@@ -1009,7 +1009,6 @@ function handle(message) {
         el("connection").textContent = "Connected";
         el("connection").title = el("roomServer").selectedOptions[0].textContent;
         el("connection").classList.remove("offline");
-        el("message").maxLength = features.maxChatMessageLength || 150;
         el("lobby").hidden = true;
         el("roomBar").hidden = el("session").hidden = false;
         revealSelection();
@@ -1260,6 +1259,10 @@ el("join").onsubmit = event => {
     if (el("connect").disabled) return;
     const name = el("name").value.trim();
     const room = el("room").value.trim();
+    if ([...name].length > 16) {
+        el("joinError").textContent = "Use a display name of at most 16 characters.";
+        return;
+    }
     if (call("inlinePassword", { room })) {
         el("joinError").textContent = "Enter only the room name. Use Rooms after joining to enter a controller password.";
         return;
@@ -1335,7 +1338,14 @@ el("chat").onsubmit = event => {
     if (connected() && text) {
         if (text.startsWith("/") && !text.startsWith("//")) {
             if (command(text.slice(1)) === false) return;
-        } else send(call("chat", { text: text.startsWith("//") ? text.slice(1) : text }));
+        } else {
+            // HTML maxlength counts UTF-16 units. The server counts Unicode
+            // scalars in the message after unescaping a leading slash.
+            const message = text.startsWith("//") ? text.slice(1) : text;
+            const limit = features.maxChatMessageLength || 150;
+            if ([...message].length > limit) return note("Use a message of at most " + limit + " characters.");
+            send(call("chat", { text: message }));
+        }
         el("message").value = "";
     }
 };

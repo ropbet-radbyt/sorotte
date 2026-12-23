@@ -29,7 +29,7 @@
         <label id="serverChoice" hidden>Sorotte server
           <select id="roomServer" required><option value="local">Local preview</option></select>
         </label>
-        <label>Display name<input id="name" required autocomplete="nickname" maxlength="16" placeholder="Your name"></label>
+        <label>Display name<input id="name" required autocomplete="nickname" maxlength="32" placeholder="Your name"></label>
         <label>Room<input id="room" required autocomplete="off" maxlength="70" placeholder="Room name"></label>
         <label class="remember remoteOption"><input id="remoteOnly" type="checkbox">Join as remote control only</label>
         <small id="remoteHint" hidden>On older servers a remote may prevent automatic starts. Use Play to start manually.</small>
@@ -126,7 +126,7 @@
           <h2 class="section-title">Chat</h2>
           <div id="log" role="log" aria-label="Room chat"><p id="hint">Messages appear here while you're in the room.</p></div>
           <form id="chat">
-            <input id="message" aria-label="Chat message" maxlength="150" placeholder="Message or /help" autocomplete="off">
+            <input id="message" aria-label="Chat message" placeholder="Message or /help" autocomplete="off">
             <button aria-label="Send message" class="quiet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4M4 12L12 4L20 12"/></svg></button>
           </form>
         </aside>
