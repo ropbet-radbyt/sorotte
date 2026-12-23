@@ -19,30 +19,29 @@ const preferences = read("localStorage", "sorotte.playback") || {};
 let defaults = {};
 const settings = ["offset", "quorum", "timeout", "timeoutAction", "maxPause", "loopList", "loopOne", "initialReady",
     "namePrivacy", "sizePrivacy", "minUsers", "countdown", "sameNames", "recovery", "notifyChat","start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "quality", "history"];
+function savedSetting(field) {
+    const value = preferences[field.id] ?? defaults[field.id];
+    if (field.type === "checkbox") return Boolean(value ?? field.defaultChecked);
+    if (field.type === "number") return Number(value ?? field.defaultValue);
+    return Array.from(field.options).find(option => option.value === value)?.value ?? field.options[0].value;
+}
 function displaySettings() {
     for (const key of settings) {
         const field = el(key);
-        if (field.type === "checkbox") field.checked = preferences[key] ?? defaults[key] ?? field.defaultChecked;
-        else {
-            field.value = preferences[key] ?? defaults[key] ?? (field.type === "number" ? field.defaultValue : field.options[0].value);
-            if (!field.value && field.tagName === "SELECT") field.selectedIndex = 0;
-        }
+        if (field.type === "checkbox") field.checked = savedSetting(field);
+        else field.value = savedSetting(field);
     }
 }
 function configure() {
-    displaySettings();
+    // A reconnect can happen while Settings is open. Use committed values
+    // without applying the draft or overwriting its fields.
     for (const [id, sign] of [["ahead", "+"], ["back", "−"]]) {
         el(id).textContent = sign + seekStep() + "s";
         el(id).setAttribute("aria-label", "Seek " + id + " " + seekStep() + " seconds");
     }
-    const values = Object.fromEntries(settings.map(key => {
-        const field = el(key);
-        return [key, field.type === "number" ? Number(field.value) : field.type === "checkbox" ? field.checked : field.value];
-    }));
-    call("configure", { ...values, offset: remote ? 0 : values.offset, start: el("start").value || null, buffering: el("buffering").value,
-        rewind: el("rewind").checked, forward: el("forward").checked, slow: el("slow").checked,
-        rewind_at: Number(el("rewindAt").value), forward_at: Number(el("forwardAt").value),
-        threshold: Number(el("threshold").value) || defaults.threshold });
+    const values = Object.fromEntries(settings.map(key => [key, savedSetting(el(key))]));
+    call("configure", { ...values, offset: remote ? 0 : values.offset, start: values.start || null,
+        rewind_at: values.rewindAt, forward_at: values.forwardAt, threshold: values.threshold || defaults.threshold });
 }
 function rememberSession() {
     save("sessionStorage", "sorotte.session", preferences.restore !== false && joined ?

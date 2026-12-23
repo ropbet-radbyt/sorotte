@@ -592,14 +592,6 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
         return route.abort();
     });
     try {
-        const disconnectable = page => page.addInitScript(() => {
-            window.WebSocket = class extends WebSocket {
-                constructor(...args) {
-                    super(...args);
-                    window.disconnectRoom = () => this.close();
-                }
-            };
-        });
         if (history) {
             await disconnectable(guest);
             await guest.goto(link);
@@ -1485,12 +1477,24 @@ async function audioFixture(url, label = "E-AC-3") {
     console.log(label, "signal, mute, seek, pause and return to native sound passed.");
 }
 
+function disconnectable(page) {
+    return page.addInitScript(() => {
+        window.WebSocket = class extends WebSocket {
+            constructor(...args) {
+                super(...args);
+                window.disconnectRoom = () => this.close();
+            }
+        };
+    });
+}
+
 async function sharedSettingsFixture(url) {
     const context = await browser.newContext({ serviceWorkers: "block" });
     try {
         await guard(context);
         const first = await context.newPage(), other = await context.newPage();
         context.setDefaultTimeout(6000);
+        await disconnectable(first);
         await first.goto(url + "/#room=OldTab");
         await first.click("#settingsButton");
         await first.check("#history");
@@ -1538,6 +1542,12 @@ async function sharedSettingsFixture(url) {
         const afterOffset = (await stored()).namePrivacy;
         await first.click("#settingsButton");
         await first.fill("#seekStep", "13");
+        await first.evaluate(() => window.disconnectRoom());
+        await first.waitForSelector("#connection.offline");
+        await first.waitForSelector("#connection:not(.offline)");
+        assert.equal(await first.inputValue("#seekStep"), "13", "reconnecting discarded the open settings draft");
+        assert.equal(await first.innerText("#ahead"), "+12s", "reconnecting applied an unsaved draft");
+        assert.equal((await stored()).seekStep, "12");
         await other.click("#settingsButton");
         await other.selectOption("#sizePrivacy", "DoNotSend");
         await other.click("#preferences .primary");
