@@ -194,6 +194,9 @@ impl GuiPersistedConfigRuntimeOwner {
             || Self::shared_playlist_import_is_file_uri(&logical_entry)
         {
             published_entry
+        } else if logical_entry.starts_with("./#") {
+            // Undo the M3U comment escape even if this copy is offline.
+            logical_entry[2..].to_owned()
         } else {
             logical_entry
         };

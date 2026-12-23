@@ -1,6 +1,34 @@
 //! Playlist encoding regression coverage through the ordinary import request.
 use super::*;
 
+#[test]
+fn saved_playlist_preserves_hash_prefixed_filenames() {
+    let fixture = tempfile::tempdir().unwrap();
+    let first = fixture.path().join("#01 Opening.mkv");
+    std::fs::write(&first, b"video").unwrap();
+    let entries = vec![
+        "#01 Opening.mkv".to_owned(),
+        "#02 Unavailable.mkv".to_owned(),
+        "Part #3.mkv".to_owned(),
+        "https://media.example.test/show#end".to_owned(),
+    ];
+    for extension in ["txt", "m3u", "M3U8"] {
+        let path = fixture.path().join(format!("saved.{extension}"));
+        let path = path.to_str().unwrap();
+        crate::app::shell_state::save_playlist_entries_to_path(path, &entries).unwrap();
+        let dispatch =
+            GuiPersistedConfigRuntimeOwner::shared_playlist_open_dispatch_for_paths(vec![
+                path.to_owned(),
+            ])
+            .unwrap();
+        assert_eq!(dispatch.playlist_entries(), entries, "{extension}");
+        if extension != "txt" {
+            assert_eq!(dispatch.items[0].local_origin.as_deref(), first.to_str());
+            assert!(dispatch.items[1].local_origin.is_none());
+        }
+    }
+}
+
 fn imported_first_file(extension: &str, with_bom: bool, first_is_url: bool) -> bool {
     let fixture = tempfile::tempdir().unwrap();
     let first = fixture.path().join("first.mkv");
