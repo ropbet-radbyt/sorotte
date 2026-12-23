@@ -51,10 +51,13 @@ export function createSound(report) {
         input = null;
     }
 
-    function failed(current) {
+    function failed(current, message = "Couldn’t decode the audio here. Try Edge or another copy.") {
         if (video !== current) return;
+        // Setup can fail after the sink exists but before the audio context
+        // is ready. Release both before the next playback observation.
         nativeSound();
-        report("Couldn’t decode the audio here. Try Edge or another copy.");
+        tracks.resetAudio();
+        report(message);
     }
 
     async function schedule(anchor) {
@@ -133,8 +136,7 @@ export function createSound(report) {
                 if (selection === token) decode(track, codec);
             } catch {
                 if (selection === token) {
-                    report("This audio track could not be decoded. Using browser audio.");
-                    tracks.resetAudio();
+                    failed(current, "This audio track could not be decoded. Using browser audio.");
                 }
             }
         });

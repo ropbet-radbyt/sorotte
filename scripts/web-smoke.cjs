@@ -1448,6 +1448,35 @@ async function trackFixture(url) {
     await page.waitForFunction(() => Math.abs(window.tone() - 880) < 25);
     await page.selectOption("#audioTrack", "0");
     await page.waitForFunction(() => Math.abs(window.tone() - 440) < 25);
+    // A browser may reject a new audio context or lose its output after
+    // decoding starts. Playback observations and a later retry must still work.
+    const audioErrors = [];
+    page.on("pageerror", error => audioErrors.push(error.message));
+    await page.evaluate(() => {
+        const Context = window.AudioContext;
+        window.AudioContext = class extends Context {
+            constructor() {
+                window.AudioContext = Context;
+                throw new DOMException("No audio output", "NotSupportedError");
+            }
+        };
+    });
+    await page.selectOption("#audioTrack", "1");
+    await page.waitForFunction(() => /browser audio/i.test(document.querySelector("#audioStatus").textContent));
+    await page.locator("video").dispatchEvent("ratechange");
+    await page.evaluate(() => {
+        const create = AudioContext.prototype.createBufferSource;
+        AudioContext.prototype.createBufferSource = function () {
+            AudioContext.prototype.createBufferSource = create;
+            throw new DOMException("Output lost", "InvalidStateError");
+        };
+    });
+    await page.selectOption("#audioTrack", "2");
+    await page.waitForFunction(() => /couldn.t decode/i.test(document.querySelector("#audioStatus").textContent));
+    assert.deepEqual([audioErrors, await page.inputValue("#audioTrack"), await page.locator("video").evaluate(v => v.muted)],
+        [[], "0", false], "audio fallback should release the decoder and show the actual track");
+    await page.selectOption("#audioTrack", "1");
+    await page.waitForFunction(() => Math.abs(window.tone() - 880) < 25);
     // A one-object PGS display set followed by a clear frame.
     const packets = [
         [0x16, 1,64,0,180,16,0,0,128,0,0,1,0,0,0,0,0,8,0,8],
