@@ -135,6 +135,9 @@ impl Default for SyncplayUiSettings {
 
 pub(crate) fn sanitize_syncplay_script_message_text(message: &str) -> String {
     message
+        // Match ass_escape in the mpv editor. Keep literal paths from turning
+        // into ASS commands before we add our own line breaks and brace escapes.
+        .replace('\\', "\\\u{feff}")
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .replace('\n', "\\n")

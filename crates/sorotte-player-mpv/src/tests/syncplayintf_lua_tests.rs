@@ -630,6 +630,26 @@ fn lua_direct_input_toggles_idempotently_and_heartbeat_preserves_tab_escape() ->
 }
 
 #[test]
+fn lua_scrolling_chat_keeps_windows_paths_distinct_from_ass_breaks() -> mlua::Result<()> {
+    let harness = LuaHarness::new()?;
+    let mut options = settings();
+    options["chatOutputMode"] = json!("Scrolling");
+    harness.apply("owner-a", "attachment-a", 1, &options)?;
+    let message = "50% C:\\new\\Next\\home\\雪.mkv\r\nsecond line";
+    let payload = crate::syncplay_ui::sanitize_syncplay_script_message_text(message);
+    harness.trigger_text("chat", &payload)?;
+    let overlay = harness.scrolling_item(1)?;
+    // Match the mpv editor's zero-width escape. Only the actual newline
+    // should reach libass as a line break.
+    let path = r"C:\new\Next\home\雪.mkv".replace('\\', "\\\u{feff}");
+    assert!(
+        overlay.contains(&format!("50% {path}\\nsecond line")),
+        "{overlay:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn lua_recomputes_scrolling_rows_and_uses_distinct_osd_timeouts() -> mlua::Result<()> {
     let harness = LuaHarness::new()?;
     let mut next = settings();
