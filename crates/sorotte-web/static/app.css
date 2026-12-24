@@ -66,6 +66,7 @@ label input{font-weight:400}
 #empty:has(#retryYoutube:not([hidden])) #choose,#empty:has(#retryYoutube:not([hidden])) .plex{display:none}
 #stage:has(#youtubePlayer)~#sourceBar #replace,#stage:has(#youtubePlayer)~#sourceBar .plex{display:none}
 .controls{padding:8px 16px 14px;background:#111722}
+#localRecovery{justify-content:space-between;margin-bottom:8px;font-size:14px}
 #position{width:100%;margin-bottom:8px}
 .controls button{padding:6px 10px;font-size:14px}
 #toggle{min-width:63px}

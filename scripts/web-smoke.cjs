@@ -1644,16 +1644,28 @@ async function checkScrubRelease(page) {
 }
 
 async function checkBufferingReports(host) {
+    await until("only the host remains", async () => await host.locator("#people li").count() === 1);
     await host.click("#settingsButton");
     await host.selectOption("#buffering", "pauseAnyEligible");
     await host.click("#preferences .primary");
     const reports = [];
+    // Starting a playlist and applying its buffering policy each advance
+    // the room revision. An earlier Play is rejected as stale by the server.
+    let startRevision, pausedRevision;
+    host.sockets[0].on("framereceived", ({ payload }) => {
+        const message = JSON.parse(payload);
+        const start = message.Set?.playlistIndex?.sorottePlaylistStart;
+        if (start) startRevision = start.transportRevision;
+        const state = message.State?.playstate;
+        if (state?.paused) pausedRevision = state.sorotteTransportRevision;
+    });
     host.sockets[0].on("framesent", ({ payload }) => {
         const report = JSON.parse(payload).State?.sorottePlaybackBarrierV1?.transport;
         if (report) reports.push(report);
     });
     await host.setInputFiles("#file", video);
     await until("active room buffering policy", () => reports.some(r => !r.buffering));
+    await until("paused room after setup", () => pausedRevision > startRevision);
     await host.click("#ready");
     await host.waitForSelector('#ready[aria-pressed="true"]');
     await host.click("#toggle");
@@ -1678,6 +1690,45 @@ async function checkBufferingReports(host) {
         }
     });
     assert.deepEqual(transitions, [true, false], "a recovered viewer must not leave a stale room pause pending");
+}
+
+async function checkGuestRecovery(host, guest) {
+    const controls = [];
+    guest.sockets[0].on("framesent", ({ payload }) => {
+        const state = JSON.parse(payload).State?.playstate;
+        if (state) controls.push(state);
+    });
+    await guest.click("#settingsButton");
+    await guest.selectOption("#recovery", "closest");
+    await guest.fill("#offset", "0.5");
+    await guest.click("#preferences .primary");
+    await guest.setInputFiles("#file", video);
+    await guest.waitForFunction(() => document.querySelector("video").currentTime > 3);
+    assert(await guest.isDisabled("#position") && await guest.isDisabled("#ahead"));
+    // Simulate a lagging decoder whose seekable window hasn't returned
+    // when playback resumes. The normal room controls must stay locked.
+    await guest.evaluate(async () => {
+        const v = document.querySelector("video");
+        const landed = new Promise(resolve => v.addEventListener("seeked", resolve, { once: true }));
+        v.currentTime -= 1.6;
+        await landed;
+        Object.defineProperty(v, "seekable", { configurable: true, value: { length: 0 } });
+        v.dispatchEvent(new Event("waiting"));
+        v.dispatchEvent(new Event("playing"));
+    });
+    await guest.waitForSelector("#localRecovery");
+    assert(await guest.isHidden("#rejoinPlayback"));
+    await guest.evaluate(() => { delete document.querySelector("video").seekable; });
+    await guest.waitForSelector("#rejoinPlayback:enabled");
+    await guest.screenshot({ path: path.join(output, "viewer-recovery.png") });
+    await guest.click("#rejoinPlayback");
+    const time = p => p.evaluate(() => document.querySelector("video").currentTime);
+    // Host offset is +0.125 s, viewer offset is +0.5 s.
+    await until("guest follows the room with its own offset", async () =>
+        Math.abs(await time(guest) - await time(host) - (0.5 - 0.125)) < 0.2);
+    await guest.waitForSelector("#localRecovery", { state: "hidden" });
+    assert(await guest.isDisabled("#position") && await guest.isDisabled("#toggle"));
+    assert.deepEqual(controls, [], "rejoining must never send room playback commands");
 }
 
 async function sharedSettingsFixture(url) {
@@ -2212,6 +2263,9 @@ async function run() {
             assert.equal(host.sockets.length, 1);
             await guest.close();
             await checkBufferingReports(host);
+            const viewer = await join("Viewer", name, 480);
+            await checkGuestRecovery(host, viewer);
+            await viewer.close();
             await host.close();
         },
         "youtube-web": () => require("./web-youtube.cjs").browserFixture(url, newPage, until),

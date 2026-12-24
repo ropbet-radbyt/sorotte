@@ -62,6 +62,10 @@
             <div id="transport" hidden>
               <button id="resume" class="primary" hidden>Enable playback</button>
               <div class="controls">
+                <div id="localRecovery" class="actions" hidden>
+                  <span id="recoveryStatus" role="status"></span>
+                  <button id="rejoinPlayback" class="primary" title="Jump to the room’s current position on this device only">Sync my player</button>
+                </div>
                 <input id="position" type="range" min="0" max="1" step="0.1" value="0" aria-label="Seek room">
                 <div class="actions">
                   <button id="toggle" class="primary">Play</button>

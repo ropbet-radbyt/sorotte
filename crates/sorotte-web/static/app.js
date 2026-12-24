@@ -328,6 +328,7 @@ function setControls() {
     el("openImport").disabled = editing || !connected() || !canControl || !features.sharedPlaylists;
     el("roomsButton").disabled = !connected();
     el("retryYoutube").disabled = !connected();
+    el("rejoinPlayback").disabled = !active || preparing;
     for (const button of document.querySelectorAll("#choose, #replace, .plex")) {
         button.disabled = editing || !connected() || (!playlist.length && !haveRoster);
     }
@@ -494,6 +495,15 @@ function mediaEvents() {
             finishPlayback();
         },
         blocked(value) { el("resume").hidden = !value; },
+        recovery(state) {
+            el("localRecovery").hidden = !state;
+            el("rejoinPlayback").hidden = state !== "ready";
+            el("recoveryStatus").textContent = {
+                ready: "Your player is out of sync.",
+                seeking: "Syncing your player…",
+                unseekable: "Out of sync. Wait for seeking to become available or change your copy.",
+            }[state] || "";
+        },
         sound(text, blocked) {
             el("audioStatus").textContent = text;
             el("enableSound").hidden = !blocked;
@@ -1464,6 +1474,9 @@ el("trackOptions").onclick = () => {
 };
 el("enableSound").onclick = () => player.sound.enable();
 el("resume").onclick = () => { player.sound.enable(); player.enable(); };
+el("rejoinPlayback").onclick = () => {
+    if (connected() && !preparing && !resumeCopy) player.rejoin();
+};
 el("toggle").onclick = () => toggle();
 el("stayPaused").onclick = () => toggle(true);
 el("undoSeek").onclick = () => requestPlayback({ undo: true });
