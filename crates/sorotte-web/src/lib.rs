@@ -414,6 +414,37 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_room_and_browser_samples_cannot_keep_a_caught_up_player_accelerated() {
+        reset(true, false);
+        room(0., 10., false, false);
+        sample(0., 10., 0, 1., 1, 10.);
+        sample(0.2, 10.2, 0, 1., 1, 10.);
+        drain();
+        sample(0.3, 10.3, 4, 1., 1, 0.);
+        sample(1.6, 10.3, 0, 1., 2, 12.);
+        sample(1.7, 10.4, 0, 1., 2, 12.);
+        assert!(drain().contains(&(4, 1.05)));
+        // The 100 ms poll can run just before an incoming room clock.
+        // Both callbacks sample a continuously moving decoder.
+        for tick in 18..=400 {
+            let now = f64::from(tick) / 10.;
+            let local = 10.4 + (now - 1.7) * 1.05;
+            sample(now, local, 0, 1.05, 2, 12.);
+            if tick % 10 == 0 {
+                room(now + 0.004, 10. + now + 0.004, false, false);
+                sample(now + 0.004, local + 0.0042, 0, 1.05, 2, 12.);
+            }
+            let actions = drain();
+            assert!(!actions.iter().any(|a| matches!(a.0, 3 | 5)));
+            if actions.contains(&(4, 1.)) {
+                assert!(local <= 10. + now, "catch-up overshot the room");
+                return;
+            }
+        }
+        panic!("the player is now ahead but still running at 1.05x");
+    }
+
+    #[test]
     fn repeated_stalls_can_finish_rate_recovery_with_one_buffered_local_seek() {
         for (ahead, can_seek) in [(12.0, true), (6.5, false), (0.0, false)] {
             reset(true, false);

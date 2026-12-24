@@ -1404,11 +1404,13 @@ impl PlaybackCoordinator {
         {
             observed.position_seconds = Some(value);
             if seek_preparation_evidence_is_fresh {
-                // Anchor duplicates to the first report. A stream of identical
-                // samples from an actual stall must still reset stability.
-                let repeated = observed
-                    .position_sample
-                    .filter(|s| s.position_seconds == value);
+                // A room update can sample the decoder just after a poll.
+                // A forward step too small to prove advancement is neutral
+                // within one frame. Anchor the window to the first report so
+                // repeated tiny steps cannot hide a stall indefinitely.
+                let repeated = observed.position_sample.filter(|s| {
+                    (0.0..=MIN_ADVANCEMENT_SECONDS).contains(&(value - s.position_seconds))
+                });
                 let first_observed_at_seconds = repeated
                     .map_or(observation.observed_at_seconds, |s| {
                         s.first_observed_at_seconds

@@ -2194,6 +2194,29 @@ fn repeated_samples_of_a_stalled_frame_still_restart_recovery_stability() {
 }
 
 #[test]
+fn a_trickle_of_tiny_position_changes_does_not_hide_a_stall() {
+    let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+    coordinator.update_desired_room_state(desired(generation, 1, false, 0.0));
+    coordinator.observe(
+        playing(generation, 0.0, 0.0)
+            .with_phase(PlayerTransportPhase::Rebuffering)
+            .with_cache_pause(true),
+    );
+    coordinator.observe(playing(generation, 1.0, 1.0));
+    coordinator.observe(playing(generation, 2.0, 2.0));
+    for sample in 1..=10 {
+        let now = 2.0 + f64::from(sample) * 0.01;
+        coordinator.observe(playing(generation, now, 2.0 + f64::from(sample) * 0.0001));
+        let stable = coordinator.recovery_episode().unwrap().stable_since_seconds;
+        if sample < 5 {
+            assert_eq!(stable, Some(2.0));
+        } else if sample > 5 {
+            assert_eq!(stable, None);
+        }
+    }
+}
+
+#[test]
 fn recovery_reconsiders_lag_that_appears_before_playback_stabilizes() {
     for policy in [RecoveryPolicy::Balanced, RecoveryPolicy::StayClosest] {
         let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
