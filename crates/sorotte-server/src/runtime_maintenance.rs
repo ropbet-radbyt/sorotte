@@ -2005,6 +2005,25 @@ impl ServerRuntime {
         set_by: Option<&str>,
     ) -> ProtocolMessage {
         let server_ignoring_counter = self.next_server_ignoring_counter(client_id);
+        self.scoped_state_sync_message_for_client(
+            client_id,
+            position,
+            paused,
+            do_seek,
+            set_by,
+            Some(server_ignoring_counter),
+        )
+    }
+
+    pub(crate) fn scoped_state_sync_message_for_client(
+        &mut self,
+        client_id: &str,
+        position: f64,
+        paused: bool,
+        do_seek: impl Into<Option<bool>>,
+        set_by: Option<&str>,
+        server_ignoring_counter: Option<u32>,
+    ) -> ProtocolMessage {
         let server_rtt_seconds = self.server_rtt_seconds(client_id);
         let (pending_client_latency, pending_client_ignoring) =
             self.take_client_passthrough_state_metadata(client_id);
@@ -2035,7 +2054,7 @@ impl ServerRuntime {
                     .as_ref()
                     .and_then(|r| self.room_participant_status_scopes.get(r))
                     .is_some_and(|s| s.terminal),
-                server_ignoring_counter: Some(server_ignoring_counter),
+                server_ignoring_counter,
                 client_latency_calculation: pending_client_latency,
                 client_ignoring_counter: pending_client_ignoring,
                 server_rtt_seconds,

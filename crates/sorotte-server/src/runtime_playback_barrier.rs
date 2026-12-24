@@ -1219,17 +1219,20 @@ impl ServerRuntime {
             .get(&room_name)
             .is_some_and(|control| control.paused_by_policy);
         let mut outbound = readiness_clear;
+        let mut published_resume = false;
         if old_policy_owned_pause {
             // Retain the old identity through its release. The resume checks
             // that exact pause owner and clears it before publishing State;
             // removing the control first would leave a retired policy owning
             // the now-playing room's public readiness snapshot.
-            outbound.extend(self.apply_room_buffering_transition(
+            let resume = self.apply_room_buffering_transition(
                 &room_name,
                 RoomBufferingTransition::Resume,
                 &session.username,
                 now_seconds,
-            )?);
+            )?;
+            published_resume = !resume.is_empty();
+            outbound.extend(resume);
         }
         self.room_buffering_controls.insert(
             room_name.clone(),
@@ -1253,6 +1256,28 @@ impl ServerRuntime {
             outbound.extend(
                 self.begin_technical_readiness_generation(&room_name, config.media_generation)?,
             );
+        }
+        if replace_room_barrier && !published_resume {
+            // A new policy advances the transport revision even when the
+            // clock stays paused. Publish it with the policy so the first
+            // Play doesn't race the next periodic update. Releasing a policy
+            // pause already publishes the clock as part of the resume.
+            let clock = self.room_playback_state_at(&room_name, now_seconds);
+            for peer in self.clients_in_room(&room_name) {
+                if self.sessions[&peer].capabilities.follows_file_playback()
+                    && !self.playback_barrier_fenced_clients.contains(&peer)
+                {
+                    let message = self.scoped_state_sync_message_for_client(
+                        &peer,
+                        clock.position,
+                        clock.paused,
+                        false,
+                        clock.set_by.as_deref(),
+                        None,
+                    );
+                    outbound.push(DirectedProtocolMessage::new(peer, message));
+                }
+            }
         }
         let status = self
             .room_buffering_status(&room_name)
