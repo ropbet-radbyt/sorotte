@@ -2,6 +2,6 @@
 twisted==26.10.0
 # The fixture transport adapts legacy certificate display accessors without
 # modifying pinned upstream protocol code or CA/hostname verification.
-pyopenssl==26.4.0
-cryptography==50.0.2
+pyopenssl==26.5.1
+cryptography==51.0.1
 service_identity==26.1.0

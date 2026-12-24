@@ -1484,8 +1484,11 @@ fn sqlite_row_counts(
         rows.push(MediaMatchV3SqliteRowCount {
             table: table.to_owned(),
             row_count,
-            avg_bytes_per_row: (db_object_bytes_available && row_count > 0)
-                .then(|| bytes as f64 / row_count as f64),
+            avg_bytes_per_row: if db_object_bytes_available && row_count > 0 {
+                Some(bytes as f64 / row_count as f64)
+            } else {
+                None
+            },
         });
     }
     Ok(rows)

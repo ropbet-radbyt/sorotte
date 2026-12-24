@@ -324,7 +324,7 @@ proof = [
 ]
 catalog = [
 ]
-environment = ["Online RustSec and PyPI metadata", "Pinned cargo-deny 0.21.0 and pip-audit 2.10.1", "Windows/Linux package target"]
+environment = ["Online RustSec and PyPI metadata", "Pinned cargo-deny 0.22.3 and pip-audit 2.10.1", "Windows/Linux package target"]
 capability = "implemented"
 local_evidence = "Live Rust and Python scans passed without exceptions; target/verification/dependencies-resumed/report.json retains advisory/scanner inputs. Actual local GUI/server development archives passed independent payload inventory and runtime verification."
 remaining = "Refresh advisories when releasing; committed provenance, public assets, signing, and container publication are outside this local continuation. External native tools retain separate identities."

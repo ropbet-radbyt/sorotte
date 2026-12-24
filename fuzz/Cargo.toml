@@ -17,7 +17,7 @@ sorotte-client-app = { path = "../crates/sorotte-client-app" }
 sorotte-player-api = { path = "../crates/sorotte-player-api" }
 sorotte-player-mpv = { path = "../crates/sorotte-player-mpv", features = ["fuzz-support"] }
 sorotte-protocol = { path = "../crates/sorotte-protocol" }
-tokio = { version = "=1.54.2", features = ["io-util", "rt", "sync"] }
+tokio = { version = "=1.55.0", features = ["io-util", "rt", "sync"] }
 
 [[bin]]
 name = "protocol_line"

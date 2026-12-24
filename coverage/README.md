@@ -332,7 +332,7 @@ application behaves correctly. Once a defect is fixed, its characterizations
 must become positive regressions and the corresponding registry entry must be
 removed.
 
-Required workspace execution uses pinned cargo-nextest 0.9.152 through
+Required workspace execution uses pinned cargo-nextest 0.9.154 through
 `scripts/nextest_ci.py`. The checked profile allows one diagnostic retry but
 fails the gate when a failed or leaked first attempt later passes. An inherited
 subprocess handle still open after 500 ms is a failed result. The wrapper
@@ -358,7 +358,7 @@ head, then exports two native views from the same profiles:
 - `llvm-cov show` text supplies the exact execution state of each physical
   source line.
 
-`scripts/llvm_cov_line_map.py` accepts only cargo-llvm-cov 0.9.1 and LLVM
+`scripts/llvm_cov_line_map.py` accepts only cargo-llvm-cov 0.9.4 and LLVM
 coverage JSON 3.1.0, requires the workspace manifest, rejects unknown fields
 and text rows, and compares every displayed source row with the checkout. Its
 canonical artifact hashes both producer views and every represented source
@@ -475,7 +475,7 @@ from:
   regression;
 - a final cargo-llvm-cov merge check.
 
-The wrapper accepts only cargo-llvm-cov 0.9.1, applies its `show-env` contract
+The wrapper accepts only cargo-llvm-cov 0.9.4, applies its `show-env` contract
 to external Cargo processes, isolates those builds in
 `target/llvm-cov-target`, removes and attests stale generated raw/merged
 profiles before execution, recursively hashes current profiles, requires the
@@ -534,7 +534,7 @@ target for every public raw, diagnostic, aggregate, singular, typed, and
 encoding protocol-line boundary. An independent serde `MapAccess` visitor
 checks source order and duplicate-key surviving values. The runner pins
 `cargo-fuzz 0.13.2`, `libfuzzer-sys 0.4.13`, and
-`nightly-2026-11-17`; caps input at 65,536 bytes, each input at 5 seconds,
+`nightly-2026-12-24`; caps input at 65,536 bytes, each input at 5 seconds,
 RSS at 2,048 MiB, and campaigns at 900 seconds; rejects stale output; and
 attests the exact source, seed, command, tools, corpus, artifacts, statistics,
 and before/after stability.
@@ -980,7 +980,7 @@ checkout:
 
 ```text
 rustup component add llvm-tools-preview
-cargo install cargo-llvm-cov --version 0.9.1 --locked
+cargo install cargo-llvm-cov --version 0.9.4 --locked
 python -m pip install -r requirements/legacy-python-interop.txt
 git clone https://github.com/Syncplay/syncplay.git \
   .interop-cache/syncplay-legacy
@@ -1103,7 +1103,7 @@ The required Linux `mpv-pr-semantics` lane is separate from those four Windows
 native GUI modes. Pull-request and push runs retain the peeled mpv `v0.42.0`
 minimum. Scheduled and manually dispatched runs expand the same fail-closed
 job to both that minimum and reviewed post-release snapshot
-`f92afa75cdb06e077a9ecd9a9ec2eb36b16327c2`. Both
+`af4a2cd74959d5f734f3d772dae7362c661cf740`. Both
 sources are immutable and verified after checkout; a floating `master`, a
 missing or collapsed endpoint, and matrix fail-fast are policy failures. Each
 selected endpoint executes pause/seek/resume, cache-cap drain, premature HTTP

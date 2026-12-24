@@ -222,7 +222,7 @@ impl GuiWidgetEguiRenderer {
             style.visuals.faint_bg_color = palette.surface_muted;
             style.visuals.extreme_bg_color = palette.surface;
             style.visuals.text_edit_bg_color = Some(palette.surface);
-            style.visuals.code_bg_color = palette.surface_muted;
+            style.visuals.code.bg_color = palette.surface_muted;
             style.visuals.warn_fg_color = palette.warning_text;
             style.visuals.error_fg_color = palette.danger;
             style.visuals.window_fill = palette.surface;
@@ -257,7 +257,8 @@ impl GuiWidgetEguiRenderer {
             style.visuals.disabled_alpha = 0.42;
             style.visuals.button_frame = true;
             style.visuals.collapsing_header_frame = false;
-            style.visuals.striped = true;
+            style.visuals.grid.striped = true;
+            style.visuals.table.striped = true;
         });
     }
 

@@ -7,19 +7,19 @@
   "max_jobs": 1,
   "memory_mb": 16384,
   "minimum_physical_display": [1800, 1200],
-  "rust_toolchain": "1.100.0",
+  "rust_toolchain": "1.101.0",
   "python_version": "3.12.10",
   "msvc_version": "14.29.30133",
   "sdk_version": "10.0.19041.0",
-  "runner_version": "2.338.2",
+  "runner_version": "2.339.1",
   "downloads": {
     "runner.zip": {
-      "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-win-x64-2.338.2.zip",
-      "sha256": "a1f17aa987fc8158bc7521d284912267a0d01b7c2c4684b33c86783b5e8221cc"
+      "url": "https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-win-x64-2.339.1.zip",
+      "sha256": "f9db00513c1fd98332b2a58c3a4ddc9598074e90f729f465c71a3057048ec54d"
     },
     "rustup-init.exe": {
-      "url": "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe",
-      "sha256": "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db"
+      "url": "https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-pc-windows-msvc/rustup-init.exe",
+      "sha256": "0dc87b5146cae6cc2f7dd73ba0c44d5937cdbb50b3937d6a5bb3b9a8f303876b"
     }
   },
   "tool_directories": ["7zip", "git", "powershell", "msvc", "sdk", "cmake", "ninja", "python312"],

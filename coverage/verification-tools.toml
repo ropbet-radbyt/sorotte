@@ -1,22 +1,22 @@
 schema_version = 1
 # Reviewed immutable inputs. Changing a pin selects all apparatus canaries.
 [tools]
-rust = "1.100.0"
-cargo-nextest = "0.9.152"
+rust = "1.101.0"
+cargo-nextest = "0.9.154"
 cargo-mutants = "27.1.0"
-cargo-llvm-cov = "0.9.1"
+cargo-llvm-cov = "0.9.4"
 cargo-fuzz = "0.13.2"
-fuzz-toolchain = "nightly-2026-11-17"
+fuzz-toolchain = "nightly-2026-12-24"
 python-min = "3.11"
 python-max-exclusive = "3.14"
-syft = "1.57.2"
-cosign = "3.1.4"
+syft = "1.58.0"
+cosign = "3.1.7"
 
 # rustc -vV identity of the reviewed Windows compiler. Update with tools.rust.
 [rust-windows]
-commit = "0ef1bc386059596dada8fb65b50425aab2ea637a"
+commit = "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25"
 host = "x86_64-pc-windows-msvc"
-llvm = "23.1.5"
+llvm = "23.1.8"
 
 # Full immutable action references; labels explain the reviewed upstream release.
 [actions."actions/cache"]
@@ -26,8 +26,8 @@ reference = "v6.1.0"
 sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 reference = "v7.0.1"
 [actions."actions/create-github-app-token"]
-sha = "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
-reference = "v3.4.0"
+sha = "acaece7d8da19e4b5d04e168913c70a76932682e"
+reference = "v3.5.0"
 [actions."actions/download-artifact"]
 sha = "9000827ccba6bdab643e8b6fd33ac0654aef8333"
 reference = "v8.0.2"
@@ -56,33 +56,33 @@ reference = "v6.2.0"
 sha = "f87e5991a6d7451dcb8d9637bfbc97413f497069"
 reference = "v4.4.1"
 [actions."dtolnay/rust-toolchain"]
-sha = "39008827e6b4319a349e9a42dfc90579dd25f1ca"
-reference = "stable resolved 2026-11-18"
+sha = "e3de266d830a87de7ef0d2a8fd0427848d6e58f1"
+reference = "stable resolved 2026-12-24"
 [actions."sigstore/cosign-installer"]
-sha = "756fe2d284c7292c4e9b62c8a28f1e5629c59532"
-reference = "v4.1.3"
+sha = "881c63bd87e38389154debd8331404ce7ca8a3ab"
+reference = "v4.1.4"
 [actions."taiki-e/install-action"]
-sha = "ab49d3c64680143e184118bed66a46419fc15519"
-reference = "v2.90.5"
+sha = "4fead11d320dd82fe0017341561c0da863a5896b"
+reference = "v2.91.7"
 
 [references]
 legacy-url = "https://github.com/Syncplay/syncplay"
 legacy-sha = "d1c5f85af377c960c5a940707c4d01bc84fd9c3f"
 mpv-minimum-sha = "b0841e8c4d156b8403dc1876c4cbd9011eb583f3"
 mpv-minimum-version = "0.42.0"
-mpv-newest-sha = "f92afa75cdb06e077a9ecd9a9ec2eb36b16327c2"
+mpv-newest-sha = "af4a2cd74959d5f734f3d772dae7362c661cf740"
 
 [python]
 pip-audit = "2.10.1"
-PyYAML = "6.0.4"
-cryptography = "50.0.2"
-pyOpenSSL = "26.4.0"
+PyYAML = "6.0.5"
+cryptography = "51.0.1"
+pyOpenSSL = "26.5.1"
 service_identity = "26.1.0"
 Twisted = "26.10.0"
 
 [python-resolution]
 constraints = "requirements/verification-constraints.txt"
 # Canonical UTF-8 text with LF newlines; physical source bytes remain in identity.
-constraints-lf-sha256 = "f67691e7385004658521c4e24fa668b8a3172e47c8bea3754d92a5d3d6fdea97"
+constraints-lf-sha256 = "67da2f2096ff3acda8fb482b2be81f45fb1451a80e7e08fe2a68de19ff8b1923"
 reviewed-platforms = ["linux-x86_64", "windows-x86_64"]
 reviewed-python = ["3.11", "3.12", "3.13"]

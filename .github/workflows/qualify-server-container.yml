@@ -143,7 +143,7 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
           dependency-snapshot: false
-          syft-version: v1.57.2
+          syft-version: v1.58.0
 
       - name: Bind SBOM bytes to the tested local image ID
         id: ci_bind_sbom_bytes_to_the_tested_local_im_e9888757

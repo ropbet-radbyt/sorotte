@@ -228,7 +228,7 @@ Pinned scans record exact advisory evidence or fail unavailable; archive invento
 - Normative: [docs/design/verification-policy.md](../docs/design/verification-policy.md).
 - Proof: [test_known_advisory_fixture_fails_even_with_valid_scanner_summary](../scripts/tests/test_dependency_policy.py); `python -m unittest scripts.tests.test_dependency_policy`.
 - Proof: [test_unapproved_source_and_duplicate_package_are_detected](../scripts/tests/test_dependency_policy.py); `python -m unittest scripts.tests.test_dependency_policy`.
-- Environment: Online RustSec and PyPI metadata; Pinned cargo-deny 0.21.0 and pip-audit 2.10.1; Windows/Linux package target.
+- Environment: Online RustSec and PyPI metadata; Pinned cargo-deny 0.22.3 and pip-audit 2.10.1; Windows/Linux package target.
 - Capability: **implemented**. Local evidence: Live Rust and Python scans passed without exceptions; target/verification/dependencies-resumed/report.json retains advisory/scanner inputs. Actual local GUI/server development archives passed independent payload inventory and runtime verification.
 - Remaining proof: Refresh advisories when releasing; committed provenance, public assets, signing, and container publication are outside this local continuation. External native tools retain separate identities.
 

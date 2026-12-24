@@ -34,7 +34,7 @@ CI_REQUIREMENTS = REPO_ROOT / "requirements" / "ci-policy.txt"
 LEGACY_REQUIREMENTS = REPO_ROOT / "requirements" / "legacy-python-interop.txt"
 LEGACY_SYNCPLAY_SHA = "d1c5f85af377c960c5a940707c4d01bc84fd9c3f"
 MPV_MINIMUM_SHA = "b0841e8c4d156b8403dc1876c4cbd9011eb583f3"
-MPV_NEWEST_SHA = "f92afa75cdb06e077a9ecd9a9ec2eb36b16327c2"
+MPV_NEWEST_SHA = "af4a2cd74959d5f734f3d772dae7362c661cf740"
 MPV_MATRIX_EXPRESSION = (
     "${{ fromJSON((github.event_name == 'schedule' || "
     "github.event_name == 'workflow_dispatch') && "
@@ -2300,15 +2300,15 @@ class CiPolicyTests(unittest.TestCase):
         )
         self.assertEqual(
             requirement_lines(CI_REQUIREMENTS),
-            ["-c verification-constraints.txt", "PyYAML==6.0.4", "cryptography==50.0.2"],
+            ["-c verification-constraints.txt", "PyYAML==6.0.5", "cryptography==51.0.1"],
         )
         self.assertEqual(
             requirement_lines(LEGACY_REQUIREMENTS),
             [
                 "-c verification-constraints.txt",
                 "twisted==26.10.0",
-                "pyopenssl==26.4.0",
-                "cryptography==50.0.2",
+                "pyopenssl==26.5.1",
+                "cryptography==51.0.1",
                 "service_identity==26.1.0",
             ],
         )

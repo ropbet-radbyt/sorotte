@@ -456,7 +456,7 @@ mod tests {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .open(&path)
             .unwrap();
-        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         // SAFETY: The owned file handle and correctly sized native information
         // buffer remain valid. Legacy deletion deliberately stays pending
         // until this handle closes, unlike POSIX unlink semantics.

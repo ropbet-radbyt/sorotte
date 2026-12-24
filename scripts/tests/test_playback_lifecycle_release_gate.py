@@ -208,16 +208,16 @@ class PlaybackLifecycleReleaseGateTests(unittest.TestCase):
         self.assertEqual(
             self.media_tools["FFMPEG_ARCHIVE_URL"],
             "https://github.com/GyanD/codexffmpeg/releases/download/"
-            "9.0.2/"
-            "ffmpeg-9.0.2-full_build.7z",
+            "9.1/"
+            "ffmpeg-9.1-full_build.7z",
         )
         self.assertEqual(
             self.media_tools["FFMPEG_ARCHIVE_SHA256"],
-            "f0e46253c70dfe902bac915dfb4224f0cf1b7c6eeab9da2ccc9a5581f9a71b13",
+            "1a86f2c8b51b4990ae9a0b0f8bd4f345f5c79389d293ac3fda128a58ec507b16",
         )
         self.assertEqual(
             self.media_tools["FFMPEG_BINARY_SHA256"],
-            "589e50b766d251afdf181dd664d40bd94407e200b019989fd7468c7d118a28d0",
+            "3ab4a9c404504ebff6662d6a48661db952f88ee7fb7d5949a711cad7a763b2cf",
         )
 
     def test_windows_gate_pins_tools_and_consumes_exact_gui_status_candidate(self) -> None:

@@ -193,17 +193,17 @@ class RequirementPolicyTests(unittest.TestCase):
         parsed = interop.parse_pinned_requirements(
             b"twisted==26.10.0\n"
             b"# compatibility comment\n"
-            b"cryptography==50.0.2\n"
-            b"pyopenssl==26.4.0\n"
+            b"cryptography==51.0.1\n"
+            b"pyopenssl==26.5.1\n"
             b"service_identity==26.1.0\n"
         )
         self.assertEqual(parsed, interop.PINNED_PACKAGES)
 
     def test_ranges_duplicates_and_inventory_drift_are_rejected(self) -> None:
         mutations = (
-            b"twisted>=26.10.0\npyopenssl==26.4.0\nservice_identity==26.1.0\n",
-            b"twisted==26.10.0\nTwisted==26.10.0\npyopenssl==26.4.0\nservice_identity==26.1.0\n",
-            b"twisted==26.10.0\npyopenssl==26.4.0\n",
+            b"twisted>=26.10.0\npyopenssl==26.5.1\nservice_identity==26.1.0\n",
+            b"twisted==26.10.0\nTwisted==26.10.0\npyopenssl==26.5.1\nservice_identity==26.1.0\n",
+            b"twisted==26.10.0\npyopenssl==26.5.1\n",
         )
         for mutation in mutations:
             with self.subTest(mutation=mutation), self.assertRaises(
@@ -219,9 +219,9 @@ class RequirementPolicyTests(unittest.TestCase):
             requirements = root / "requirements"
             requirements.mkdir()
             requirements.joinpath("legacy-python-interop.txt").write_text(
-                "cryptography==50.0.2\n"
+                "cryptography==51.0.1\n"
                 "twisted==26.10.0\n"
-                "pyopenssl==26.4.0\n"
+                "pyopenssl==26.5.1\n"
                 "service_identity==26.1.0\n",
                 encoding="utf-8",
             )
@@ -229,8 +229,8 @@ class RequirementPolicyTests(unittest.TestCase):
                 "executable": "C:/Python313/python.exe",
                 "implementation": "CPython",
                 "packages": {
-                    "pyopenssl": "26.4.0",
-                    "cryptography": "50.0.2",
+                    "pyopenssl": "26.5.1",
+                    "cryptography": "51.0.1",
                     "service-identity": "26.1.0",
                     "twisted": "26.10.0",
                 },
@@ -251,7 +251,7 @@ class RequirementPolicyTests(unittest.TestCase):
             self.assertEqual(python["version"], "3.13.5")
             self.assertEqual(
                 [package["observed_version"] for package in python["packages"]],
-                ["50.0.2", "26.4.0", "26.1.0", "26.10.0"],
+                ["51.0.1", "26.5.1", "26.1.0", "26.10.0"],
             )
             self.assertRegex(pinned["sha256"], r"^[0-9a-f]{64}$")
 

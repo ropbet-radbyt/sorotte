@@ -1,36 +1,5 @@
 use super::*;
 
-#[cfg(test)]
-pub(crate) mod test_crash {
-    pub(crate) const HELPER_ENV: &str = "SOROTTE_PERSISTENCE_CRASH_HELPER";
-    pub(crate) const POINT_ENV: &str = "SOROTTE_PERSISTENCE_CRASH_POINT";
-    pub(crate) const ACTION_ENV: &str = "SOROTTE_PERSISTENCE_CRASH_ACTION";
-    pub(crate) const DB_PATH_ENV: &str = "SOROTTE_PERSISTENCE_CRASH_DB_PATH";
-    pub(crate) const EXIT_CODE: i32 = 86;
-
-    pub(crate) const SCHEMA_AFTER_PLAYLIST_JSON: &str = "schema-after-playlist-json";
-    pub(crate) const SCHEMA_AFTER_PERSISTENCE_VERSION: &str = "schema-after-persistence-version";
-    pub(crate) const SCHEMA_AFTER_OWNER_BUCKET: &str = "schema-after-owner-bucket";
-    pub(crate) const SCHEMA_AFTER_CREATED_AT: &str = "schema-after-created-at";
-    pub(crate) const SCHEMA_AFTER_METADATA: &str = "schema-after-metadata";
-    pub(crate) const ROOM_MIGRATION_AFTER_ROW: &str = "room-migration-after-row";
-    pub(crate) const ROOM_MIGRATION_AFTER_COMMIT: &str = "room-migration-after-commit";
-    pub(crate) const ROOM_EFFECT_AFTER_WRITE: &str = "room-effect-after-write";
-    pub(crate) const ROOM_EFFECT_AFTER_COMMIT: &str = "room-effect-after-commit";
-    pub(crate) const STATS_AFTER_FIRST_ROW: &str = "stats-after-first-row";
-    pub(crate) const STATS_AFTER_COMMIT: &str = "stats-after-commit";
-    pub(crate) const QUOTA_SECRET_AFTER_GENERATE: &str = "quota-secret-after-generate";
-    pub(crate) const QUOTA_SECRET_AFTER_INSERT: &str = "quota-secret-after-insert";
-
-    pub(crate) fn exit_if_armed(point: &str) {
-        if std::env::var_os(HELPER_ENV).as_deref() == Some(std::ffi::OsStr::new("1"))
-            && std::env::var_os(POINT_ENV).as_deref() == Some(std::ffi::OsStr::new(point))
-        {
-            std::process::exit(EXIT_CODE);
-        }
-    }
-}
-
 #[derive(Clone, PartialEq)]
 pub(crate) struct PersistedRoomState {
     pub(crate) files: Vec<String>,
@@ -498,6 +467,37 @@ impl RoomPersistenceStore {
             action,
             path: self.db_path.clone(),
             source,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_crash {
+    pub(crate) const HELPER_ENV: &str = "SOROTTE_PERSISTENCE_CRASH_HELPER";
+    pub(crate) const POINT_ENV: &str = "SOROTTE_PERSISTENCE_CRASH_POINT";
+    pub(crate) const ACTION_ENV: &str = "SOROTTE_PERSISTENCE_CRASH_ACTION";
+    pub(crate) const DB_PATH_ENV: &str = "SOROTTE_PERSISTENCE_CRASH_DB_PATH";
+    pub(crate) const EXIT_CODE: i32 = 86;
+
+    pub(crate) const SCHEMA_AFTER_PLAYLIST_JSON: &str = "schema-after-playlist-json";
+    pub(crate) const SCHEMA_AFTER_PERSISTENCE_VERSION: &str = "schema-after-persistence-version";
+    pub(crate) const SCHEMA_AFTER_OWNER_BUCKET: &str = "schema-after-owner-bucket";
+    pub(crate) const SCHEMA_AFTER_CREATED_AT: &str = "schema-after-created-at";
+    pub(crate) const SCHEMA_AFTER_METADATA: &str = "schema-after-metadata";
+    pub(crate) const ROOM_MIGRATION_AFTER_ROW: &str = "room-migration-after-row";
+    pub(crate) const ROOM_MIGRATION_AFTER_COMMIT: &str = "room-migration-after-commit";
+    pub(crate) const ROOM_EFFECT_AFTER_WRITE: &str = "room-effect-after-write";
+    pub(crate) const ROOM_EFFECT_AFTER_COMMIT: &str = "room-effect-after-commit";
+    pub(crate) const STATS_AFTER_FIRST_ROW: &str = "stats-after-first-row";
+    pub(crate) const STATS_AFTER_COMMIT: &str = "stats-after-commit";
+    pub(crate) const QUOTA_SECRET_AFTER_GENERATE: &str = "quota-secret-after-generate";
+    pub(crate) const QUOTA_SECRET_AFTER_INSERT: &str = "quota-secret-after-insert";
+
+    pub(crate) fn exit_if_armed(point: &str) {
+        if std::env::var_os(HELPER_ENV).as_deref() == Some(std::ffi::OsStr::new("1"))
+            && std::env::var_os(POINT_ENV).as_deref() == Some(std::ffi::OsStr::new(point))
+        {
+            std::process::exit(EXIT_CODE);
         }
     }
 }
