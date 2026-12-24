@@ -177,6 +177,8 @@ Non-independent room buffering is accepted only in a controlled room and only fr
 
 Capable clients publish generation/revision-bound transitions between buffering and recovered. The server sends a complete current policy/status snapshot after Hello, a room switch, or a capability upgrade, and that snapshot rearms one report of the client's current transport state. This keeps late joiners and reconnecting clients able to contribute to the same dynamic cohort used by `pause-eligible` and `quorum`. The server uses a 750 ms pause debounce and 1.5 second resume hysteresis by default. It can pause for the controller, any eligible client, or a quorum. A policy-owned pause always fails open at its bounded maximum, disconnects remove participants safely, and legacy clients receive only the canonical compatible pause/resume state.
 
+The browser sends buffering and recovery reports when the player changes state. This matters in a background tab, where the browser can delay the next timer tick beyond the server's 750 ms pause threshold. A brief stall that clears before that threshold should stay local to the affected viewer.
+
 ### Start synchronization
 
 | Key | Default | Values |

@@ -450,6 +450,9 @@ window.addEventListener("pagehide", endProgress);
 
 function mediaEvents() {
     return {
+        bufferingChanged() {
+            if (connected()) send(call("flushPlayback"));
+        },
         attach(media) {
             if (!connected()) return;
             const initiate = Boolean(legacyStart && legacyStart === media.roomKey);

@@ -91,6 +91,32 @@ fn new_connection_keeps_only_the_same_viewers_reconnect_identity() {
 }
 
 #[test]
+fn buffering_and_recovery_can_reach_the_room_between_polls() {
+    call(json!({"op":"join","name":"Viewer","room":"Movies"}));
+    receive(
+        json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+        "features":{"sharedPlaylists":true,"sorottePlaybackBarrierV1":true}}}),
+    );
+    playlist();
+    attach();
+    receive(json!({"State":{"playstate":{"position":1.,"paused":false}}}));
+    receive(
+        json!({"Set":{"sorottePlaybackBarrierV1":{"bufferingPolicy":{
+            "mediaGeneration":7,"policy":"pauseAnyEligible"
+        }}}}),
+    );
+    let flush = || call(json!({"op":"flushPlayback"}));
+    for (now, flags, buffering) in [(2.0, 4, true), (2.4, 0, false)] {
+        crate::sample(now, 1.0, flags, 1.0, 1, 0.0);
+        let messages = flush();
+        let report = &messages[0]["State"]["sorottePlaybackBarrierV1"]["transport"];
+        assert_eq!(report["mediaGeneration"], 7, "{messages}");
+        assert_eq!(report["buffering"], buffering);
+        assert_eq!(flush(), json!([]));
+    }
+}
+
+#[test]
 fn detaching_a_video_cancels_the_legacy_autoplay_countdown() {
     join();
     let mut config = call(json!({"op":"defaults"}));

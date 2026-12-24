@@ -28,6 +28,7 @@ export async function createPlayer(video, events) {
     let reportedBlock = false;
     let loaded = false;
     let waiting = false;
+    let wasBuffering = false;
     let holdingStart = false;
 
     function position() {
@@ -119,6 +120,12 @@ export async function createPlayer(video, events) {
             (video.ended ? 16 : 0) | (!media.youtube && !video.seekable.length ? 32 : 0) |
             (holdingStart ? 64 : 0);
         core.sample(now(), video.currentTime, flags, video.playbackRate, restarts, ahead);
+        // A background tab's next poll can be later than the room's pause
+        // debounce. Send both transitions as soon as the core observes them.
+        if (buffering !== wasBuffering) {
+            wasBuffering = buffering;
+            events.bufferingChanged();
+        }
     }
 
     function observe() {
@@ -170,7 +177,7 @@ export async function createPlayer(video, events) {
         core.reset_watch(false);
         restarts = 0;
         holdingStart = blocked = reportedBlock = false;
-        waiting = false;
+        waiting = wasBuffering = false;
         sound.stop();
         // A blocked embed may still be cued. Sending pause before retrying
         // can asynchronously replace the new cue with the old position.
@@ -278,11 +285,15 @@ export async function createPlayer(video, events) {
             events.loaded(selection, next);
             if (target) startSampling();
         });
-        listen("waiting", () => { waiting = true; sound.stop(); });
+        listen("waiting", () => { waiting = true; sound.stop(); observe(); });
         listen("pause", sound.stop);
         listen("seeking", sound.stop);
         listen("ratechange", sound.sync);
-        listen("canplay", () => { waiting = false; });
+        listen("canplay", () => {
+            if (!waiting) return;
+            waiting = false;
+            observe();
+        });
         listen("playing", () => { waiting = false; restarts++; observe(); });
         listen("seeked", () => { if (!next.paused) restarts++; observe(); });
         listen("ended", () => events.ended(next));

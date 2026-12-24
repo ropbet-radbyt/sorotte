@@ -34,6 +34,7 @@ enum Request {
         line: String,
         now: f64,
     },
+    FlushPlayback,
     Publish {
         file: Option<Media>,
     },
@@ -459,6 +460,7 @@ impl Browser {
                 let _ = self.runtime.retire_playback_media();
                 json!(self.runtime.drain_direct_messages())
             }
+            Request::FlushPlayback => json!(self.runtime.drain_direct_messages()),
             Request::Poll { now } => {
                 let mut autoplay = Vec::new();
                 if now - self.last_heartbeat >= sorotte_client_core::AUTOPLAY_TICK_INTERVAL_SECONDS

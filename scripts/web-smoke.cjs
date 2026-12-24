@@ -1643,6 +1643,43 @@ async function checkScrubRelease(page) {
     }
 }
 
+async function checkBufferingReports(host) {
+    await host.click("#settingsButton");
+    await host.selectOption("#buffering", "pauseAnyEligible");
+    await host.click("#preferences .primary");
+    const reports = [];
+    host.sockets[0].on("framesent", ({ payload }) => {
+        const report = JSON.parse(payload).State?.sorottePlaybackBarrierV1?.transport;
+        if (report) reports.push(report);
+    });
+    await host.setInputFiles("#file", video);
+    await until("active room buffering policy", () => reports.some(r => !r.buffering));
+    await host.click("#ready");
+    await host.waitForSelector('#ready[aria-pressed="true"]');
+    await host.click("#toggle");
+    await host.waitForFunction(() => document.querySelector("video").currentTime > 0.5);
+    // A background tab can go a full second between polls. Check both
+    // edges before the next timer has a chance to run.
+    const transitions = await host.evaluate(() => {
+        const player = document.querySelector("video");
+        const send = WebSocket.prototype.send;
+        const states = [];
+        WebSocket.prototype.send = function (data) {
+            const report = JSON.parse(data).State?.sorottePlaybackBarrierV1?.transport;
+            if (report) states.push(report.buffering);
+            return send.call(this, data);
+        };
+        try {
+            player.dispatchEvent(new Event("waiting"));
+            player.dispatchEvent(new Event("playing"));
+            return states;
+        } finally {
+            WebSocket.prototype.send = send;
+        }
+    });
+    assert.deepEqual(transitions, [true, false], "a recovered viewer must not leave a stale room pause pending");
+}
+
 async function sharedSettingsFixture(url) {
     const context = await browser.newContext({ serviceWorkers: "block" });
     try {
@@ -2174,6 +2211,7 @@ async function run() {
             assert.equal(guest.sockets.length, 1);
             assert.equal(host.sockets.length, 1);
             await guest.close();
+            await checkBufferingReports(host);
             await host.close();
         },
         "youtube-web": () => require("./web-youtube.cjs").browserFixture(url, newPage, until),
