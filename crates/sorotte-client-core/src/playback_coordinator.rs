@@ -2957,7 +2957,7 @@ impl PlaybackCoordinator {
         self.coordinate_recovery(
             desired,
             observed,
-            seek_preparation_evidence_is_fresh,
+            seek_preparation_evidence_is_fresh.then_some(observation),
             advancing,
             actions,
         );
@@ -3179,7 +3179,7 @@ impl PlaybackCoordinator {
         &mut self,
         desired: DesiredRoomPlayback,
         observed: ObservedState,
-        skew_evidence_is_fresh: bool,
+        fresh_observation: Option<&PlayerTransportObservation>,
         advancing: bool,
         actions: &mut Vec<PlaybackCoordinatorAction>,
     ) {
@@ -3199,7 +3199,7 @@ impl PlaybackCoordinator {
         let room_position = desired.position_at(observed.observed_at_seconds);
         let local_position = observed.position_seconds.unwrap_or(room_position);
         let lag = (room_position - local_position).max(0.0);
-        if skew_evidence_is_fresh {
+        if fresh_observation.is_some() {
             self.metrics.steady_state_skew_seconds = Some(local_position - room_position);
         }
 
@@ -3214,7 +3214,44 @@ impl PlaybackCoordinator {
             && !episode_snapshot.degraded
             && !episode_snapshot.seek_active
             && !episode_snapshot.catchup_active;
-        if !episode_snapshot.decision_made || lag_after_alignment {
+        // Repeated stalls can consume the time allowed for rate correction.
+        // Spend the episode's unused seek only when this advancing sample
+        // confirms the room position and enough video to keep playing there.
+        let catchup_timed_out = episode_snapshot.catchup_active
+            && episode_snapshot
+                .catchup_deadline_seconds
+                .is_some_and(|deadline| observed.observed_at_seconds >= deadline);
+        let fresh_buffer = fresh_observation
+            .filter(|sample| sample.seekable == Some(true))
+            .and_then(|sample| sample.buffered_ahead_seconds)
+            .filter(|ahead| ahead.is_finite());
+        let seek_available = !episode_snapshot.gentle_catchup_only
+            && episode_snapshot.hard_seek_attempts < self.config.maximum_hard_seeks_per_episode
+            && self.observed_seekable(observed);
+        // The browser measures ahead within a single span. When the player
+        // also supplies cache ranges, a gap overrides its duration estimate.
+        let covers_room = |ranges: &[PlayerSeekableRange]| {
+            ranges.iter().any(|range| {
+                range.start_seconds <= local_position
+                    && range.end_seconds >= room_position + HEALTHY_CATCHUP_BUFFER_SECONDS
+            })
+        };
+        let buffered_fallback = catchup_timed_out
+            && lag > self.config.negligible_lag_seconds
+            && self.config.recovery_policy == RecoveryPolicy::Balanced
+            && seek_available
+            && self.media.as_ref().is_some_and(|media| {
+                matches!(
+                    media.kind,
+                    MediaTransportKind::LocalFile | MediaTransportKind::NetworkVod
+                )
+            })
+            && fresh_buffer.is_some_and(|ahead| ahead >= lag + HEALTHY_CATCHUP_BUFFER_SECONDS)
+            && self
+                .cached_seekable_ranges
+                .as_deref()
+                .is_none_or(covers_room);
+        if !episode_snapshot.decision_made || lag_after_alignment || buffered_fallback {
             let mut decision_made = true;
             // After fetching a room seek, a few seconds of lag can take minutes
             // to close at 1.05x. Spend the existing alignment seek only when
@@ -3223,23 +3260,20 @@ impl PlaybackCoordinator {
                 && self.config.recovery_policy == RecoveryPolicy::Balanced
                 && lag > self.config.negligible_lag_seconds
                 && lag < self.config.hard_seek_threshold_seconds
-                && !episode_snapshot.gentle_catchup_only
-                && episode_snapshot.hard_seek_attempts < self.config.maximum_hard_seeks_per_episode
+                && seek_available
                 && lag
                     > POST_SEEK_GENTLE_CATCHUP_SECONDS
                         * (self.config.maximum_catchup_rate - NORMAL_PLAYBACK_RATE)
                 && self
                     .media
                     .as_ref()
-                    .is_some_and(|m| m.kind == MediaTransportKind::NetworkVod)
-                && self.observed_seekable(observed);
-            let align_in_cache = prefer_cached_seek
-                && self.cached_seekable_ranges.as_ref().is_some_and(|ranges| {
-                    ranges.iter().any(|range| {
-                        range.start_seconds <= local_position
-                            && range.end_seconds >= room_position + HEALTHY_CATCHUP_BUFFER_SECONDS
-                    })
-                });
+                    .is_some_and(|m| m.kind == MediaTransportKind::NetworkVod);
+            let align_in_cache = buffered_fallback
+                || prefer_cached_seek
+                    && self
+                        .cached_seekable_ranges
+                        .as_deref()
+                        .is_some_and(covers_room);
             // mpv reports the first playing frame before its demuxer publishes
             // the new cache range. Let playback advance during this short wait.
             if prefer_cached_seek
@@ -3248,6 +3282,14 @@ impl PlaybackCoordinator {
             {
                 return;
             }
+            // A slow seek may land a little behind a moving room. Finish
+            // by rate on capable players instead of issuing a second seek.
+            let finish_by_rate = self.config.recovery_policy == RecoveryPolicy::StayClosest
+                && episode_snapshot.hard_seek_attempts > 0
+                && !seek_available
+                && self.config.maximum_catchup_rate > NORMAL_PLAYBACK_RATE
+                && fresh_buffer.is_some_and(|ahead| ahead >= HEALTHY_CATCHUP_BUFFER_SECONDS);
+            let moderate_lag = lag < self.config.hard_seek_threshold_seconds && !align_in_cache;
             match self.config.recovery_policy {
                 RecoveryPolicy::PreserveContent => {}
                 RecoveryPolicy::PauseRoom => {
@@ -3258,9 +3300,8 @@ impl PlaybackCoordinator {
                 RecoveryPolicy::Balanced if lag <= self.config.negligible_lag_seconds => {}
                 policy
                     if lag > self.config.negligible_lag_seconds
-                        && ((policy == RecoveryPolicy::Balanced
-                            && lag < self.config.hard_seek_threshold_seconds
-                            && !align_in_cache)
+                        && (((policy == RecoveryPolicy::Balanced || finish_by_rate)
+                            && moderate_lag)
                             || (episode_snapshot.gentle_catchup_only
                                 && matches!(
                                     policy,
@@ -3336,17 +3377,19 @@ impl PlaybackCoordinator {
                             DegradedPlaybackReason::CatchupDidNotConverge,
                             actions,
                         );
-                    } else if self.observed_seekable(observed)
-                        && episode_snapshot.hard_seek_attempts
-                            < self.config.maximum_hard_seeks_per_episode
-                    {
+                    } else if seek_available {
                         let target = self.clamp_seek_target(room_position, observed);
+                        if buffered_fallback {
+                            self.request_rate_reset();
+                        }
                         self.metrics.hard_seek_count =
                             self.metrics.hard_seek_count.saturating_add(1);
                         if let Some(episode) = self.recovery.as_mut() {
                             episode.hard_seek_attempts =
                                 episode.hard_seek_attempts.saturating_add(1);
                             episode.seek_active = true;
+                            episode.catchup_active = false;
+                            episode.catchup_deadline_seconds = None;
                             episode.post_cache_baseline_at_seconds = None;
                             episode.stable_since_seconds = None;
                         }
@@ -3390,13 +3433,7 @@ impl PlaybackCoordinator {
         // longer behind the room. If it has crossed ahead, hand the stable transport back to the
         // ordinary bidirectional drift policy instead of retaining recovery ownership forever.
         let converged = lag <= self.config.negligible_lag_seconds;
-        let catchup_timed_out = self.recovery.as_ref().is_some_and(|episode| {
-            episode.catchup_active
-                && episode
-                    .catchup_deadline_seconds
-                    .is_some_and(|deadline| observed.observed_at_seconds >= deadline)
-        });
-        if catchup_timed_out && !converged {
+        if catchup_timed_out && !converged && !buffered_fallback {
             self.enter_degraded_recovery(DegradedPlaybackReason::CatchupDidNotConverge, actions);
             return;
         }

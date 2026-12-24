@@ -67,7 +67,7 @@ Recovery is one generation-scoped episode:
 1. retain the latest desired room state while the player is blocked;
 2. wait for a post-cache position baseline and a later forward-advancing sample;
 3. measure lag against the moving room anchor;
-4. choose at most one recovery strategy for the episode;
+4. choose a correction and keep any fallback within the same episode’s seek and time limits;
 5. require continuous observed advancement and convergence for the configured stability interval before closing it.
 
 The player can report a frame twice when a property change coincides with a periodic read. For the stability check, identical positions within 50 ms of the first report count as one sample. A position that stays unchanged beyond that window restarts the check.
@@ -82,12 +82,13 @@ With the default `balanced` policy:
 - without at least 2 seconds of observed buffer headroom, catch-up is conservatively capped at `1.03`;
 - lag at or above `streamingHardSeekThreshold` may spend at most `streamingMaxHardSeeks` hard seeks;
 - a catch-up episode receives an expected-convergence deadline capped at 300 seconds;
-- renewed buffering after a hard seek, residual large lag after the seek, a missed catch-up deadline, a non-seekable target, or an exhausted command budget produces an explicit degraded result instead of another seek loop.
+- if rate correction misses its deadline, a local file or on-demand stream can use an unused alignment seek. The current advancing sample must confirm seeking is available and show continuous buffer through the room target plus two seconds. The player returns to normal speed. This fallback never overrides a request to join the nearest buffered point.
+- if that fallback is unavailable, the missed deadline produces a degraded result. Renewed buffering during a hard seek, large residual lag or an exhausted command budget can also end automatic recovery.
 
 Other policies are:
 
 - `preserve-content`: never skip watched content to catch up; persistent lag degrades and remains correction-blocked;
-- `stay-closest`: prefer a bounded hard seek when outside negligible lag;
+- `stay-closest`: prefer a bounded hard seek when outside negligible lag. If a slow seek leaves moderate lag, a rate-capable player with at least two seconds buffered can finish by gentle catch-up. YouTube skips this step because it supports discrete speeds.
 - `pause-room`: ask the room controller to pause instead of locally chasing an unsafe target.
 
 Explicit room pause, explicit room seek, and source replacement remain authoritative and supersede the old recovery target. A recovery-owned catch-up rate is reset on every exit, including pause, media replacement, manual seek, adapter reset, degradation, disconnect, and barrier supersession; ownership is cleared only after the normal baseline rate is observed. Live/sliding seeks are clamped to a confirmed locally usable interval rather than sent beyond the window, except when the exact target is already present in another disjoint cached interval.

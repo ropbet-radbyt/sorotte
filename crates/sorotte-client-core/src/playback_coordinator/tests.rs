@@ -250,6 +250,52 @@ fn balanced_catchup_does_not_close_before_position_converges() {
 }
 
 #[test]
+fn catchup_deadline_requires_fresh_contiguous_buffer_through_the_room_target() {
+    for (seekable, split, expected_seek) in [
+        (Some(true), false, true),
+        (Some(true), true, false),
+        (None, false, false),
+        (Some(false), false, false),
+    ] {
+        let (mut coordinator, generation, rate, id) = begin_catchup_override(Default::default());
+        observe_catchup_override(&mut coordinator, generation, rate, id);
+        let deadline = coordinator
+            .recovery_episode()
+            .unwrap()
+            .catchup_deadline_seconds
+            .unwrap();
+        let room = deadline + 15.0;
+        let mut sample = playing(generation, deadline, room - 6.0).with_playback_rate(rate);
+        sample.seekable = seekable;
+        sample.buffered_ahead_seconds = Some(10.0);
+        sample.seekable_ranges = Some(if split {
+            vec![
+                PlayerSeekableRange::new(room - 10.0, room - 2.0),
+                PlayerSeekableRange::new(room - 1.0, room + 4.0),
+            ]
+        } else {
+            vec![PlayerSeekableRange::new(room - 10.0, room + 4.0)]
+        });
+        let actions = coordinator.observe(sample);
+        assert_eq!(
+            actions.iter().any(|action| matches!(
+                action,
+                PlaybackCoordinatorAction::Execute {
+                    command: CoordinatorPlayerCommand::SetPosition(target),
+                    ..
+                } if (*target - room).abs() < 0.001
+            )),
+            expected_seek,
+            "{seekable:?}, split={split}, {actions:?}"
+        );
+        assert_eq!(
+            coordinator.recovery_episode().unwrap().degraded,
+            !expected_seek
+        );
+    }
+}
+
+#[test]
 fn catchup_that_never_reduces_lag_degrades_at_a_bounded_deadline() {
     let config = PlaybackCoordinatorConfig {
         maximum_catchup_rate: 1.25,
