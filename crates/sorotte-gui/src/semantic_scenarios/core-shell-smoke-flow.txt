@@ -73,6 +73,10 @@ assert-pending	none
 clear-notifications
 activate	public-servers:command:add-custom
 enter-text	public-servers:edit:label	false	Custom
+enter-text	public-servers:edit:address	false	custom.example:65536
+activate	public-servers:edit:commit
+assert-value	public-servers:edit:address	custom.example:65536
+assert-value	settings.connection.public_server_count	2
 enter-text	public-servers:edit:address	false	custom.example:9001
 assert-enabled	public-servers:edit:commit	true
 activate	public-servers:edit:commit

@@ -250,6 +250,52 @@ fn balanced_catchup_does_not_close_before_position_converges() {
 }
 
 #[test]
+fn catchup_deadline_requires_fresh_contiguous_buffer_through_the_room_target() {
+    for (seekable, split, expected_seek) in [
+        (Some(true), false, true),
+        (Some(true), true, false),
+        (None, false, false),
+        (Some(false), false, false),
+    ] {
+        let (mut coordinator, generation, rate, id) = begin_catchup_override(Default::default());
+        observe_catchup_override(&mut coordinator, generation, rate, id);
+        let deadline = coordinator
+            .recovery_episode()
+            .unwrap()
+            .catchup_deadline_seconds
+            .unwrap();
+        let room = deadline + 15.0;
+        let mut sample = playing(generation, deadline, room - 6.0).with_playback_rate(rate);
+        sample.seekable = seekable;
+        sample.buffered_ahead_seconds = Some(10.0);
+        sample.seekable_ranges = Some(if split {
+            vec![
+                PlayerSeekableRange::new(room - 10.0, room - 2.0),
+                PlayerSeekableRange::new(room - 1.0, room + 4.0),
+            ]
+        } else {
+            vec![PlayerSeekableRange::new(room - 10.0, room + 4.0)]
+        });
+        let actions = coordinator.observe(sample);
+        assert_eq!(
+            actions.iter().any(|action| matches!(
+                action,
+                PlaybackCoordinatorAction::Execute {
+                    command: CoordinatorPlayerCommand::SetPosition(target),
+                    ..
+                } if (*target - room).abs() < 0.001
+            )),
+            expected_seek,
+            "{seekable:?}, split={split}, {actions:?}"
+        );
+        assert_eq!(
+            coordinator.recovery_episode().unwrap().degraded,
+            !expected_seek
+        );
+    }
+}
+
+#[test]
 fn catchup_that_never_reduces_lag_degrades_at_a_bounded_deadline() {
     let config = PlaybackCoordinatorConfig {
         maximum_catchup_rate: 1.25,
@@ -2099,6 +2145,109 @@ fn ahead_after_recovery_releases_to_ordinary_correction_after_stable_playback() 
         !coordinator.ordinary_correction_blocked(),
         "stable ahead playback must be handed back to ordinary slowdown correction"
     );
+}
+
+#[test]
+fn recovery_ignores_two_reports_of_the_same_playing_frame() {
+    let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+    coordinator.update_desired_room_state(desired(generation, 1, false, 0.0));
+    coordinator.observe(
+        playing(generation, 0.0, 0.0)
+            .with_phase(PlayerTransportPhase::Rebuffering)
+            .with_cache_pause(true),
+    );
+    for frame in 1..=150 {
+        let now = f64::from(frame) / 25.0;
+        coordinator.observe(playing(generation, now, now));
+        if frame % 50 == 0 {
+            // The periodic property read can land between consecutive frames.
+            coordinator.observe(playing(generation, now + 0.02, now));
+        }
+    }
+    assert!(coordinator.recovery_episode().is_none());
+    assert!(!coordinator.ordinary_correction_blocked());
+}
+
+#[test]
+fn repeated_samples_of_a_stalled_frame_still_restart_recovery_stability() {
+    let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+    coordinator.update_desired_room_state(desired(generation, 1, false, 0.0));
+    coordinator.observe(
+        playing(generation, 0.0, 0.0)
+            .with_phase(PlayerTransportPhase::Rebuffering)
+            .with_cache_pause(true),
+    );
+    coordinator.observe(playing(generation, 1.0, 1.0));
+    coordinator.observe(playing(generation, 2.0, 2.0));
+    assert_eq!(
+        coordinator.recovery_episode().unwrap().stable_since_seconds,
+        Some(2.0)
+    );
+    for sample in 1..=10 {
+        let now = 2.0 + f64::from(sample) * 0.01;
+        coordinator.observe(playing(generation, now, 2.0));
+    }
+    assert_eq!(
+        coordinator.recovery_episode().unwrap().stable_since_seconds,
+        None
+    );
+}
+
+#[test]
+fn a_trickle_of_tiny_position_changes_does_not_hide_a_stall() {
+    let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+    coordinator.update_desired_room_state(desired(generation, 1, false, 0.0));
+    coordinator.observe(
+        playing(generation, 0.0, 0.0)
+            .with_phase(PlayerTransportPhase::Rebuffering)
+            .with_cache_pause(true),
+    );
+    coordinator.observe(playing(generation, 1.0, 1.0));
+    coordinator.observe(playing(generation, 2.0, 2.0));
+    for sample in 1..=10 {
+        let now = 2.0 + f64::from(sample) * 0.01;
+        coordinator.observe(playing(generation, now, 2.0 + f64::from(sample) * 0.0001));
+        let stable = coordinator.recovery_episode().unwrap().stable_since_seconds;
+        if sample < 5 {
+            assert_eq!(stable, Some(2.0));
+        } else if sample > 5 {
+            assert_eq!(stable, None);
+        }
+    }
+}
+
+#[test]
+fn recovery_reconsiders_lag_that_appears_before_playback_stabilizes() {
+    for policy in [RecoveryPolicy::Balanced, RecoveryPolicy::StayClosest] {
+        let (mut coordinator, generation) = coordinator(MediaTransportKind::NetworkVod);
+        coordinator.config.recovery_policy = policy;
+        coordinator.update_desired_room_state(desired(generation, 1, false, 0.0));
+        coordinator.observe(
+            playing(generation, 0.0, 0.0)
+                .with_phase(PlayerTransportPhase::Rebuffering)
+                .with_cache_pause(true),
+        );
+        coordinator.observe(playing(generation, 1.0, 1.0));
+        coordinator.observe(playing(generation, 2.0, 2.0));
+        assert!(coordinator.ordinary_correction_blocked());
+        // The first decision needed no correction. Playback has not yet
+        // completed its stability window when the room clock moves ahead.
+        coordinator.update_desired_room_state(desired(generation, 2, false, 5.0));
+        for second in 3..=8 {
+            let now = f64::from(second);
+            coordinator.observe(playing(generation, now, now));
+        }
+        let episode = coordinator.recovery_episode().unwrap();
+        let metrics = coordinator.metrics();
+        if policy == RecoveryPolicy::Balanced {
+            assert_eq!(metrics.gentle_catchup_count, 1);
+            assert!(episode.catchup_deadline_seconds.is_some());
+            assert_eq!(metrics.hard_seek_count, 0);
+        } else {
+            assert_eq!(metrics.hard_seek_count, 1);
+            assert_eq!(metrics.gentle_catchup_count, 0);
+        }
+    }
 }
 
 #[test]

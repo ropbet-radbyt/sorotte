@@ -171,6 +171,7 @@ async function viewer(url, name, width, roomName = "Screening", record) {
 
 async function mobileFixture(url) {
     const phone = await newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await disconnectable(phone);
     const host = await newPage();
     const sent = [];
     const sources = ["01 - A very long title for a screening with friends in the evening.webm", "02 - Evening.webm"]
@@ -236,14 +237,48 @@ async function mobileFixture(url) {
     await phone.fill("#message", "/help");
     await phone.tap("#chat button");
     await phone.getByText("Commands · only you").waitFor();
+    for (let i = 0; i < 4; i++) {
+        await phone.fill("#message", "/help");
+        await phone.tap("#chat button");
+    }
+    const log = phone.locator("#log");
+    const bottomGap = () => log.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+    assert(await log.evaluate(node => node.scrollTop > 0), "history needs to overflow");
+    await log.evaluate(node => { node.scrollTop = 0; });
+    await host.fill("#message", "Reply while reading");
+    await host.press("#message", "Enter");
+    await phone.getByText("Reply while reading").waitFor({ state: "attached" });
+    assert.equal(await log.evaluate(node => node.scrollTop), 0, "incoming message displaced the reader");
+    assert.equal(await phone.textContent("#unread"), "1");
+    await log.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await phone.waitForSelector("#unread:empty", { state: "attached" });
+    await host.fill("#message", "Reply at the end");
+    await host.press("#message", "Enter");
+    await phone.getByText("Reply at the end").waitFor({ state: "attached" });
+    assert(await bottomGap() <= 1, "chat should follow new messages at the end");
     await phone.tap("button[data-panel=members]");
     await phone.waitForSelector("#people li:nth-child(2)");
     await phone.tap("button[data-panel=queue]");
     await phone.tap("#manageList");
+    // Let a slow read finish after leaving the editor and opening it again.
+    await phone.evaluate(() => {
+        const read = File.prototype.text;
+        File.prototype.text = function () {
+            File.prototype.text = read;
+            const text = read.call(this);
+            return new Promise(resolve => { window.finishImport = async () => resolve(await text); });
+        };
+    });
+    await phone.setInputFiles("#listFile", { name: "slow.txt", mimeType: "text/plain",
+        buffer: Buffer.from("Abandoned.webm\n") });
+    await phone.tap("#closeList");
+    await phone.tap("#manageList");
+    await phone.evaluate(() => window.finishImport());
     await phone.check("#insertNext");
     await phone.setInputFiles("#listFile", { name: "test.m3u8", mimeType: "text/plain",
         buffer: Buffer.from("#EXTM3U\n#EXTINF:123,interlude\n/private/folder/Interlude.webm\n") });
     await host.locator("#items button").nth(1).filter({hasText:"Interlude"}).waitFor();
+    assert(!JSON.stringify(sent).includes("Abandoned.webm"), "a closed editor published a stale import");
     assert(!JSON.stringify(sent).includes("/private/"));
     await fit("phone-edit");
     await phone.tap("#closeList");
@@ -256,6 +291,20 @@ async function mobileFixture(url) {
         await phone.tap("#closeSources");
     }
     assert.equal(sent.filter(f => f.Hello).length, 1);
+    await phone.tap("button[data-panel=messages]");
+    await log.evaluate(node => { node.scrollTop = 0; });
+    await host.fill("#message", "Keep this unread");
+    await host.press("#message", "Enter");
+    await phone.waitForSelector("#unread:not(:empty)");
+    await phone.evaluate(() => window.disconnectRoom());
+    await phone.waitForSelector("#connection.offline");
+    await phone.waitForSelector("#connection:not(.offline)");
+    assert.deepEqual(await phone.evaluate(() => [
+        document.querySelector("#panels [aria-pressed=true]").dataset.panel,
+        document.getElementById("log").scrollTop,
+        document.getElementById("unread").textContent,
+        document.title,
+    ]), ["messages", 0, "1", "(1) Friday screening · Sorotte"], "same-room reconnect interrupted chat");
     await phone.close();
     await host.close();
 }
@@ -394,6 +443,48 @@ async function playlistFixture(url) {
         if (page === first) {
             await page.setInputFiles("#file", files.slice(0, 2));
             await current(page, "One.webm");
+            const captions = page.locator("#subtitleTrack");
+            await page.setInputFiles("#subtitleFile", { name: "example.vtt", mimeType: "text/vtt",
+                buffer: Buffer.from("WEBVTT\n\n00:00.000 --> 00:04.000\nTea &amp; <i>cake</i> &lt;3\n") });
+            await captions.locator("option:checked").filter({ hasText: "example.vtt" }).waitFor({ state: "attached" });
+            await page.setInputFiles("#subtitleFile", { name: "empty.srt", mimeType: "text/plain",
+                buffer: Buffer.from("Not a subtitle\n") });
+            await page.locator("#notice").filter({ hasText: "Choose an SRT" }).waitFor({ state: "attached" });
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            assert.deepEqual(await page.evaluate(() => {
+                const tracks = Array.from(document.querySelector("video").textTracks);
+                return {
+                    options: Array.from(document.querySelector("#subtitleTrack").options, option => option.text),
+                    tracks: tracks.map(track => track.label),
+                    visible: tracks.filter(track => track.mode === "showing").map(track => track.cues[0]?.getCueAsHTML().textContent),
+                };
+            }), { options: ["Off", "example.vtt"], tracks: ["example.vtt"], visible: ["Tea & cake <3"] });
+            // Finish an older file read after the viewer has chosen a second track.
+            const active = await page.evaluate(async () => {
+                const input = document.querySelector("#subtitleFile");
+                const choose = (name, delay) => {
+                    const files = new DataTransfer();
+                    const file = new File(["1\n00:00:00,000 --> 00:00:04,000\n" + name], name);
+                    if (delay) file.text = () => delay.then(() => File.prototype.text.call(file));
+                    files.items.add(file);
+                    input.files = files.files;
+                    return input.onchange({ target: input });
+                };
+                let release;
+                const slow = choose("first.srt", new Promise(resolve => { release = resolve; }));
+                await choose("second.srt");
+                release();
+                await slow;
+                const menu = document.querySelector("#subtitleTrack");
+                const latest = menu.selectedOptions[0].text;
+                const pending = choose("third.srt", new Promise(resolve => { release = resolve; }));
+                menu.value = "";
+                menu.dispatchEvent(new Event("change"));
+                release();
+                await pending;
+                return [latest, menu.selectedOptions[0].text];
+            });
+            assert.deepEqual(active, ["second.srt", "Off"], "a slow read must not override the last subtitle choice");
             await row(page, 1).click();
             await current(page, "Two.webm");
             await page.click("#ahead");
@@ -493,7 +584,7 @@ async function playlistFixture(url) {
 
 async function localPlexFixture(url, tcp, legacy = false, crossServer = false, history = false) {
     const timeline = [];
-    let holdStop;
+    let holdStop, holdMatch;
     const roomName = legacy ? "Legacy" : "Local";
     const link = url + "/#room=" + roomName;
     const name = legacy ? "Episode 02 [1080p].webm" : "Episode 02 [1080p].mkv";
@@ -527,6 +618,9 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
                 clientIdentifier: "library", accessToken: "server-secret", connections: [{ uri: server }] }]);
         }
         if (u.origin === server && req.headers()["x-plex-token"] === "server-secret") {
+            if (u.pathname === "/hubs/search") return respond({ MediaContainer: { Metadata: [
+                { title: "Manual search result", ratingKey: "42", type: "movie" },
+            ] } });
             if (history && u.pathname === "/:/timeline") {
                 timeline.push(u.searchParams.get("state"));
                 if (holdStop && timeline.at(-1) === "stopped") await holdStop;
@@ -540,7 +634,10 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
                 let rows = [];
                 if (u.pathname.includes("/2/") && u.searchParams.get("type") === "4") {
                     if (file === name && scenario === "direct") rows = [item(22, name)];
-                    if (file === name && scenario === "ambiguous") rows = [item(22, name), item(23, name)];
+                    if (file === name && scenario === "ambiguous") {
+                        if (holdMatch) await holdMatch;
+                        rows = [item(22, name), item(23, name)];
+                    }
                     if (size === String(bytes.length) && scenario === "renamed") rows = [item(22, "S01E02 [987].webm")];
                 }
                 return respond({ MediaContainer: { totalSize: rows.length, size: rows.length, Metadata: rows } });
@@ -557,14 +654,6 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
         return route.abort();
     });
     try {
-        const disconnectable = page => page.addInitScript(() => {
-            window.WebSocket = class extends WebSocket {
-                constructor(...args) {
-                    super(...args);
-                    window.disconnectRoom = () => this.close();
-                }
-            };
-        });
         if (history) {
             await disconnectable(guest);
             await guest.goto(link);
@@ -1042,7 +1131,24 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await guest.click("#unlink");
             await guest.click("#closePlex");
             await guest.getByRole("button", { name: "Find on Plex" }).click();
-            await guest.click("#linkPlex");
+            let release;
+            holdMatch = new Promise(resolve => { release = resolve; });
+            try {
+                const started = lookups.length;
+                await guest.click("#linkPlex");
+                await until("automatic Plex lookup", () => lookups.slice(started).some(row => row.file === name && row.type === "4"));
+                await guest.fill("#query", "Manual");
+                await guest.press("#query", "Enter");
+                await guest.getByText("Manual search result").waitFor();
+            } finally {
+                release();
+                holdMatch = null;
+            }
+            await guest.waitForFunction(() => document.querySelector("#sourceHint").textContent.includes("Choose the matching version"));
+            assert.deepEqual(await guest.locator("#results button").allTextContents(), ["Manual search result"],
+                "a late automatic lookup replaced a manual Plex search");
+            await guest.click("#closePlex");
+            await guest.getByRole("button", { name: "Find on Plex" }).click();
             await guest.locator("#results button").nth(1).waitFor();
             assert(await guest.locator("#video").isHidden());
             await guest.getByRole("button", { name: /Episode 22/ }).click();
@@ -1113,7 +1219,12 @@ async function plexFixture(url, tcp) {
                 if (req.headers()["x-plex-token"] === "server-secret") {
                     if (u.pathname === "/hubs/search") return respond({ MediaContainer: { Hub: [
                         { Metadata: [{ title: "A movie", ratingKey: "321", type: "movie" },
-                            { title: "The sequel", ratingKey: "456", type: "movie" }] }] } });
+                            { title: "Long season", ratingKey: "455", type: "season" }] }] } });
+                    if (u.pathname === "/library/metadata/455/children") return respond({ MediaContainer: {
+                        Metadata: Array.from({ length: 101 }, (_, index) => ({
+                            title: "Episode " + (index + 1), type: "episode", ratingKey: index === 100 ? "456" : String(1000 + index),
+                        })),
+                    } });
                     if (u.pathname === "/library/metadata/321") return respond({ MediaContainer: { Metadata: [
                         { Media: [{ Part: [{ file: "/private/Example.webm", key: "/library/parts/2/stream.webm", size }] }] }] } });
                     if (u.pathname === "/library/metadata/456") return respond({ MediaContainer: { Metadata: [
@@ -1148,9 +1259,24 @@ async function plexFixture(url, tcp) {
         await until("append preserves Plex identifier", () => shared.files.length === 2);
         assert.deepEqual(shared.sorottePlexPlaylistUris, [reference, null]);
         await page.click("#addPlex");
-        await page.fill("#query", "sequel");
+        await page.fill("#query", "season");
         await page.press("#query", "Enter");
-        await page.getByText("The sequel").click();
+        await page.getByText("Long season").click();
+        const results = page.locator("#results");
+        await results.getByText("Episode 100", { exact: true }).waitFor();
+        const last = results.getByText("Episode 101", { exact: true });
+        const next = results.getByText("Next page", { exact: true });
+        assert.equal(await last.count(), 0);
+        assert.equal(await next.count(), 1, "Plex returned 101 episodes but the final episode is unreachable");
+        await next.click();
+        await last.waitFor();
+        assert.match(await page.innerText("#plexStatus"), /Page 2 of 2/);
+        assert.equal(await next.count(), 0);
+        await results.getByText("Previous page", { exact: true }).click();
+        await results.getByText("Episode 1", { exact: true }).waitFor();
+        await next.click();
+        await last.click();
+        assert.equal(requests.filter(path => path === "/library/metadata/455/children").length, 1);
         await until("append Plex to mixed playlist", () => shared.files.length === 3);
         assert.equal(shared.sorottePlexPlaylistUris[0], reference);
         assert.match(shared.sorottePlexPlaylistUris[2], /^plex:\/\/unitserver\/metadata\/456\?/);
@@ -1254,15 +1380,41 @@ function makeAudio(codec = "eac3", avc = false) {
         "-ac", "2", codec === "ac3" ? ac3 : mkv], { windowsHide: true });
 }
 
+async function retryAudioFixture(url) {
+    const failed = [];
+    for (const asset of ["mediabunny.js", "ac3.js"]) {
+        const page = await newPage();
+        page.setDefaultTimeout(7000);
+        let requests = 0;
+        await page.route("**/" + asset, route => ++requests === 1 ? route.abort() : route.continue());
+        await page.goto(url);
+        for (const attempt of [1, 2]) {
+            await page.fill("#room", "Audio-" + asset + attempt);
+            await page.click("#connect");
+            await page.waitForSelector("#session");
+            await page.setInputFiles("#file", mkv);
+            await page.waitForFunction(() => document.querySelector("#audioStatus").textContent);
+            const status = await page.innerText("#audioStatus");
+            if (attempt === 1) assert.match(status, /browser audio/i);
+            else if (requests !== 2 || !status.includes("E-AC-3")) failed.push({ asset, requests, status });
+            await page.click("#leave");
+        }
+        await page.close();
+    }
+    assert.deepEqual(failed, [], "a failed audio script must not silence the next file");
+}
+
 async function trackFixture(url) {
     const file = path.join(output, "tracks.mkv");
     const sub = path.join(output, "private-captions.srt");
     fs.writeFileSync(sub, "1\n00:00:00,000 --> 00:00:04,000\nPrivate subtitles\n");
     execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-i", video, "-f", "lavfi",
         "-i", "sine=frequency=440:sample_rate=48000", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
-        "-i", sub, "-t", "8", "-map","0:v", "-map","1:a","-map","2:a","-map","3:s",
+        "-i", sub, "-t", "8", "-map","0:v", "-map","1:a","-map","2:a","-map","1:a","-map","3:s","-map","3:s",
         "-c:v","copy","-c:a","eac3","-ac","2","-metadata:s:a:0","language=jpn","-metadata:s:a:1","language=eng",
-        "-metadata:s:s:0","language=eng","-c:s","srt",file], { windowsHide: true });
+        "-metadata:s:a:2","language=eng","-metadata:s:a:2","title=Commentary",
+        "-metadata:s:s:0","language=eng","-metadata:s:s:1","language=eng","-metadata:s:s:1","title=SDH",
+        "-c:s","srt",file], { windowsHide: true });
     const page = await newPage(), sent = [];
     await watchAudio(page);
     page.setDefaultTimeout(7000);
@@ -1278,6 +1430,18 @@ async function trackFixture(url) {
     const showing = () => page.evaluate(() => Array.from(document.querySelector("video").textTracks)
         .filter(t => t.mode === "showing" && t.cues?.[0]?.text === "Private subtitles").length);
     await until("embedded MKV captions", async () => await showing() === 1);
+    await page.selectOption("#audioTrack", "2");
+    await page.selectOption("#subtitleTrack", "2");
+    const original = await page.locator("video").elementHandle();
+    await page.fill("#message", "/select 1");
+    await page.press("#message", "Enter");
+    await original.waitForElementState("hidden");
+    await page.waitForSelector("#audioTrack:enabled");
+    await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length === 3);
+    assert.deepEqual([await page.inputValue("#audioTrack"), await page.inputValue("#subtitleTrack")],
+        ["2", "2"], "restarting the same video keeps commentary and SDH over other English tracks");
+    await until("replayed MKV captions", async () => await showing() === 1);
+    await page.selectOption("#audioTrack", "1");
     await page.setInputFiles("#subtitleFile", sub);
     await page.waitForFunction(() => document.querySelector("#subtitleTrack").selectedOptions[0].textContent.endsWith(".srt"));
     assert.equal(await showing(), 1);
@@ -1285,7 +1449,13 @@ async function trackFixture(url) {
     assert.equal(await showing(), 0);
     const ass = path.join(output, "private-captions.ass");
     execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-i", sub, ass], { windowsHide: true });
+    await page.route("**/subtitles-octopus.js", route => route.abort(), { times: 1 });
     await page.setInputFiles("#subtitleFile", ass);
+    await page.waitForFunction(() => document.querySelector("#notice").textContent.includes("plain text"));
+    assert.equal(await showing(), 1);
+    const retry = await page.inputValue("#subtitleTrack");
+    await page.selectOption("#subtitleTrack", "");
+    await page.selectOption("#subtitleTrack", retry);
     await page.waitForSelector(".libassjs-canvas-parent canvas", { state:"attached" });
     await page.click("#toggle:enabled");
     const hasStyledCaption = () => {
@@ -1316,6 +1486,35 @@ async function trackFixture(url) {
     await page.waitForFunction(() => Math.abs(window.tone() - 880) < 25);
     await page.selectOption("#audioTrack", "0");
     await page.waitForFunction(() => Math.abs(window.tone() - 440) < 25);
+    // A browser may reject a new audio context or lose its output after
+    // decoding starts. Playback observations and a later retry must still work.
+    const audioErrors = [];
+    page.on("pageerror", error => audioErrors.push(error.message));
+    await page.evaluate(() => {
+        const Context = window.AudioContext;
+        window.AudioContext = class extends Context {
+            constructor() {
+                window.AudioContext = Context;
+                throw new DOMException("No audio output", "NotSupportedError");
+            }
+        };
+    });
+    await page.selectOption("#audioTrack", "1");
+    await page.waitForFunction(() => /browser audio/i.test(document.querySelector("#audioStatus").textContent));
+    await page.locator("video").dispatchEvent("ratechange");
+    await page.evaluate(() => {
+        const create = AudioContext.prototype.createBufferSource;
+        AudioContext.prototype.createBufferSource = function () {
+            AudioContext.prototype.createBufferSource = create;
+            throw new DOMException("Output lost", "InvalidStateError");
+        };
+    });
+    await page.selectOption("#audioTrack", "2");
+    await page.waitForFunction(() => /couldn.t decode/i.test(document.querySelector("#audioStatus").textContent));
+    assert.deepEqual([audioErrors, await page.inputValue("#audioTrack"), await page.locator("video").evaluate(v => v.muted)],
+        [[], "0", false], "audio fallback should release the decoder and show the actual track");
+    await page.selectOption("#audioTrack", "1");
+    await page.waitForFunction(() => Math.abs(window.tone() - 880) < 25);
     // A one-object PGS display set followed by a clear frame.
     const packets = [
         [0x16, 1,64,0,180,16,0,0,128,0,0,1,0,0,0,0,0,8,0,8],
@@ -1345,7 +1544,35 @@ async function trackFixture(url) {
     });
     await page.selectOption("#subtitleTrack", "");
     assert.equal(await page.locator("canvas.pgs").count(), 0);
+    await page.selectOption("#audioTrack", "2");
+    await page.selectOption("#subtitleTrack", "2");
+    await page.setInputFiles("#file", { name: "Another.mkv", mimeType: "video/x-matroska", buffer: fs.readFileSync(file) });
+    await page.waitForSelector("#audioTrack:enabled");
+    await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length === 3);
+    assert.deepEqual([await page.inputValue("#audioTrack"), await page.inputValue("#subtitleTrack")],
+        ["1", "1"], "another copy inherits only the preferred languages");
     assert(!/private-captions|Private subtitles/.test(sent.join("")));
+
+    // Enable captions after a seek, with more than ten seconds of other clusters
+    // between the start of a long credit and the playhead.
+    const credits = path.join(output, "credits.mkv");
+    fs.writeFileSync(sub, "1\n00:00:00,000 --> 00:00:24,000\nLong credit\n\n2\n00:00:25,000 --> 00:00:27,000\nNext line\n");
+    execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-f", "lavfi",
+        "-i", "color=size=160x90:rate=5:duration=28", "-i", sub, "-c:v", "libvpx", "-deadline", "realtime",
+        "-g", "5", "-c:s", "srt", "-cluster_time_limit", "1000", credits], { windowsHide: true });
+    await page.setInputFiles("#file", credits);
+    await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length === 2 &&
+        document.querySelector("video").duration >= 27);
+    assert.equal(await page.inputValue("#subtitleTrack"), "");
+    await page.fill("#message", "/seek 18");
+    await page.press("#message", "Enter");
+    await page.waitForFunction(() => Math.abs(document.querySelector("video").currentTime - 18) < 1);
+    await page.selectOption("#subtitleTrack", "1");
+    await page.waitForFunction(() => Array.from(document.querySelector("video").textTracks)
+        .some(t => t.mode === "showing" && Array.from(t.cues || []).some(c => c.text === "Next line")));
+    assert.deepEqual(await page.locator("video").evaluate(v => Array.from(v.textTracks)
+        .filter(t => t.mode === "showing").flatMap(t => Array.from(t.activeCues || [], c => c.text))),
+        ["Long credit"], "switching on MKV subtitles after a seek lost the active cue");
     await page.close();
     console.log("Alternate audio, embedded and private external subtitles passed.");
 }
@@ -1379,6 +1606,246 @@ async function audioFixture(url, label = "E-AC-3") {
     console.log(label, "signal, mute, seek, pause and return to native sound passed.");
 }
 
+function disconnectable(page) {
+    return page.addInitScript(() => {
+        window.WebSocket = class extends WebSocket {
+            constructor(...args) {
+                super(...args);
+                window.disconnectRoom = () => this.close();
+            }
+        };
+    });
+}
+
+async function checkScrubRelease(page) {
+    try {
+        await page.setInputFiles("#file", video);
+        // Releasing back at the original position may produce input without change.
+        const seekbar = page.locator("#position");
+        await page.waitForFunction(() => document.querySelector("#position:enabled")?.max > 49);
+        const rect = await seekbar.boundingBox();
+        const point = fraction => page.mouse.move(rect.x + rect.width * fraction, rect.y + rect.height / 2);
+        await point(0.005);
+        await page.mouse.down();
+        await point(0.7);
+        assert(Number(await seekbar.inputValue()) > 28);
+        await point(0.005);
+        await page.mouse.up();
+        assert.equal(Number(await seekbar.inputValue()), 0);
+        await page.click("#ahead");
+        await page.waitForFunction(() => Math.abs(document.querySelector("video").currentTime - 10) < 1);
+        await until("slider to follow playback after a drag returns to zero", async () =>
+            Number(await seekbar.inputValue()) === 10, 2500);
+        await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        await page.waitForFunction(() => Math.abs(document.querySelector("video").currentTime - 25) < 1);
+    } finally {
+        await page.close();
+    }
+}
+
+async function checkBufferingReports(host) {
+    await until("only the host remains", async () => await host.locator("#people li").count() === 1);
+    await host.click("#settingsButton");
+    await host.selectOption("#buffering", "pauseAnyEligible");
+    await host.click("#preferences .primary");
+    const reports = [];
+    host.sockets[0].on("framesent", ({ payload }) => {
+        const report = JSON.parse(payload).State?.sorottePlaybackBarrierV1?.transport;
+        if (report) reports.push(report);
+    });
+    await host.setInputFiles("#file", video);
+    await until("active room buffering policy", () => reports.some(r => !r.buffering));
+    await host.click("#ready");
+    await host.waitForSelector('#ready[aria-pressed="true"]');
+    await host.click("#toggle");
+    await host.waitForFunction(() => document.querySelector("video").currentTime > 0.5);
+    // A background tab can go a full second between polls. Check both
+    // edges before the next timer has a chance to run.
+    const transitions = await host.evaluate(() => {
+        const player = document.querySelector("video");
+        const send = WebSocket.prototype.send;
+        const states = [];
+        WebSocket.prototype.send = function (data) {
+            const report = JSON.parse(data).State?.sorottePlaybackBarrierV1?.transport;
+            if (report) states.push(report.buffering);
+            return send.call(this, data);
+        };
+        try {
+            player.dispatchEvent(new Event("waiting"));
+            player.dispatchEvent(new Event("playing"));
+            return states;
+        } finally {
+            WebSocket.prototype.send = send;
+        }
+    });
+    assert.deepEqual(transitions, [true, false], "a recovered viewer must not leave a stale room pause pending");
+
+    // A late waiting notification can arrive after the decoder has
+    // recovered, without another canplay or playing event to clear it.
+    await until("previous buffering report cleared", () =>
+        reports.some(r => r.buffering) && reports.at(-1)?.buffering === false);
+    reports.length = 0;
+    const pauses = [];
+    host.sockets[0].on("framereceived", ({ payload }) => {
+        const state = JSON.parse(payload).State?.playstate;
+        if (state?.paused) pauses.push(state);
+    });
+    const from = await host.evaluate(() => {
+        const v = document.querySelector("video");
+        v.dispatchEvent(new Event("waiting"));
+        return v.currentTime;
+    });
+    await host.waitForFunction(from => {
+        const v = document.querySelector("video");
+        return v.paused || v.currentTime > from + 1.5;
+    }, from);
+    assert.equal(await host.evaluate(() => document.querySelector("video").paused), false);
+    assert.deepEqual(pauses, [], "advancing video must not trigger a room pause");
+    assert(reports.some(r => r.buffering) && reports.at(-1)?.buffering === false,
+        "a fresh advancing sample clears a stale wait");
+}
+
+async function lagGuest(guest) {
+    assert(await guest.isDisabled("#position") && await guest.isDisabled("#ahead"));
+    // Simulate a lagging decoder whose seekable window hasn't returned
+    // when playback resumes. The normal room controls must stay locked.
+    await guest.evaluate(async () => {
+        const v = document.querySelector("video");
+        const landed = new Promise(resolve => v.addEventListener("seeked", resolve, { once: true }));
+        v.currentTime -= 1.6;
+        await landed;
+        Object.defineProperty(v, "seekable", { configurable: true, value: { length: 0 } });
+        v.dispatchEvent(new Event("waiting"));
+        v.dispatchEvent(new Event("playing"));
+    });
+    await guest.waitForSelector("#localRecovery");
+    assert(await guest.isHidden("#rejoinPlayback"));
+    await guest.evaluate(() => { delete document.querySelector("video").seekable; });
+    await guest.waitForSelector("#rejoinPlayback:enabled");
+}
+
+async function checkGuestRecovery(host, guest) {
+    const controls = [];
+    guest.sockets[0].on("framesent", ({ payload }) => {
+        const state = JSON.parse(payload).State?.playstate;
+        if (state) controls.push(state);
+    });
+    await guest.click("#settingsButton");
+    await guest.selectOption("#recovery", "closest");
+    await guest.fill("#offset", "0.5");
+    await guest.click("#preferences .primary");
+    await guest.setInputFiles("#file", video);
+    await guest.waitForFunction(() => document.querySelector("video").currentTime > 3);
+    await lagGuest(guest);
+    await guest.screenshot({ path: path.join(output, "viewer-recovery.png") });
+    await guest.click("#rejoinPlayback");
+    const time = p => p.evaluate(() => document.querySelector("video").currentTime);
+    // Host offset is +0.125 s, viewer offset is +0.5 s.
+    await until("guest follows the room with its own offset", async () =>
+        Math.abs(await time(guest) - await time(host) - (0.5 - 0.125)) < 0.2);
+    await guest.waitForSelector("#localRecovery", { state: "hidden" });
+    assert(await guest.isDisabled("#position") && await guest.isDisabled("#toggle"));
+
+    // A controller's rewind can put this viewer before their first
+    // frame. Waiting at zero is then correct for their personal offset.
+    await guest.click("#settingsButton");
+    await guest.fill("#offset", "-3");
+    await guest.click("#preferences .primary");
+    await until("viewer playing with a negative offset", async () =>
+        await time(guest) > 2 && Math.abs(await time(host) - await time(guest) - 3.125) < 0.2);
+    await lagGuest(guest);
+    await host.click("#back");
+    await guest.waitForFunction(() => {
+        const v = document.querySelector("video");
+        return v.paused && !v.seeking && v.currentTime === 0 &&
+            document.querySelector("#status").textContent === "Waiting for offset";
+    });
+    assert(await guest.isHidden("#localRecovery"), "a correct first-frame hold clears the old warning");
+    await guest.screenshot({ path: path.join(output, "viewer-offset-hold.png") });
+    await guest.waitForFunction(() => document.querySelector("video").currentTime > 0.25);
+    assert(await guest.isHidden("#localRecovery") && await guest.isDisabled("#position"));
+    assert.deepEqual(controls, [], "rejoining must never send room playback commands");
+}
+
+async function sharedSettingsFixture(url) {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    try {
+        await guard(context);
+        const first = await context.newPage(), other = await context.newPage();
+        context.setDefaultTimeout(6000);
+        await disconnectable(first);
+        await first.goto(url + "/#room=OldTab");
+        await first.click("#settingsButton");
+        await first.check("#history");
+        await first.click("#preferences .primary");
+        await first.click("#connect");
+        await first.waitForSelector("#session");
+        await first.setInputFiles("#file", video);
+        await first.waitForSelector("#mute");
+        const levels = () => first.evaluate(() => [
+            document.querySelector("#volume").valueAsNumber, document.querySelector("video").volume,
+        ]);
+        const initialLevels = await levels();
+        await first.fill("#volume", "0.25");
+        assert.deepEqual(await levels(), [0.25, 0.25]);
+
+        await first.click("#settingsButton");
+        await first.fill("#seekStep", "12");
+        await first.waitForFunction(() => {
+            const video = document.querySelector("video");
+            return video.paused && !video.seeking && video.readyState >= 2;
+        });
+        const sought = await first.locator("#preferences").evaluate(form => {
+            form.requestSubmit();
+            return document.querySelector("video").seeking;
+        });
+        assert.equal(sought, false, "changing the skip interval must not seek the current video");
+
+        await other.goto(url);
+        await other.click("#settingsButton");
+        assert(await other.isChecked("#history"));
+        await other.uncheck("#history");
+        await other.click("#preferences .primary");
+
+        const stored = () => other.evaluate(() => JSON.parse(localStorage.getItem("sorotte.playback")));
+        assert.equal((await stored()).history, false);
+        await first.click("#mute");
+        const afterMute = (await stored()).history;
+        await other.click("#settingsButton");
+        await other.selectOption("#namePrivacy", "DoNotSend");
+        await other.click("#preferences .primary");
+        assert.equal((await stored()).namePrivacy, "DoNotSend");
+        await first.fill("#message", "/offset 2");
+        await first.press("#message", "Enter");
+        await first.waitForFunction(() => Math.abs(document.querySelector("video").currentTime - 2) < 0.3);
+        const afterOffset = (await stored()).namePrivacy;
+        await first.click("#settingsButton");
+        await first.fill("#seekStep", "13");
+        await first.evaluate(() => window.disconnectRoom());
+        await first.waitForSelector("#connection.offline");
+        await first.waitForSelector("#connection:not(.offline)");
+        assert.equal(await first.inputValue("#seekStep"), "13", "reconnecting discarded the open settings draft");
+        assert.equal(await first.innerText("#ahead"), "+12s", "reconnecting applied an unsaved draft");
+        assert.equal((await stored()).seekStep, "12");
+        await other.click("#settingsButton");
+        await other.selectOption("#sizePrivacy", "DoNotSend");
+        await other.click("#preferences .primary");
+        assert.equal((await stored()).sizePrivacy, "DoNotSend");
+        await first.click("#preferences .primary");
+        const saved = await stored();
+        assert.deepEqual([afterMute, afterOffset, saved.sizePrivacy], [false, "DoNotSend", "DoNotSend"],
+            "an older tab must not undo newer privacy choices");
+        assert.deepEqual([saved.history, saved.namePrivacy], [false, "DoNotSend"]);
+        assert.deepEqual([saved.muted, saved.offset, saved.seekStep], [true, "2", "13"]);
+        await first.reload();
+        await first.waitForSelector("#session");
+        await first.setInputFiles("#file", video);
+        await first.waitForSelector("#mute");
+        assert.deepEqual([initialLevels, saved.volume, await levels()], [[1, 1], 0.25, [0.25, 0.25]],
+            "the slider must reflect actual volume on first use and after reloading while muted");
+    } finally { await context.close(); }
+}
+
 async function savedFolderFixture(url, context) {
     const page = await context.newPage();
     page.setDefaultTimeout(6000);
@@ -1404,6 +1871,36 @@ async function savedFolderFixture(url, context) {
     await page.locator("#folders").getByText("1 video").waitFor();
     await page.click("#addFolder");
     await page.locator("#folders li").nth(1).getByText("1 video").waitFor();
+    // An existing file handle can return a different size between lookups,
+    // for example when a download finishes without changing the filename.
+    const matches = await page.evaluate(async () => {
+        const { indexFile, localMatch } = await import("/folders.js");
+        const { roomVideo } = await import("/plex-match.js");
+        const dir = await navigator.storage.getDirectory();
+        const root = { name: "Downloads", index: new Map() };
+        const key = "plex://home/metadata/42?file=Episode.mkv&size=1200321&duration=123250";
+        const target = roomVideo({ name: "Episode", key, plex: key }, []);
+        async function resize(handle, length) {
+            const writer = await handle.createWritable();
+            await writer.truncate(length);
+            await writer.close();
+        }
+        const a = await dir.getFileHandle("A.mkv", { create: true });
+        const b = await dir.getFileHandle("B.mkv", { create: true });
+        indexFile(root.index, a);
+        indexFile(root.index, b);
+        async function match() {
+            const result = await localMatch(target, [root], undefined, () => 123250);
+            return result.ambiguous ? "ambiguous" : result.copy?.name;
+        }
+        await resize(a, target.size);
+        const first = await match();
+        await resize(b, target.size);
+        const both = await match();
+        await resize(a, 0);
+        return [first, both, await match()];
+    });
+    assert.deepEqual(matches, ["A.mkv", "ambiguous", "B.mkv"]);
     // Simulate a restored directory that needs the user's permission again.
     await page.addInitScript(() => {
         const query = FileSystemHandle.prototype.queryPermission;
@@ -1425,9 +1922,47 @@ async function savedFolderFixture(url, context) {
         const root = await navigator.storage.getDirectory();
         const shows = await root.getDirectoryHandle("Shows");
         await shows.getFileHandle("Two.webm", { create: true });
+        const unavailable = await shows.getDirectoryHandle("Offline", { create: true });
+        await unavailable.getFileHandle("Three.webm", { create: true });
+        const values = FileSystemDirectoryHandle.prototype.values;
+        FileSystemDirectoryHandle.prototype.values = function () {
+            if (this.name === "Offline") {
+                FileSystemDirectoryHandle.prototype.values = values;
+                throw new DOMException("Unavailable", "NotReadableError");
+            }
+            return values.call(this);
+        };
     });
     await page.getByRole("button", { name: "Rescan" }).click();
-    await page.locator("#folders").getByText("2 videos").waitFor();
+    await page.getByRole("button", { name: "Rescan" }).waitFor();
+    assert.match(await folders.first().innerText(), /2 videos.*incomplete/i,
+        "one offline subfolder must not hide the readable videos");
+    await page.getByRole("button", { name: "Rescan" }).click();
+    await page.locator("#folders").getByText("3 videos · Saved", { exact: true }).waitFor();
+    await page.click("#closeSources");
+    await page.fill("#name", "Folder viewer");
+    await page.fill("#room", "Folder recovery");
+    await page.click("#connect");
+    await page.click("#openImport");
+    await page.setInputFiles("#listFile", { name: "episodes.txt", mimeType: "text/plain",
+        buffer: Buffer.from("Two.webm\n") });
+    await page.click("#closeList");
+    await page.locator("#notice").filter({ hasText: "could not play" }).waitFor();
+    assert(await page.isVisible("#retryMatch"), "failed automatic copy must offer another lookup");
+    // Repair the same file in place. A retry must fetch a fresh File.
+    await page.evaluate(async data => {
+        const root = await navigator.storage.getDirectory();
+        const shows = await root.getDirectoryHandle("Shows");
+        const file = await shows.getFileHandle("Two.webm");
+        const writer = await file.createWritable();
+        await writer.write(Uint8Array.from(atob(data), c => c.charCodeAt(0)));
+        await writer.close();
+    }, fs.readFileSync(video, "base64"));
+    await page.click("#retryMatch");
+    await page.waitForSelector("#toggle:enabled");
+    assert.equal(await page.innerText("#title"), "Two.webm");
+    await page.click("#leave");
+    await page.click("#manageSources");
     await page.getByRole("button", { name: "Remove" }).click();
     await page.locator("#folders li").waitFor({ state: "detached" });
     await page.reload();
@@ -1561,7 +2096,7 @@ async function desktopServerFixture(tcp) {
 }
 
 async function run() {
-    if (!live && !["folders", "plex-login", "auth", "youtube-web"].includes(scenario)) {
+    if (!live && !["plex-login", "auth", "youtube-web"].includes(scenario)) {
         execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i",
             "testsrc2=size=320x180:rate=20", "-t", "50", "-c:v", "libvpx", "-deadline", "realtime",
             "-g", "20", "-an", video], { windowsHide: true });
@@ -1635,6 +2170,7 @@ async function run() {
         }),
         auth: authFixture,
         controls: async () => {
+            await sharedSettingsFixture(url);
             async function join(name, room, width) {
                 const page = await newPage({ viewport: { width, height: 850 } });
                 const sockets = [];
@@ -1647,8 +2183,31 @@ async function run() {
                 await page.waitForSelector("#session");
                 return page;
             }
+            await checkScrubRelease(await join("Scrubber", "Scrub", 1200));
             const base = "Film 20:00" + "\u{1f39e}".repeat(11);
-            const long = await join("Host", base + "b", 1200);
+            const fullName = "\u{1f39e}".repeat(16);
+            const fullMessage = "\u{1f39e}".repeat(150);
+            const long = await join(fullName, base + "b", 1200);
+            await long.fill("#message", fullMessage);
+            assert.deepEqual([
+                [...await long.inputValue("#name")].length,
+                [...await long.inputValue("#message")].length,
+            ], [16, 150], "name and chat limits count Unicode characters");
+            await long.locator("#people").getByText(fullName).waitFor();
+            await long.press("#message", "Enter");
+            await long.getByText(fullMessage).waitFor();
+            const tooLong = "x".repeat(151);
+            await long.fill("#message", tooLong);
+            await long.press("#message", "Enter");
+            await long.locator("#notice").getByText(/150 characters/).waitFor();
+            assert.equal(await long.inputValue("#message"), tooLong);
+            for (const alias of ["/chat", "/ch"]) {
+                const draft = alias + " " + tooLong;
+                await long.fill("#message", draft);
+                await long.press("#message", "Enter");
+                assert.equal(await long.inputValue("#message"), draft, "preserve an overlong chat command");
+                await long.locator("#notice").getByText(/150 characters/).waitFor();
+            }
             await long.click("#roomsButton");
             await long.fill("#controllerPassword", "AB-123-456");
             await long.click("#controlSubmit");
@@ -1656,12 +2215,27 @@ async function run() {
             assert.equal(await long.innerText("#roomTitle"), base + "b");
             await long.close();
             const host = await join("Host", base, 1200);
+            for (const [draft, reason] of [["/delete 0", /playlist/i], ["/queue", /YouTube/], ["/select 5", /playlist/i]]) {
+                await host.fill("#message", draft);
+                await host.press("#message", "Enter");
+                assert.equal(await host.inputValue("#message"), draft, "keep invalid playlist commands editable");
+                assert.match(await host.innerText("#notice"), reason);
+            }
+            await host.fill("#message", "/offset 0.125");
+            await host.press("#message", "Enter");
+            await host.locator("#notice").getByText(/Personal offset 0.125/).waitFor();
             await host.click("#settingsButton");
+            assert.equal(await host.inputValue("#offset"), "0.125");
+            assert(await host.locator("#preferences").evaluate(form => form.checkValidity()),
+                "a chat offset must leave unrelated settings editable");
             assert.equal(await host.isChecked("#history"), false);
             await host.fill("#seekStep", "23");
             await host.fill("#forwardAt", "6");
             await host.click("#preferences .primary");
             assert.equal(await host.innerText("#ahead"), "+23s");
+            await host.click("#settingsButton");
+            assert.equal(await host.inputValue("#offset"), "0.125");
+            await host.click("#closeSettings");
             await host.click("#roomsButton");
             await host.fill("#controllerPassword", "AB-123-456");
             await host.click("#controlSubmit");
@@ -1669,6 +2243,36 @@ async function run() {
             await host.locator("#people").getByText(/Host .*Controller/).waitFor();
             const name = await host.innerText("#roomTitle");
             assert(!host.url().includes("AB-123-456"));
+            // A controller has no password form. A room error must still
+            // be visible, including when submitted outside the dialog.
+            const destination = "x".repeat(36);
+            await host.fill("#message", "/room " + destination);
+            await host.press("#message", "Enter");
+            const draft = await host.inputValue("#message");
+            const notice = await host.innerText("#notice");
+            await host.click("#roomsButton");
+            assert(await host.isHidden("#controllerForm"));
+            await host.fill("#switchName", destination);
+            await host.click("#switchForm button");
+            const reason = /35 characters/;
+            assert.deepEqual({
+                dialog: reason.test(await host.innerText("#roomsDialog")),
+                chat: reason.test(notice),
+                editable: draft === "/room " + destination,
+            }, { dialog: true, chat: true, editable: true });
+            await host.click("#closeRooms");
+            assert.equal(await host.innerText("#roomTitle"), name);
+            // Opening another invite in the same tab may only change the
+            // fragment. The connected room still owns the invite button.
+            const joinedUrl = host.url();
+            await host.evaluate(() => {
+                navigator.clipboard.writeText = async text => { window.copiedInvite = text; };
+                location.hash = "room=Elsewhere&server=old&password=AB-123-456";
+            });
+            assert.equal(await host.innerText("#roomTitle"), name);
+            await host.click("#invite");
+            assert.equal(await host.evaluate(() => window.copiedInvite), joinedUrl);
+            assert.equal(host.url(), joinedUrl);
             const guest = await join("Friend", name, 480);
             await guest.click("button[data-panel=members]");
             await guest.locator("#people").getByText(/Host .*Controller/).waitFor();
@@ -1694,6 +2298,10 @@ async function run() {
             assert.equal(guest.sockets.length, 1);
             assert.equal(host.sockets.length, 1);
             await guest.close();
+            await checkBufferingReports(host);
+            const viewer = await join("Viewer", name, 480);
+            await checkGuestRecovery(host, viewer);
+            await viewer.close();
             await host.close();
         },
         "youtube-web": () => require("./web-youtube.cjs").browserFixture(url, newPage, until),
@@ -1701,7 +2309,7 @@ async function run() {
             makeAudio("ac3");
             await audioFixture(url, "AC-3");
         },
-        audio: async () => { await audioFixture(url); await trackFixture(url); },
+        audio: async () => { await audioFixture(url); await trackFixture(url); await retryAudioFixture(url); },
         history: () => localPlexFixture(url, tcp, false, false, true),
         "local-plex": () => localPlexFixture(url, tcp),
         "cross-plex": () => localPlexFixture(url, tcp, false, true),
@@ -1779,13 +2387,18 @@ async function roomFixture(url, web, tcp) {
     await bob.fill("#message", "Hello <b>room</b>");
     await bob.press("#message", "Enter");
     await alice.getByText("Hello <b>room</b>").waitFor();
-    await alice.click("#toggle");
+    await alice.evaluate(() => document.activeElement.blur());
+    await alice.keyboard.down("Space");
     const time = page => page.evaluate(() => document.querySelector("video").currentTime);
     const paused = page => page.evaluate(() => document.querySelector("video").paused);
     await until("browser play", async () => (await time(bob)) > 0.3);
+    // A key repeat can arrive after the first toggle has reached both tabs.
+    await alice.keyboard.down("Space");
+    await alice.keyboard.up("Space");
     await bob.click("#ahead");
     await until("browser seek", async () => (await time(alice)) > 10);
-    await alice.click("#toggle");
+    assert.equal(room.paused, false, "holding Space should play once without pausing again");
+    await alice.keyboard.press("Space");
     await until("browser pause", async () => await paused(alice) && await paused(bob));
     assert(Math.abs(await time(alice) - await time(bob)) < 0.5);
     console.log("Guest invite, roster, readiness, chat, browser play, seek and pause passed.");

@@ -194,7 +194,10 @@ fn gui_persisted_config_runtime_owner_publishes_cached_plex_uri_for_existing_m3u
             title: "Episode 1".to_owned(),
             media_type: PlexMediaType::Episode,
             duration_millis: Some(90_000),
-            file_identity: Default::default(),
+            file_identity: serde_json::from_value(
+                serde_json::json!({"size_bytes": metadata.len()}),
+            )
+            .unwrap(),
         },
     );
     cache
@@ -227,6 +230,24 @@ fn gui_persisted_config_runtime_owner_publishes_cached_plex_uri_for_existing_m3u
         dispatch.items[0].local_origin.as_deref(),
         Some(media_path.to_string_lossy().as_ref())
     );
+
+    // Replacing the bytes at a known path invalidates that item's Plex ID.
+    std::fs::write(&media_path, b"a different episode at the same path").unwrap();
+    let mut published = Vec::new();
+    for path in [&media_path, &playlist_path] {
+        let replacement = owner
+            .shared_playlist_open_dispatch_for_selected_paths_impl(
+                &runtime_state_for_shell(&state),
+                vec![path.to_string_lossy().into_owned()],
+            )
+            .unwrap();
+        assert_eq!(
+            replacement.items[0].local_origin.as_deref(),
+            Some(media_path.to_string_lossy().as_ref())
+        );
+        published.extend(replacement.playlist_entries());
+    }
+    assert_eq!(published, ["episode1.mkv", "episode1.mkv"]);
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -332,33 +353,59 @@ fn gui_persisted_config_runtime_owner_toolbar_import_reports_unreadable_playlist
 }
 
 #[test]
-fn gui_persisted_config_runtime_owner_treats_local_hls_m3u8_as_one_media_target() {
-    let root = test_temp_root("shared-playlist-hls-format");
-    let manifest_path = root.join("live.m3u8");
+fn text_playlist_import_declines_a_streaming_manifest() {
+    let root = test_temp_root("shared-playlist-hls-text");
+    let path = root.join("live.txt");
     std::fs::write(
-        &manifest_path,
-        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nsegment-1.ts\n#EXT-X-ENDLIST\n",
+        &path,
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nsegment-1.ts\n",
     )
-    .expect("HLS manifest fixture should be written");
-    let manifest_path = manifest_path.to_string_lossy().into_owned();
-    let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
-    let state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings::default());
-
-    let dispatch = owner
-        .shared_playlist_open_dispatch_for_selected_paths_impl(
-            &runtime_state_for_shell(&state),
-            vec![manifest_path.clone()],
-        )
-        .expect("HLS manifest should be dispatched as media");
-
-    assert!(!dispatch.imported_from_file);
-    assert_eq!(dispatch.playlist_entries(), vec!["live.m3u8".to_owned()]);
-    assert_eq!(dispatch.items.len(), 1);
-    assert_eq!(dispatch.items[0].published_entry, "live.m3u8");
-    assert_eq!(
-        dispatch.items[0].local_origin.as_deref(),
-        Some(manifest_path.as_str())
+    .unwrap();
+    let result =
+        GuiPersistedConfigRuntimeOwner::shared_playlist_open_dispatch_for_paths_impl(vec![
+            path.to_string_lossy().into_owned(),
+        ]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        result.is_err(),
+        "a streaming manifest must not queue its segments"
     );
+}
+
+#[test]
+fn gui_persisted_config_runtime_owner_treats_local_hls_as_one_media_target() {
+    let root = test_temp_root("shared-playlist-hls-format");
+    for name in ["live.m3u8", "live.m3u"] {
+        let manifest_path = root.join(name);
+        std::fs::write(
+            &manifest_path,
+            "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nsegment-1.ts\n#EXT-X-ENDLIST\n",
+        )
+        .expect("HLS manifest fixture should be written");
+        let manifest_path = manifest_path.to_string_lossy().into_owned();
+        let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
+        let state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings::default());
+
+        let dispatch = owner
+            .shared_playlist_open_dispatch_for_selected_paths_impl(
+                &runtime_state_for_shell(&state),
+                vec![manifest_path.clone()],
+            )
+            .expect("HLS manifest should be dispatched as media");
+
+        assert!(
+            !dispatch.imported_from_file,
+            "{name} published {:?}",
+            dispatch.playlist_entries()
+        );
+        assert_eq!(dispatch.playlist_entries(), vec![name.to_owned()]);
+        assert_eq!(dispatch.items.len(), 1);
+        assert_eq!(dispatch.items[0].published_entry, name);
+        assert_eq!(
+            dispatch.items[0].local_origin.as_deref(),
+            Some(manifest_path.as_str())
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&root);
 }

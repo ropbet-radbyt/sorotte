@@ -1,14 +1,9 @@
 import { createTracks } from "./tracks.js";
+import { mediaScript } from "./core.js";
 
 // The video remains the clock for every alternate audio track.
-const script = src => new Promise((resolve, reject) => {
-    const tag = document.createElement("script");
-    tag.src = src;
-    tag.onload = resolve;
-    tag.onerror = reject;
-    document.head.append(tag);
-});
-let demuxer, decoder;
+const loadDemuxer = mediaScript("/mediabunny.js");
+const loadDecoder = mediaScript("/ac3.js", () => window.MediabunnyAc3.registerAc3Decoder());
 
 function native(video, codec) {
     return video.canPlayType('audio/mp4; codecs="' + codec + '"') !== "";
@@ -56,10 +51,13 @@ export function createSound(report) {
         input = null;
     }
 
-    function failed(current) {
+    function failed(current, message = "Couldn’t decode the audio here. Try Edge or another copy.") {
         if (video !== current) return;
+        // Setup can fail after the sink exists but before the audio context
+        // is ready. Release both before the next playback observation.
         nativeSound();
-        report("Couldn’t decode the audio here. Try Edge or another copy.");
+        tracks.resetAudio();
+        report(message);
     }
 
     async function schedule(anchor) {
@@ -101,7 +99,7 @@ export function createSound(report) {
     }
 
     async function prepare(current, copy) {
-        await (demuxer ??= script("/mediabunny.js"));
+        await loadDemuxer();
         if (video !== current) return;
         const mb = window.Mediabunny;
         mb.Logging.level = mb.LogLevel.Silent;
@@ -124,7 +122,7 @@ export function createSound(report) {
         }));
         if (video !== current || active !== input || !audio.length) return;
         const initial = Math.max(0, audio.indexOf(primary));
-        tracks.audio(entries, initial, async index => {
+        tracks.audio(copy, entries, initial, async index => {
             const token = ++selection;
             nativeSound();
             const { track, codec, fallback } = entries[index];
@@ -132,14 +130,13 @@ export function createSound(report) {
             try {
                 if (codec === "ac3" || codec === "eac3") {
                     globalThis[Symbol.for("@mediabunny/ac3:workerUrl")] = "/ac3.worker.js";
-                    await (decoder ??= script("/ac3.js").then(() => window.MediabunnyAc3.registerAc3Decoder()));
+                    await loadDecoder();
                 }
                 if (!await track.canDecode()) throw Error();
                 if (selection === token) decode(track, codec);
             } catch {
                 if (selection === token) {
-                    report("This audio track could not be decoded. Using browser audio.");
-                    tracks.resetAudio();
+                    failed(current, "This audio track could not be decoded. Using browser audio.");
                 }
             }
         });
@@ -176,6 +173,7 @@ export function createSound(report) {
         enable() { context?.resume().catch(() => report("Click to resume audio.", true)); },
         get muted() { return muted; },
         set muted(value) { muted = value; levels(); },
+        get volume() { return volume; },
         set volume(value) { volume = value; levels(); },
     };
 }

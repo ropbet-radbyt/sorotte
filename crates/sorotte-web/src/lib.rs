@@ -65,6 +65,7 @@ impl browser::Browser {
             // discrete rates. Settle on playability, then recover by seeking.
             config.seek_preparation_minimum_headroom_seconds = 0.0;
             config.recovery_policy = RecoveryPolicy::StayClosest;
+            config.maximum_catchup_rate = 1.0;
             // Use the coordinator's normal seek tolerance for its one
             // post-buffer alignment. Keep ordinary drift corrections less
             // sensitive so jitter cannot trigger a stream of embed seeks.
@@ -334,8 +335,13 @@ pub extern "C" fn failed(id: u64, now: f64) {
 mod tests {
     use super::*;
     fn reset(streaming: bool, youtube: bool) {
+        reset_with_recovery(streaming, youtube, None);
+    }
+
+    fn reset_with_recovery(streaming: bool, youtube: bool, recovery: Option<RecoveryPolicy>) {
         BROWSER.with_borrow_mut(|app| {
             *app = browser::Browser::default();
+            app.recovery = recovery;
             app.runtime
                 .session_mut()
                 .initialize_local_identity("A".into(), "Room".into());
@@ -405,6 +411,116 @@ mod tests {
         sample(0.1, 20., 1, 1., 0, 1.);
         drain();
         assert!(can_correct());
+    }
+
+    #[test]
+    fn interleaved_room_and_browser_samples_cannot_keep_a_caught_up_player_accelerated() {
+        reset(true, false);
+        room(0., 10., false, false);
+        sample(0., 10., 0, 1., 1, 10.);
+        sample(0.2, 10.2, 0, 1., 1, 10.);
+        drain();
+        sample(0.3, 10.3, 4, 1., 1, 0.);
+        sample(1.6, 10.3, 0, 1., 2, 12.);
+        sample(1.7, 10.4, 0, 1., 2, 12.);
+        assert!(drain().contains(&(4, 1.05)));
+        // The 100 ms poll can run just before an incoming room clock.
+        // Both callbacks sample a continuously moving decoder.
+        for tick in 18..=400 {
+            let now = f64::from(tick) / 10.;
+            let local = 10.4 + (now - 1.7) * 1.05;
+            sample(now, local, 0, 1.05, 2, 12.);
+            if tick % 10 == 0 {
+                room(now + 0.004, 10. + now + 0.004, false, false);
+                sample(now + 0.004, local + 0.0042, 0, 1.05, 2, 12.);
+            }
+            let actions = drain();
+            assert!(!actions.iter().any(|a| matches!(a.0, 3 | 5)));
+            if actions.contains(&(4, 1.)) {
+                assert!(local <= 10. + now, "catch-up overshot the room");
+                return;
+            }
+        }
+        panic!("the player is now ahead but still running at 1.05x");
+    }
+
+    #[test]
+    fn repeated_stalls_can_finish_rate_recovery_with_one_buffered_local_seek() {
+        for (ahead, can_seek) in [(12.0, true), (6.5, false), (0.0, false)] {
+            reset(true, false);
+            room(0., 10., false, false);
+            sample(0., 10., 0, 1., 1, 10.);
+            sample(0.2, 10.2, 0, 1., 1, 10.);
+            drain();
+            sample(0.3, 10.3, 4, 1., 1, 0.);
+            sample(1.6, 10.3, 0, 1., 2, 12.);
+            sample(1.7, 10.4, 0, 1., 2, 12.);
+            assert!(drain().contains(&(4, 1.05)));
+            sample(2., 10.7, 0, 1.05, 2, 12.);
+            sample(2.1, 10.8, 4, 1.05, 2, 0.);
+            sample(6.8, 10.8, 0, 1.05, 3, 12.);
+            let deadline = BROWSER.with_borrow(|app| {
+                app.runtime
+                    .playback_coordination_snapshot()
+                    .recovery_episode
+                    .unwrap()
+                    .catchup_deadline_seconds
+                    .unwrap()
+                    + 0.1
+            });
+            for second in 7..deadline.floor() as u32 {
+                let now = f64::from(second);
+                room(now, 10. + now, false, false);
+                sample(now, 4. + now, 0, 1.05, 3, 12.);
+            }
+            room(deadline, 10. + deadline, false, false);
+            sample(deadline, 4. + deadline, 0, 1.05, 3, ahead);
+            let actions = drain();
+            assert!(actions.contains(&(4, 1.)), "{actions:?}");
+            assert_eq!(
+                actions.contains(&(3, 10. + deadline)),
+                can_seek,
+                "{actions:?}"
+            );
+            assert_eq!(actions.contains(&(5, 0.)), !can_seek, "{actions:?}");
+            if can_seek {
+                sample(deadline + 0.1, 10. + deadline, 2, 1., 3, 0.);
+                sample(deadline + 0.2, 10. + deadline, 0, 1., 4, 10.);
+                sample(deadline + 0.3, 10.1 + deadline, 0, 1., 4, 10.);
+                sample(deadline + 5., 14.8 + deadline, 0, 1., 4, 10.);
+                assert!(!drain().iter().any(|a| matches!(a.0, 3 | 5)));
+                assert!(can_correct());
+            }
+        }
+    }
+
+    #[test]
+    fn slow_closest_seek_finishes_small_residual_lag_by_rate() {
+        for (youtube, ahead, can_accelerate) in
+            [(false, 10., true), (false, 1., false), (true, 10., false)]
+        {
+            reset_with_recovery(false, youtube, Some(RecoveryPolicy::StayClosest));
+            room(0., 0., false, false);
+            sample(0., 0., 0, 1., 1, 10.);
+            sample(0.2, 0.2, 0, 1., 1, 10.);
+            drain();
+            sample(0.3, 0.3, 4, 1., 1, 0.);
+            sample(1.9, 0.3, 0, 1., 2, 1.);
+            sample(2., 0.4, 0, 1., 2, 1.);
+            assert!(drain().contains(&(3, 2.)));
+            sample(2.1, 2., 2, 1., 2, 0.);
+            sample(3.1, 2., 0, 1., 3, 10.);
+            sample(3.2, 2.1, 0, 1., 3, ahead);
+            let actions = drain();
+            assert!(!actions.iter().any(|a| a.0 == 3), "{actions:?}");
+            assert_eq!(actions.contains(&(4, 1.05)), can_accelerate, "{actions:?}");
+            assert_eq!(actions.contains(&(5, 0.)), !can_accelerate, "{actions:?}");
+            if can_accelerate {
+                sample(3.3, 2.2, 0, 1.05, 3, 10.);
+                sample(7.5, 6.61, 0, 1.05, 3, 10.);
+                assert!(drain().contains(&(4, 1.)));
+            }
+        }
     }
 
     #[test]

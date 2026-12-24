@@ -1,5 +1,13 @@
 use super::*;
 
+// Clients must be able to rejoin using the exact name the server returned.
+// Truncating between words can leave a space that a later Hello trims off.
+fn normalized_name(name: &str, max_chars: usize) -> String {
+    let mut name = truncate_text_to_max_chars(name.trim(), max_chars);
+    name.truncate(name.trim_end().len());
+    name
+}
+
 fn known_protocol_command(command: &str) -> bool {
     matches!(
         command,
@@ -468,9 +476,8 @@ impl ServerRuntime {
         hello: ServerHelloCommand,
         peer_ip: Option<&str>,
     ) -> Result<Vec<DirectedProtocolMessage>, ServerRuntimeError> {
-        let requested_username =
-            truncate_text_to_max_chars(hello.username.trim(), self.max_username_length);
-        let room_name = truncate_text_to_max_chars(hello.room.trim(), DEFAULT_MAX_ROOM_NAME_LENGTH);
+        let requested_username = normalized_name(&hello.username, self.max_username_length);
+        let room_name = normalized_name(&hello.room, DEFAULT_MAX_ROOM_NAME_LENGTH);
         let version = hello.version.trim();
         if requested_username.is_empty() || room_name.is_empty() || version.is_empty() {
             return Err(ServerRuntimeError::InvalidHello);
@@ -573,12 +580,14 @@ impl ServerRuntime {
                 &previous_session.room,
             )?);
             replacement_outbound.extend(
-                self.mark_room_buffering_participant_disconnected(
+                self.retire_session(
                     client_id,
                     &previous_session.room,
+                    capabilities
+                        .playback_barrier_v1
+                        .then_some(room_name.as_str()),
                 )?,
             );
-            self.remove_session_tracking(client_id);
             if previous_session.file.is_some() {
                 self.publish_file_update(
                     client_id,
@@ -595,7 +604,12 @@ impl ServerRuntime {
             }
             replacement_outbound
                 .extend(self.refresh_mixed_readiness_cohort(&previous_session.room)?);
-            self.cleanup_room_if_empty(&previous_session.room)?;
+            // Replacing a membership in place is not a last-viewer departure.
+            if previous_session.room != room_name
+                || !self.room_should_be_retained_when_empty(&room_name)
+            {
+                self.cleanup_room_if_empty(&previous_session.room)?;
+            }
         }
         if let Some(peer_ip) = peer_ip.filter(|peer_ip| !peer_ip.is_empty()) {
             self.client_peer_ips
@@ -1170,7 +1184,14 @@ impl ServerRuntime {
         for command in &mut commands {
             match command {
                 ServerSetCommand::Room(room) => {
-                    projected.room = truncate_text_to_max_chars(room, DEFAULT_MAX_ROOM_NAME_LENGTH);
+                    *room = normalized_name(room, DEFAULT_MAX_ROOM_NAME_LENGTH);
+                    if room.is_empty() {
+                        return Ok(vec![DirectedProtocolMessage::new(
+                            client_id,
+                            ProtocolMessage::error_message("Room name cannot be blank."),
+                        )]);
+                    }
+                    projected.room.clone_from(room);
                     projected_rooms.insert(projected.room.clone());
                 }
                 ServerSetCommand::File(file) => projected.file = file.clone(),
@@ -1300,11 +1321,9 @@ impl ServerRuntime {
             };
             match command_name {
                 "room" => {
-                    let Some(room_name) = room.take() else {
+                    let Some(new_room_name) = room.take() else {
                         continue;
                     };
-                    let new_room_name =
-                        truncate_text_to_max_chars(&room_name, DEFAULT_MAX_ROOM_NAME_LENGTH);
                     if session.room == new_room_name {
                         continue;
                     }
@@ -1325,12 +1344,6 @@ impl ServerRuntime {
                         client_id,
                         &previous_room,
                     )?);
-                    outbound_messages.extend(
-                        self.mark_room_buffering_participant_disconnected(
-                            client_id,
-                            &previous_room,
-                        )?,
-                    );
                     let previous_ready =
                         if self.readiness_enabled && session.capabilities.readiness_v2 {
                             Some(false)
@@ -1376,6 +1389,13 @@ impl ServerRuntime {
                     let carried = session.file.clone();
                     self.observe_file_publication(&mut session, carried.as_ref());
                     self.sessions.insert(client_id.to_owned(), session.clone());
+                    // Evaluate the old quorum against the members still there.
+                    outbound_messages.extend(
+                        self.mark_room_buffering_participant_disconnected(
+                            client_id,
+                            &previous_room,
+                        )?,
+                    );
                     // Seeding reads the session's revision. Install the new
                     // membership first, even when both revisions happen to match.
                     self.seed_client_playback_state(
@@ -1740,7 +1760,6 @@ impl ServerRuntime {
                             &session.room,
                             &new_files,
                             &creation_identity,
-                            now_seconds,
                         )
                     {
                         if compound_index.is_some() {

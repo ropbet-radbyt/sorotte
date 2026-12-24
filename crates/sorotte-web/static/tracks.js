@@ -1,4 +1,5 @@
 import { matroska } from "./matroska.js";
+import { mediaScript } from "./core.js";
 
 const el = id => document.getElementById(id);
 function remember(key, value) {
@@ -25,12 +26,15 @@ function* externalCues(text, ass) {
         }
     }
 }
-function addCue(track, { start, end, text }) {
+function nativeCue({ start, end, text }, vtt = false) {
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= Math.max(0, start)) return;
-    // Native text fallback. Never evaluate subtitle markup.
-    text = text.replace(/\{[^}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ")
-        .replace(/<[^>]*>/g, "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
-    if (text.trim()) track.addCue(new VTTCue(Math.max(0, start), end, text.trim()));
+    // WebVTT already escapes its text for the native cue parser.
+    if (!vtt) {
+        text = text.replace(/\{[^}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ")
+            .replaceAll("&", "&amp;");
+    }
+    text = text.replace(/<[^>]*>/g, "").replaceAll("<", "&lt;").trim();
+    if (text) return new VTTCue(Math.max(0, start), end, text);
 }
 // Matroska stores the raw PGS segments without the 10-byte SUP timestamp.
 export function packetize(packets) {
@@ -100,7 +104,7 @@ function bitmap(video, entry) {
     };
 }
 
-let libass;
+const loadLibass = mediaScript("/subtitles-octopus.js");
 
 function timestamp(time) {
     const cs = Math.max(0, Math.round(time * 100));
@@ -148,14 +152,7 @@ function styled(video, entry) {
         entry.track.mode = "showing";
         el("notice").textContent = "Styled subtitles are unavailable. Showing plain text.";
     }
-    libass ??= new Promise((resolve, reject) => {
-        const script = document.createElement("script");
-        script.src = "/subtitles-octopus.js";
-        script.onload = resolve;
-        script.onerror = reject;
-        document.head.append(script);
-    });
-    Promise.all([libass, entry.fonts?.()]).then(([, fonts]) => {
+    Promise.all([loadLibass(), entry.fonts?.()]).then(([, fonts]) => {
         if (closed) return;
         for (const font of fonts || []) urls.push(URL.createObjectURL(new Blob([font])));
         renderer = new window.SubtitlesOctopus({
@@ -204,6 +201,7 @@ export function createTracks() {
         controller = new AbortController();
         const { signal } = controller;
         const options = [];
+        let subtitleChoice = 0;
         // Reopening this copy replaces the element and all its TextTracks.
         // Only carry source data on the open media, never on a playlist row.
         const captions = copy.captions ??= { files: [] };
@@ -234,7 +232,8 @@ export function createTracks() {
                     const key = JSON.stringify(cue);
                     if (!entry.seen.has(key)) {
                         entry.seen.add(key);
-                        addCue(entry.track, cue);
+                        const native = nativeCue(cue);
+                        if (native) entry.track.addCue(native);
                         if (cue.fields && entry.assHeader) {
                             const [, layer, ...rest] = cue.fields;
                             (entry.dialogue ??= []).push("Dialogue: " + [layer, timestamp(cue.start),
@@ -249,35 +248,55 @@ export function createTracks() {
             }
         }
         subtitles.onchange = () => {
+            ++subtitleChoice;
             select();
-            captions.active = selected?.external;
+            captions.active = selected?.source;
             captions.off = !selected;
             if (!selected || selected.language) remember("subtitleLanguage", selected?.language || "");
         };
         function attachExternal(source) {
             const { label, sup, text, ass } = source;
-            const track = current.addTextTrack("subtitles", label);
-            if (!sup) {
-                track.mode = "hidden";
-                for (const cue of externalCues(text, ass)) addCue(track, cue);
-                if (!track.cues.length) throw Error();
+            // addTextTrack is irreversible and also queues a native addtrack
+            // event. Don't expose a file in the picker until a cue is usable.
+            let track;
+            if (sup) track = current.addTextTrack("subtitles", label);
+            else {
+                const vtt = /^\uFEFF?WEBVTT(?:\s|$)/.test(text);
+                for (const cue of externalCues(text, ass)) {
+                    const native = nativeCue(cue, vtt);
+                    if (!native) continue;
+                    track ??= current.addTextTrack("subtitles", label);
+                    track.addCue(native);
+                }
+                if (!track) throw Error();
             }
             track.mode = "disabled";
-            append({ label, track, external: source, pgs: Boolean(sup), sup, assHeader: ass ? text : null });
+            append({ label, track, source, pgs: Boolean(sup), sup, assHeader: ass ? text : null });
             if (captions.active === source) {
                 subtitles.value = String(options.length);
                 select();
             }
         }
         for (const source of captions.files) attachExternal(source);
-        const addNative = track => {
-            if (!["captions", "subtitles"].includes(track.kind) || options.some(entry => entry.track === track)) return;
-            track.mode = "disabled";
-            append({ label: track.label || track.language || "Subtitles", language: track.language, track });
-            if (track.language && track.language === preference("subtitleLanguage") && !selected && !captions.off) {
+        function addEmbedded(entry, source) {
+            entry.source = source;
+            entry.track.mode = "disabled";
+            append(entry);
+            if (selected || captions.off) return;
+            const matches = captions.active ? captions.active === source :
+                entry.language && entry.language === preference("subtitleLanguage");
+            if (matches) {
                 subtitles.value = String(options.length);
                 select();
             }
+        }
+        // Native, indexed and external tracks can arrive in different
+        // orders on replay. The combined menu index is not a track ID.
+        let nativeIndex = 0;
+        const addNative = track => {
+            if (!["captions", "subtitles"].includes(track.kind) || options.some(entry => entry.track === track)) return;
+            addEmbedded({ label: track.label || track.language || "Subtitles", language: track.language, track },
+                track.id ? "native:" + track.id : "ordinal:" + ++nativeIndex);
         };
         for (const track of current.textTracks) addNative(track);
         current.textTracks.addEventListener("addtrack", e => addNative(e.track), { signal });
@@ -288,12 +307,7 @@ export function createTracks() {
                 if (signal.aborted) return;
                 for (const entry of entries) {
                     entry.track = current.addTextTrack("subtitles", entry.label, entry.language);
-                    entry.track.mode = "disabled";
-                    append(entry);
-                    if (entry.language && entry.language === preference("subtitleLanguage") && !selected && !captions.off) {
-                        subtitles.value = String(options.length);
-                        select();
-                    }
+                    addEmbedded(entry, "mkv:" + entry.id);
                 }
             }).catch(() => { /* External and native tracks remain available. */ });
         }
@@ -308,6 +322,7 @@ export function createTracks() {
             const owner = picker;
             picker = null;
             if (!file || signal.aborted || (owner && owner !== signal)) return;
+            const choice = ++subtitleChoice;
             try {
                 const bitmap = /\.sup$/i.test(file.name);
                 if (file.size > (bitmap ? 64 : 8) * 1024 * 1024) throw Error();
@@ -321,27 +336,34 @@ export function createTracks() {
                 if (signal.aborted) return;
                 attachExternal(source);
                 captions.files.push(source);
+                // Keep a slow file available in the menu, but respect any
+                // newer file selection or explicit switch to Off.
+                if (choice !== subtitleChoice) return;
                 captions.active = source;
                 captions.off = false;
                 subtitles.value = String(options.length);
                 select();
             } catch {
-                if (!signal.aborted) el("notice").textContent = "Choose an SRT, VTT, ASS or SSA file up to 8 MB, or a SUP file up to 64 MB.";
+                if (!signal.aborted && choice === subtitleChoice) {
+                    el("notice").textContent = "Choose an SRT, VTT, ASS or SSA file up to 8 MB, or a SUP file up to 64 MB.";
+                }
             }
         };
     }
     return {
         open, close,
-        audio(entries, initial, choose) {
+        audio(copy, entries, initial, choose) {
             if (!video) return;
             defaultAudio = initial;
             audio.replaceChildren(...entries.map((entry, index) =>
                 new Option(entry.label || "Track " + (index + 1), String(index))));
             const language = preference("audioLanguage");
             const preferred = entries.findIndex(entry => language && entry.language === language);
-            audio.selectedIndex = preferred >= 0 ? preferred : initial;
+            const fallback = preferred >= 0 ? preferred : initial;
+            audio.selectedIndex = entries[copy.audioIndex] ? copy.audioIndex : fallback;
             audio.disabled = entries.length < 2;
             audio.onchange = () => {
+                copy.audioIndex = audio.selectedIndex;
                 remember("audioLanguage", entries[audio.selectedIndex].language || "");
                 choose(audio.selectedIndex);
             };

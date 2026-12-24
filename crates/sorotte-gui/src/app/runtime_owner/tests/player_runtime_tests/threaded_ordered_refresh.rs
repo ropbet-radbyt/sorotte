@@ -203,6 +203,8 @@ fn ordered_snapshot_batch(
                 logical_ownership_revoked: false,
             }),
             current_playlist_entry_id: SnapshotField::Known(1),
+            file_duration_seconds: Default::default(),
+            file_size_bytes: Default::default(),
             current_path: SnapshotField::Known(path.to_owned()),
         }),
         events: Vec::new(),

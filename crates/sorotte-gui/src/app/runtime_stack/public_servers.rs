@@ -1,8 +1,7 @@
 use std::collections::BTreeSet;
 
 use sorotte_client_app::app_boundary::{
-    persistence::parse_serialized_public_servers_list,
-    state::parse_host_and_optional_port_from_host_arg,
+    persistence::parse_serialized_public_servers_list, state::PublicServerConfig,
 };
 
 use super::super::startup_support::env_trimmed;
@@ -22,8 +21,7 @@ impl GuiClientSession {
             let Some(address) = normalized_editable_text(&address) else {
                 continue;
             };
-            let (host, _) = parse_host_and_optional_port_from_host_arg(&address);
-            if host.trim().is_empty() {
+            if PublicServerConfig::parse_address(&address).is_none() {
                 continue;
             }
             let dedupe_key = address.to_ascii_lowercase();

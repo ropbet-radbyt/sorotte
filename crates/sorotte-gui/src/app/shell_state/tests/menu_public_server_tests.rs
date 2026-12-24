@@ -224,6 +224,74 @@ fn typed_about_action_opens_the_modal_without_changing_views_or_toggling_closed(
 }
 
 #[test]
+fn desktop_target_does_not_use_the_empty_host_placeholder_as_an_address() {
+    let state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+        port: Some(8999),
+        ..Default::default()
+    });
+    assert!(state.saved_session_connect_target().is_none());
+}
+
+#[test]
+fn desktop_target_handles_a_port_box_cleared_by_the_user() {
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+        host: Some("screen.example:9010".to_owned()),
+        port: Some(9011),
+        ..Default::default()
+    });
+    assert!(state.apply(GuiShellAction::EditConfigurationText {
+        id: SettingId::ConnectionPort,
+        value: String::new().into(),
+    }));
+    assert_eq!(
+        state.saved_session_connect_target().unwrap().address,
+        "screen.example:9010"
+    );
+}
+
+#[test]
+fn desktop_target_resolves_explicit_embedded_and_default_ports_in_order() {
+    for (host, port, expected) in [
+        ("screen.example:9010", None, "screen.example:9010"),
+        ("[2001:db8::1]:9012", None, "[2001:db8::1]:9012"),
+        ("screen.example:9010", Some(9011), "screen.example:9011"),
+        ("screen.example", None, "screen.example:8999"),
+    ] {
+        let state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+            host: Some(host.to_owned()),
+            port,
+            ..Default::default()
+        });
+        assert_eq!(
+            state.saved_session_connect_target().unwrap().address,
+            expected
+        );
+    }
+}
+
+#[test]
+fn desktop_target_rejects_bad_embedded_ports_before_save_or_connect() {
+    for host in [
+        "screen.example:65536",
+        "[::1]:0",
+        "screen.example:",
+        "screen.example:oops",
+    ] {
+        let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+            port: Some(8999),
+            ..Default::default()
+        });
+        assert!(state.apply(GuiShellAction::EditConfigurationText {
+            id: SettingId::ConnectionHost,
+            value: host.to_owned().into(),
+        }));
+        assert!(state.saved_session_connect_target().is_none(), "{host}");
+        assert!(!state.commands.can_connect_saved_server);
+        assert!(!state.validation.issues.is_empty());
+    }
+}
+
+#[test]
 fn gui_shell_app_state_selects_public_server_and_updates_config_host_port() {
     let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
         public_servers: Some(vec![
@@ -545,6 +613,101 @@ fn gui_shell_app_state_keeps_public_server_selection_on_the_active_edit_row() {
             .as_ref()
             .is_some_and(|session| session.editing_index == Some(1))
     );
+}
+
+#[test]
+fn public_server_port_error_keeps_the_edit_and_the_previous_target() {
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+        public_servers: Some(vec![(
+            "Primary".to_owned(),
+            "primary.example:9010".to_owned(),
+        )]),
+        ..Default::default()
+    });
+    assert!(state.apply(GuiShellAction::SelectPublicServer(0)));
+    let original = state.configuration.to_stored_settings();
+    assert!(state.apply(GuiShellAction::BeginEditSelectedPublicServer));
+    for address in [
+        "media.example:bad",
+        "[::1]:65536",
+        "media.example:0",
+        "media.example:",
+    ] {
+        assert!(state.apply(GuiShellAction::UpdatePublicServerEditAddress(
+            address.into()
+        )));
+        assert!(
+            !state.apply(GuiShellAction::CommitPublicServerEdit),
+            "{address}"
+        );
+        assert_eq!(
+            state
+                .public_server_edit_session
+                .as_ref()
+                .unwrap()
+                .address_buffer,
+            address
+        );
+        assert_eq!(state.configuration.to_stored_settings(), original);
+    }
+    assert!(state.apply(GuiShellAction::UpdatePublicServerEditAddress(
+        "[::1]:9000".into()
+    )));
+    assert!(state.apply(GuiShellAction::CommitPublicServerEdit));
+    assert_eq!(state.configuration.to_stored_settings().port, Some(9000));
+}
+
+#[test]
+fn public_server_port_error_cannot_replace_a_working_refresh_target() {
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings::default());
+    assert!(state.apply(GuiShellAction::BeginPublicServerRefresh));
+    assert!(
+        state.apply(GuiShellAction::CompletePublicServerRefresh(vec![
+            ("Broken".into(), "bad.example:65536".into()),
+            ("Good".into(), "good.example:9020".into()),
+            ("Default".into(), "default.example".into()),
+        ]))
+    );
+    let saved = state.configuration.to_stored_settings();
+    assert_eq!(saved.host.as_deref(), Some("good.example"));
+    assert_eq!(saved.port, Some(9020));
+    assert_eq!(state.public_servers.servers.len(), 2);
+}
+
+#[test]
+fn public_server_port_error_in_a_saved_row_allows_repair_without_changing_the_host() {
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+        host: Some("primary.example".into()),
+        port: Some(9010),
+        public_servers: Some(vec![
+            ("Primary".into(), "primary.example:9010".into()),
+            ("Needs repair".into(), "other.example:99999".into()),
+        ]),
+        ..Default::default()
+    });
+    assert!(!state.apply(GuiShellAction::SelectPublicServer(1)));
+    assert_eq!(
+        state.configuration.to_stored_settings().host.as_deref(),
+        Some("primary.example")
+    );
+    assert!(!state.apply(GuiShellAction::BeginSelectedPublicServerConnect));
+    assert!(state.apply(GuiShellAction::BeginEditSelectedPublicServer));
+    assert_eq!(
+        state.public_server_edit_session.unwrap().address_buffer,
+        "other.example:99999"
+    );
+}
+
+#[test]
+fn public_server_port_error_rejects_custom_additions() {
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings::default());
+    assert!(
+        !state.apply(GuiShellAction::AnnounceCustomPublicServerAdded {
+            label: "Bad".into(),
+            address: "bad.example:65536".into(),
+        })
+    );
+    assert!(state.public_servers.servers.is_empty());
 }
 
 #[test]

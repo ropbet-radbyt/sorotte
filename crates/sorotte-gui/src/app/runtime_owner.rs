@@ -661,20 +661,12 @@ impl GuiPersistedConfigRuntimeOwner {
                 .player_path
                 .as_deref()
                 .and_then(super::support::normalized_editable_text);
-            if let Some(player_path) = settings.player_path.as_ref() {
-                let arguments = saved_settings
-                    .per_player_arguments
-                    .as_ref()
-                    .and_then(|arguments| arguments.get(player_path));
-                let merged = settings.per_player_arguments.get_or_insert_default();
-                if let Some(arguments) = arguments.filter(|arguments| !arguments.is_empty()) {
-                    merged.insert(player_path.clone(), arguments.clone());
-                } else {
-                    merged.remove(player_path);
-                }
-                if merged.is_empty() {
-                    settings.per_player_arguments = None;
-                }
+            if let Some(player_path) = settings.player_path.clone() {
+                let args = saved_settings.configured_player_arguments();
+                settings.set_player_arguments_for_path(
+                    &player_path,
+                    (!args.is_empty()).then(|| args.to_vec()),
+                );
             }
             Self::replace_active_runtime_settings_preserving_controlled_room_password(
                 active_settings,

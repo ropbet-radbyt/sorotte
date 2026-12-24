@@ -1,6 +1,84 @@
 //! Playlist encoding regression coverage through the ordinary import request.
 use super::*;
 
+#[test]
+fn extended_text_playlist_opens_media_instead_of_directives() {
+    let fixture = tempfile::tempdir().unwrap();
+    let video = fixture.path().join("Opening.mkv");
+    std::fs::write(&video, b"clip").unwrap();
+    let path = fixture.path().join("download.txt");
+    std::fs::write(
+        &path,
+        "\u{feff}#EXTM3U\r\n#EXTINF:60,Opening\r\nOpening.mkv\r\n# comment\r\nhttps://example.org/movie.mp4\r\n",
+    )
+    .unwrap();
+    let dispatch = GuiPersistedConfigRuntimeOwner::shared_playlist_open_dispatch_for_paths(vec![
+        path.to_string_lossy().into_owned(),
+    ])
+    .unwrap();
+    assert_eq!(
+        dispatch.playlist_entries(),
+        ["Opening.mkv", "https://example.org/movie.mp4"]
+    );
+    assert_eq!(dispatch.items[0].local_origin.as_deref(), video.to_str());
+}
+
+#[test]
+fn extended_text_playlist_rejects_cr_delimited_stream_segments() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("live.txt");
+    std::fs::write(&path, "#EXTM3U\r#EXT-X-TARGETDURATION:5\rpart.ts\r").unwrap();
+    let result = GuiPersistedConfigRuntimeOwner::shared_playlist_open_dispatch_for_paths(vec![
+        path.to_string_lossy().into_owned(),
+    ]);
+    assert!(matches!(result, Err(error) if error.contains("streaming manifest")));
+}
+
+#[test]
+fn saving_a_multiline_entry_does_not_overwrite_a_playlist_with_extra_tracks() {
+    let fixture = tempfile::tempdir().unwrap();
+    for extension in ["txt", "m3u", "m3u8"] {
+        for entry in ["first\nsecond.mkv", "first\rsecond.mkv"] {
+            let path = fixture.path().join(format!("saved.{extension}"));
+            std::fs::write(&path, "existing.mkv").unwrap();
+            let result = crate::app::shell_state::save_playlist_entries_to_path(
+                path.to_str().unwrap(),
+                &["valid.mp4".to_owned(), entry.to_owned()],
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "existing.mkv");
+            assert!(result.unwrap_err().contains("entry 2"));
+        }
+    }
+}
+
+#[test]
+fn saved_playlist_preserves_hash_prefixed_filenames() {
+    let fixture = tempfile::tempdir().unwrap();
+    let first = fixture.path().join("#01 Opening.mkv");
+    std::fs::write(&first, b"video").unwrap();
+    let entries = vec![
+        "#01 Opening.mkv".to_owned(),
+        "#02 Unavailable.mkv".to_owned(),
+        "Part #3.mkv".to_owned(),
+        "https://media.example.test/show#end".to_owned(),
+    ];
+    for extension in ["txt", "m3u", "M3U8"] {
+        let path = fixture.path().join(format!("saved.{extension}"));
+        let path = path.to_str().unwrap();
+        crate::app::shell_state::save_playlist_entries_to_path(path, &entries).unwrap();
+        let dispatch =
+            GuiPersistedConfigRuntimeOwner::shared_playlist_open_dispatch_for_paths(vec![
+                path.to_owned(),
+            ])
+            .unwrap();
+        assert_eq!(dispatch.playlist_entries(), entries, "{extension}");
+        if extension != "txt" {
+            assert_eq!(dispatch.items[0].local_origin.as_deref(), first.to_str());
+            assert!(dispatch.items[1].local_origin.is_none());
+        }
+    }
+}
+
 fn imported_first_file(extension: &str, with_bom: bool, first_is_url: bool) -> bool {
     let fixture = tempfile::tempdir().unwrap();
     let first = fixture.path().join("first.mkv");

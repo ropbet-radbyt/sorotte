@@ -4,9 +4,30 @@ use super::*;
 #[cfg(windows)]
 #[tokio::test]
 #[ignore = "requires local standalone mpv binary and media asset"]
-#[allow(clippy::await_holding_lock)]
 async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_server_playstate_fastforward_via_ping_forward_delay_to_real_player()
  {
+    let position = run_borderline_fastforward(Some(0.05)).await;
+    assert!(
+        position >= 16.0,
+        "expected a fast-forward to the running room after sustained lag, got {position}"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires local standalone mpv binary and media asset"]
+async fn connected_client_session_real_mpv_explicit_ipc_smoke_borderline_fastforward_without_server_rtt_does_not_seek_real_player()
+ {
+    let position = run_borderline_fastforward(None).await;
+    assert!(
+        (10.0..14.0).contains(&position),
+        "expected about 12 seconds of ordinary playback without a seek, got {position}"
+    );
+}
+
+#[cfg(windows)]
+#[allow(clippy::await_holding_lock)]
+async fn run_borderline_fastforward(server_rtt: Option<f64>) -> f64 {
     use sorotte_protocol::{PingPayload, PlaystatePayload, StatePayload};
     use std::process::{Child, Command, Stdio};
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -82,7 +103,6 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
         .and_then(|name| name.to_str())
         .expect("media file should have utf-8 filename")
         .to_owned();
-    let target_position = 6.0_f64;
 
     let server_task = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("server should accept");
@@ -102,7 +122,7 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
         let server_hello = encode_message_line(&ProtocolMessage::hello(
             HelloPayload::new("server", "cli-room", "1.7.5").with_features(json!({
                 "chat": true,
-                "readiness": false
+                "readiness": true
             })),
         ))
         .expect("server hello should encode");
@@ -140,14 +160,22 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
             "expected client to publish local file metadata before inbound state"
         );
 
-        // Let telemetry and the first autoplay tick settle before sending the borderline state.
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        establish_running_room_clock(&mut writer).await;
 
+        // The player is at ~6.7s. The 5.3s gap stays below the six-second
+        // threshold unless the ping adds its ~1.45s forward delay.
+        let target_position = 12.0;
         let inbound_latency_calculation = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system time should be after unix epoch")
             .as_secs_f64()
-            - 0.35;
+            - 1.0;
+        let mut ping = PingPayload::new()
+            .with_latency_calculation(inbound_latency_calculation)
+            .with_client_latency_calculation(inbound_latency_calculation);
+        if let Some(rtt) = server_rtt {
+            ping = ping.with_server_rtt(rtt);
+        }
         let state_line = encode_message_line(&ProtocolMessage::state(
             StatePayload::new()
                 .with_playstate(
@@ -157,11 +185,7 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
                         .with_do_seek(false)
                         .with_set_by("remote-user"),
                 )
-                .with_ping(
-                    PingPayload::new()
-                        .with_latency_calculation(inbound_latency_calculation)
-                        .with_server_rtt(0.05),
-                ),
+                .with_ping(ping),
         ))
         .expect("server state should encode");
         writer
@@ -174,7 +198,12 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
             .expect("server state flush should succeed");
 
         // Keep the connection alive long enough for the sustained fast-forward window to elapse.
-        tokio::time::sleep(Duration::from_millis(5600)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        writer
+            .write_all(b"{\"Chat\":{\"username\":\"host\",\"message\":\"hi\"}}\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(4100)).await;
         writer
             .shutdown()
             .await
@@ -193,8 +222,8 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
     env.remove_var(key_managed);
 
     let mut config = test_client_loop_config_with_addr(addr);
-    config.max_connected_runtime_seconds = 10.0;
-    config.readiness_supported_override = Some(false);
+    config.max_connected_runtime_seconds = 17.0;
+    config.readiness_supported_override = Some(true);
     config.local_can_control_override = Some(false);
     config.rewind_on_desync_override = Some(false);
     config.fastforward_on_desync_override = Some(true);
@@ -205,16 +234,13 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
         create_client_runtime_with_managed_mpv_support(&config, None, None)
             .expect("runtime creation with explicit mpv IPC should succeed");
 
-    // Seed a borderline-behind local position and keep playback almost stationary so the
-    // forward-delay compensation (from inbound ping/serverRtt) is what crosses the threshold.
+    // Keep both clocks running at normal speed. A nearly stationary player
+    // would cross the threshold even without forward-delay compensation.
     crate::retry_explicit_mpv_ipc_startup_player_command(|| runtime.player_mut().set_paused(true))
         .expect("real mpv pause seed should succeed");
-    crate::retry_explicit_mpv_ipc_startup_player_command(|| {
-        runtime.player_mut().set_playback_rate(0.01)
-    })
-    .expect("real mpv slow playback-rate seed should succeed");
     crate::retry_explicit_mpv_ipc_startup_player_command(|| runtime.player_mut().set_position(0.2))
         .expect("real mpv position seed should succeed");
+    runtime.with_player_io(|player| player.enable_lifecycle_transcript_capture());
 
     let stream = TcpStream::connect(addr)
         .await
@@ -254,14 +280,45 @@ async fn connected_client_session_real_mpv_explicit_ipc_smoke_applies_inbound_se
         None => env.remove_var(key_managed),
     }
 
-    let final_position = runtime.player().position_seconds();
+    // A pause immediately undone by room sync is invisible at the end of
+    // the session. Check the actual player transitions after playback starts.
+    let transcript = runtime
+        .with_player_io(|player| player.take_lifecycle_transcript())
+        .unwrap();
+    let mut pauses = transcript
+        .records()
+        .iter()
+        .filter(|record| record.raw_json["name"] == "pause")
+        .filter_map(|record| record.raw_json["data"].as_bool())
+        .collect::<Vec<_>>();
+    pauses.dedup();
     assert!(
-        final_position >= target_position - 0.5,
-        "expected ping forward-delay compensated fastforward to seek real mpv near/above target; target={target_position}; position={final_position}; speed={}",
-        runtime.player().playback_rate()
+        pauses == [false] || pauses == [true, false],
+        "a viewer following the running room must keep playing through state and chat updates: {pauses:?}"
     );
-    assert!(
-        final_position >= target_position + 0.1,
-        "expected ping forward-delay compensated fastforward to overshoot target (fastforward extra); target={target_position}; position={final_position}"
+    runtime.player().position_seconds()
+}
+
+#[cfg(windows)]
+async fn establish_running_room_clock(writer: &mut tokio::net::tcp::OwnedWriteHalf) {
+    use sorotte_protocol::{PlaystatePayload, StatePayload};
+
+    // The first clock aligns a newly attached player regardless of drift
+    // thresholds. Let playback settle before testing normal correction.
+    let initial = ProtocolMessage::state(
+        StatePayload::new().with_playstate(
+            PlaystatePayload::new()
+                .with_position(0.2)
+                .with_paused(false)
+                .with_do_seek(false)
+                .with_set_by("remote-user"),
+        ),
     );
+    let line = encode_message_line(&initial).unwrap();
+    writer
+        .write_all(format!("{line}\n").as_bytes())
+        .await
+        .unwrap();
+    writer.flush().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(6500)).await;
 }

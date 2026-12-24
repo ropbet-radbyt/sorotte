@@ -601,7 +601,6 @@ impl StatsPersistenceService {
         self.0.enqueue(effect);
     }
 
-    #[cfg(test)]
     pub(crate) fn flush(&self) -> bool {
         self.0.flush()
     }

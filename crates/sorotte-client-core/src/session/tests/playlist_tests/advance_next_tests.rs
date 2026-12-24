@@ -239,6 +239,62 @@ fn client_runtime_advance_playlist_index_rewinds_single_music_file_legacy_style(
 }
 
 #[test]
+fn private_music_next_loops_only_while_the_local_track_is_loaded() {
+    for mode in [
+        PrivacyMode::SendRaw,
+        PrivacyMode::DoNotSend,
+        PrivacyMode::SendHashed,
+    ] {
+        let mut session = ClientSession::default();
+        session
+            .apply_hello_json(
+                r#"{"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.5"}}"#,
+            )
+            .unwrap();
+        session
+            .apply_message_json(r#"{"Set":{"playlistChange":{"files":["song.flac"],"user":"alice"},"playlistIndex":{"index":0,"user":"alice"}}}"#)
+            .unwrap();
+        assert!(
+            session
+                .runtime_actions_for_explicit_playlist_next()
+                .is_empty()
+        );
+        let actions = session.runtime_actions_for_local_file_publish(
+            &json!({"name": "song.flac", "duration": 240.0}),
+            mode,
+            PrivacyMode::DoNotSend,
+        );
+        let ClientRuntimeAction::SetFile { file } = &actions[0] else {
+            panic!("expected a file publication");
+        };
+        assert_eq!(
+            file.name.as_deref() == Some("song.flac"),
+            mode == PrivacyMode::SendRaw
+        );
+        assert_eq!(file.name.as_deref(), session.current_user_file_name());
+        assert!(file.extra.is_empty());
+        let echo = json!({"List":{"room1":{"alice":{"file": file}}}});
+        session.apply_message_json(&echo.to_string()).unwrap();
+        let mut runtime = ClientRuntime::new(
+            session,
+            RecordingPlayer::default(),
+            QueuedRuntimeControl::default(),
+        );
+        assert!(runtime.run_advance_playlist_index().unwrap(), "{mode:?}");
+        assert_eq!(runtime.player().position, Some(0.0));
+        assert_eq!(runtime.player().paused, Some(false));
+        runtime
+            .publish_local_file(
+                &json!({"name": "movie.mkv", "duration": 240.0}),
+                mode,
+                PrivacyMode::DoNotSend,
+            )
+            .unwrap();
+        assert!(!runtime.run_advance_playlist_index().unwrap());
+    }
+}
+
+#[test]
 fn client_runtime_advance_playlist_index_rewinds_single_file_when_loop_single_enabled() {
     let mut session = ClientSession::default();
     session

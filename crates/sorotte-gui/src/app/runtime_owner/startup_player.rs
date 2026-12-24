@@ -806,11 +806,7 @@ impl GuiPersistedConfigRuntimeOwner {
                 .map(|settings| ClientConfig::resolve(settings).config.playback.streaming)
                 .unwrap_or_default();
             let advanced_arguments = settings
-                .and_then(|settings| {
-                    let player_path = settings.player_path.as_deref()?.trim();
-                    settings.per_player_arguments.as_ref()?.get(player_path)
-                })
-                .map(Vec::as_slice)
+                .map(|settings| settings.configured_player_arguments())
                 .unwrap_or_default();
             let effective_streaming_options = streaming.effective_mpv_options(advanced_arguments);
             return Ok(GuiPlayerLaunchRuntimeState::ExplicitMpvIpc {

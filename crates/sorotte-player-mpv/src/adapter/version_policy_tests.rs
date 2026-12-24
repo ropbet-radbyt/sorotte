@@ -54,7 +54,7 @@ impl MpvJsonIpcTransport for VersionResponseTransport {
 fn initialize_with_version_response(response: &str) -> (MpvAdapter, Result<(), PlayerError>) {
     let client = MpvJsonIpcClient::new(Box::new(VersionResponseTransport::new(response)));
     let mut adapter = MpvAdapter::default();
-    let result = adapter.initialize_json_ipc_attachment(PathBuf::from("test-mpv-ipc"), client);
+    let result = adapter.install_json_ipc_client(PathBuf::from("test-mpv-ipc"), client);
     (adapter, result)
 }
 
@@ -300,7 +300,7 @@ fn supported_replacement_fences_old_commands_and_reuses_no_playlist_ownership() 
         r#"{"request_id":13,"error":"success","data":false}"#,
     ])));
     adapter
-        .initialize_json_ipc_attachment(PathBuf::from("supported-replacement"), replacement)
+        .install_json_ipc_client(PathBuf::from("supported-replacement"), replacement)
         .expect("supported replacement should attach");
     adapter.reconcile_lifecycle_from_authority();
 

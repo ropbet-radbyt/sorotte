@@ -63,15 +63,23 @@ fn endpoint_label(endpoint: &ServerBindEndpoint) -> &'static str {
 async fn bind_server_listeners(config: &ServerRunConfig) -> anyhow::Result<Vec<TcpListener>> {
     let mut listeners = Vec::new();
     let mut failures = Vec::new();
+    let mut port = config.port;
     for endpoint in &config.bind_endpoints {
-        match TcpListener::bind((endpoint.host.as_str(), config.port)).await {
-            Ok(listener) => listeners.push(listener),
+        match TcpListener::bind((endpoint.host.as_str(), port)).await {
+            Ok(listener) => {
+                // With --port 0 the first successful bind chooses the port
+                // for the whole server, including the other address family.
+                if port == 0 {
+                    port = listener.local_addr()?.port();
+                }
+                listeners.push(listener);
+            }
             Err(source) => {
                 failures.push(format!(
                     "{} {}:{} ({source})",
                     endpoint_label(endpoint),
                     endpoint.host,
-                    config.port
+                    port
                 ));
             }
         }

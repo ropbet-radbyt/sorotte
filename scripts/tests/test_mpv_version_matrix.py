@@ -6,7 +6,7 @@ from scripts import mpv_version_matrix
 
 
 MINIMUM_SHA = "b0841e8c4d156b8403dc1876c4cbd9011eb583f3"
-NEWEST_SHA = "f92afa75cdb06e077a9ecd9a9ec2eb36b16327c2"
+NEWEST_SHA = "af4a2cd74959d5f734f3d772dae7362c661cf740"
 
 
 class MpvVersionMatrixTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class MpvVersionMatrixTests(unittest.TestCase):
         newest = self.validate(
             identity="newest",
             source_sha=NEWEST_SHA,
-            first_line="mpv v0.42.0-dev-gf92afa75c Copyright mpv project",
+            first_line="mpv v0.42.0-dev-gaf4a2cd74 Copyright mpv project",
         )
         unprefixed = mpv_version_matrix.parse_mpv_version("mpv 0.42.1")
 

@@ -140,6 +140,40 @@ fn streaming_controls_roundtrip_through_sorotte_ini() {
 }
 
 #[test]
+fn imported_lists_keep_windows_path_separators() {
+    let settings = parse_sorotte_ini_stored_client_settings(
+        r#"[client_settings]
+mediaSearchDirectories = ['D:\Movies', "E:\Anime\Season 1"]
+"#,
+    );
+    assert_eq!(
+        settings.media_search_directories,
+        Some(vec![
+            r"D:\Movies".to_owned(),
+            r"E:\Anime\Season 1".to_owned()
+        ])
+    );
+}
+
+#[test]
+fn imported_player_arguments_keep_windows_paths_and_decode_escaped_newlines() {
+    let settings = parse_sorotte_ini_stored_client_settings(
+        r"[client_settings]
+perPlayerArguments = {'C:\Players\mpv.exe': ['--script=D:\Scripts\clock.lua', '--osd-msg1=Line 1\nLine 2']}",
+    );
+    let saved = upsert_sorotte_ini_stored_client_settings("", &settings);
+    let reloaded = parse_sorotte_ini_stored_client_settings(&saved);
+    assert_eq!(reloaded.per_player_arguments, settings.per_player_arguments);
+    assert_eq!(
+        settings.per_player_arguments.unwrap()[r"C:\Players\mpv.exe"],
+        [
+            r"--script=D:\Scripts\clock.lua",
+            "--osd-msg1=Line 1\nLine 2"
+        ]
+    );
+}
+
+#[test]
 fn parse_sorotte_ini_stored_client_settings_filters_blank_media_search_directories() {
     let settings = parse_sorotte_ini_stored_client_settings(
         "[client_settings]\n\

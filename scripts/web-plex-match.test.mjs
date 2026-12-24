@@ -46,6 +46,21 @@ test("conflicting peer hints and incomplete searches require a choice", async ()
     assert.equal((await findCopy(target, results([part(2, file.name, 123250, 444)]))).match, undefined);
 });
 
+test("the order of three peers cannot hide a duration conflict from local or Plex matching", async () => {
+    const root = { index: new Map(), name: "Local" };
+    indexFile(root.index, file);
+    const row = part(1, file.name);
+    const peers = [file, { ...file, duration: 122.5 }, { ...file, duration: 124 }];
+    for (const first of peers) {
+        const video = roomVideo(null, [first, ...peers.filter(peer => peer !== first)]);
+        assert.equal((await localMatch(video, [root])).copy, undefined);
+        assert.equal((await findCopy(video, results([row]))).match, undefined);
+        assert.equal(video.conflict, true);
+    }
+    const close = roomVideo(null, [file, { ...file, duration: 124.25 }]);
+    assert.equal((await localMatch(close, [root])).copy.file, file);
+});
+
 test("virtual filenames need a unique size and matching duration", async () => {
     const renamed = part(1, "Renamed.mkv", 124250);
     const different = part(2, "Other.mkv", 124251);
@@ -105,11 +120,39 @@ test("renamed local Plex candidates require unique size and corroborating durati
 test("cancelled and incomplete local scans cannot pick a renamed file", async () => {
     const root = { name: "TV", index: new Map() };
     indexFile(root.index, { ...file, name: "Original.mkv" });
+    const locked = { name: "Archive", index: new Map(), needsAccess: true };
+    const skipped = await localMatch(selection, [root, locked], undefined, () => 123250);
+    assert.equal(skipped.copy, undefined, "a folder awaiting permission can hide another same-size copy");
+    root.incomplete = true;
+    assert.equal((await localMatch(selection, [root], undefined, () => 123250)).copy, undefined);
+    const exact = { name: "Shows", index: new Map(), incomplete: true };
+    indexFile(exact.index, file);
+    assert.equal((await localMatch(selection, [exact])).copy.file, file);
+    root.incomplete = false;
     indexFile(root.index, { name: "Missing.mkv", getFile() { throw Error("Moved"); } });
     const partial = await localMatch(selection, [root], undefined, () => 123250);
     assert.equal(partial.copy, undefined);
     assert.match(partial.message, /Rescan/);
     await assert.rejects(localMatch(selection, [root], AbortSignal.abort()), { name: "AbortError" });
+});
+
+test("all peers with equivalent playlist names contribute their file sizes", async () => {
+    const movie = { ...file, name: "Été.mkv" };
+    const root = { name: "Local", index: new Map() };
+    indexFile(root.index, movie);
+    const item = { name: movie.name, key: movie.name };
+    for (const name of ["ÉTÉ.MKV", "E\u0301te\u0301.mkv"]) {
+        const other = { ...movie, name, size: movie.size + 1 };
+        const video = roomVideo(item, [movie, other]);
+        assert.equal((await localMatch(video, [root])).copy, undefined, name);
+        assert.equal(video.conflict, true);
+        assert.equal(roomVideo(item, [other]).size, other.size);
+    }
+});
+
+test("canonically equivalent file announcements agree without a playlist", () => {
+    const peers = ["Été.mkv", "E\u0301te\u0301.mkv"].map(name => ({ ...file, name }));
+    assert.equal(roomVideo(null, peers)?.size, file.size);
 });
 
 test("exact case precedes configured folder order, and equal ranks are ambiguous", async () => {
@@ -127,6 +170,30 @@ test("exact case precedes configured folder order, and equal ranks are ambiguous
     assert.deepEqual(await localMatch(selection, [root, other]), { ambiguous: true });
     indexFile(root.index, { name: "private.txt", size: 20 });
     assert(!root.index.has("private.txt"));
+});
+
+test("a folder finds an NFC filename on a decomposed filesystem", async () => {
+    const root = { name: "Shared", index: new Map() };
+    const stored = { ...file, name: "Cafe\u0301.mkv" };
+    indexFile(root.index, stored);
+    const video = roomVideo(null, [{ ...file, name: "Café.mkv" }]);
+    const { copy } = await localMatch(video, [root]);
+    assert.equal(copy?.file, stored);
+    assert.equal(copy.name, stored.name, "keep the actual filename for opening the selected copy");
+});
+
+test("Unicode case matching keeps exact spelling ahead of folder order", async () => {
+    const root = { name: "Local", index: new Map() };
+    const other = { name: "Other", index: new Map() };
+    const stored = { ...file, name: "ÉTÉ.mkv" };
+    const exact = { ...file, name: "été.mkv" };
+    const video = roomVideo(null, [exact]);
+    indexFile(root.index, stored);
+    assert.equal((await localMatch(video, [root])).copy?.file, stored);
+    indexFile(other.index, exact);
+    assert.equal((await localMatch(video, [root, other])).copy?.file, exact);
+    indexFile(root.index, { ...stored, name: "ÉtÉ.mkv" });
+    assert.equal((await localMatch(video, [root])).ambiguous, true);
 });
 
 test("Plex metadata keys are server-specific and the matching version can be last", async () => {
@@ -558,15 +625,26 @@ test("Plex conversion obtains a decision, confines tokens to that server and sto
         destroy() { this.destroyed = true; }
     }
     globalThis.window = Object.assign(new EventTarget(), { Hls });
-    globalThis.document = { createElement: () => ({}), head: { append: script => script.onload() } };
+    let loads = 0;
+    globalThis.document = { createElement: () => ({ remove() {} }), head: { append: script => {
+        if (++loads === 1) script.onerror();
+        else script.onload();
+    } } };
     globalThis.fetch = async (input, options) => {
         sent.push({ url: new URL(input), options });
         return Response.json({ MediaContainer: { generalDecisionCode: 1001 } });
     };
-    const stop = transcode({}, {
+    const convert = () => transcode({}, {
         plex: { key: "42" }, client: "device", mediaIndex: 1, quality: "720",
         url: "https://test.plex.direct/library/parts/2/episode?X-Plex-Token=private",
     }, () => { failures++; });
+    const first = convert();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(failures, 1);
+    first();
+    sent.length = failures = 0;
+    const stop = convert();
+    assert.equal(loads, 2, "a later Plex session must retry the HLS script");
     assert.equal(sent.length, 1);
     assert(sent[0].url.pathname.endsWith("/decision"));
     assert.equal(sent[0].options.redirect, "error");

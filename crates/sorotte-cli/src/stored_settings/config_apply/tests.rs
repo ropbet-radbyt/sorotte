@@ -19,6 +19,9 @@ fn stored_ports_preserve_explicit_embedded_and_public_server_precedence() {
         ("example.org:8456", None, 8456),
         ("example.org:8456", Some(8789), 8789),
         ("example.org:0", None, 8999),
+        ("example.org:65536", None, 8999),
+        ("example.org:invalid", None, 8999),
+        (" example.org:8456 ", None, 8456),
         ("example.org:8456", Some(0), 8999),
     ] {
         let settings = StoredClientSettings {

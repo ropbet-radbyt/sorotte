@@ -56,56 +56,57 @@ pub(crate) fn render_motd_template(template: &str, client_version: &str) -> Stri
         .replace("{upgrade_url}", SYNCPLAY_COMPAT_UPGRADE_URL)
 }
 
-fn render_python_dollar_motd_template(
+fn render_custom_motd_template(
     template: &str,
+    client_version: &str,
     user_ip: &str,
     username: &str,
     room_name: &str,
 ) -> Result<String, ()> {
+    let aliases = [
+        ("{client_version}", client_version),
+        ("{latest_version}", SYNCPLAY_COMPAT_VERSION),
+        ("{upgrade_url}", SYNCPLAY_COMPAT_UPGRADE_URL),
+        ("{version}", SYNCPLAY_COMPAT_VERSION),
+        ("{userIp}", user_ip),
+        ("{username}", username),
+        ("{room}", room_name),
+    ];
+    // Consume both syntaxes from the original template only. Room and
+    // participant names may themselves contain literal placeholders.
     let mut rendered = String::with_capacity(template.len());
-    let mut chars = template.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '$' {
-            rendered.push(ch);
-            continue;
-        }
-
-        match chars.peek().copied() {
-            Some('$') => {
-                chars.next();
-                rendered.push('$');
-            }
-            Some('{') => {
-                chars.next();
-                let mut name = String::new();
-                let mut closed = false;
-                for next in chars.by_ref() {
-                    if next == '}' {
-                        closed = true;
-                        break;
-                    }
-                    name.push(next);
-                }
-                if !closed {
-                    return Err(());
-                }
-                rendered.push_str(motd_template_variable(&name, user_ip, username, room_name)?);
-            }
-            Some(next) if next == '_' || next.is_ascii_alphabetic() => {
-                let mut name = String::new();
-                while let Some(next) = chars.peek().copied() {
-                    if next == '_' || next.is_ascii_alphanumeric() {
-                        name.push(next);
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                rendered.push_str(motd_template_variable(&name, user_ip, username, room_name)?);
-            }
-            _ => return Err(()),
+    let mut rest = template;
+    while let Some(offset) = rest.find(['$', '{']) {
+        rendered.push_str(&rest[..offset]);
+        rest = &rest[offset..];
+        if let Some(tail) = rest.strip_prefix("$${") {
+            rendered.push_str("${");
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("$$") {
+            rendered.push('$');
+            rest = tail;
+        } else if let Some(variable) = rest.strip_prefix('$') {
+            let (name, tail) = if let Some(braced) = variable.strip_prefix('{') {
+                braced.split_once('}').ok_or(())?
+            } else {
+                let end = variable
+                    .find(|ch: char| ch != '_' && !ch.is_ascii_alphanumeric())
+                    .unwrap_or(variable.len());
+                variable.split_at(end)
+            };
+            rendered.push_str(motd_template_variable(name, user_ip, username, room_name)?);
+            rest = tail;
+        } else if let Some((token, value)) =
+            aliases.iter().find(|(token, _)| rest.starts_with(token))
+        {
+            rendered.push_str(value);
+            rest = &rest[token.len()..];
+        } else {
+            rendered.push('{');
+            rest = &rest[1..];
         }
     }
+    rendered.push_str(rest);
     Ok(rendered)
 }
 
@@ -122,24 +123,6 @@ fn motd_template_variable<'a>(
         "room" => Ok(room_name),
         _ => Err(()),
     }
-}
-
-fn render_custom_motd_template(
-    template: &str,
-    client_version: &str,
-    user_ip: &str,
-    username: &str,
-    room_name: &str,
-) -> Result<String, ()> {
-    let rendered = render_python_dollar_motd_template(template, user_ip, username, room_name)?;
-    Ok(rendered
-        .replace("{client_version}", client_version)
-        .replace("{latest_version}", SYNCPLAY_COMPAT_VERSION)
-        .replace("{upgrade_url}", SYNCPLAY_COMPAT_UPGRADE_URL)
-        .replace("{version}", SYNCPLAY_COMPAT_VERSION)
-        .replace("{userIp}", user_ip)
-        .replace("{username}", username)
-        .replace("{room}", room_name))
 }
 
 fn motd_too_long_message(actual_chars: usize) -> String {
@@ -249,6 +232,8 @@ pub(crate) fn multiline_as_playlist(multiline: &str) -> Vec<String> {
 
 pub(crate) fn parse_permanent_rooms_file(contents: &str) -> BTreeSet<String> {
     contents
+        .strip_prefix('\u{feff}')
+        .unwrap_or(contents)
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))

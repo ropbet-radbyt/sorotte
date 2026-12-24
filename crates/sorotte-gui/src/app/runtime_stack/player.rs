@@ -4,8 +4,8 @@ use crate::app::mpv_launch::ManagedMpvLaunchConfig;
 use sorotte_client_app::app_boundary::state::EffectiveMpvStreamingOption;
 use sorotte_client_core::ExternalPlayerAvailability;
 use sorotte_player_api::{
-    LocalFileUpdate, PlayerAdapter, PlayerCommand, PlayerCommandId, PlayerError,
-    PlayerEventAcknowledgementToken, PlayerEventBatch, PlayerMediaGeneration,
+    PlayerAdapter, PlayerCommand, PlayerCommandId, PlayerError, PlayerEventAcknowledgementToken,
+    PlayerEventBatch, PlayerMediaGeneration,
 };
 use sorotte_player_mpv::{MpvAdapter, SyncplayUiSettings};
 
@@ -51,159 +51,6 @@ impl Default for GuiTestPlayerAdapter {
 }
 
 const TEST_PLAYER_OBSERVATION_PATH_ENV: &str = "SOROTTE_GUI_TEST_PLAYER_OBSERVATION_PATH";
-
-pub(in crate::app) fn local_file_update_for_player_path(path: &str) -> LocalFileUpdate {
-    let name = if path.contains("://") {
-        path.to_owned()
-    } else {
-        path.rsplit(['/', '\\'])
-            .find(|component| !component.is_empty())
-            .unwrap_or(path)
-            .to_owned()
-    };
-    LocalFileUpdate::new(name).with_path(path.to_owned())
-}
-
-#[cfg(test)]
-mod path_tests {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    use sorotte_player_api::{
-        PlayerAdapter, PlayerCommandSemanticResult, PlayerEvent, PlayerSemanticOutcome,
-    };
-
-    use super::{GuiOwnedPlayer, GuiTestPlayerAdapter, local_file_update_for_player_path};
-
-    #[test]
-    fn local_file_identity_accepts_both_path_separator_styles() {
-        for path in [
-            "C:\\private\\shows\\episode.mkv",
-            "/private/shows/episode.mkv",
-        ] {
-            let update = local_file_update_for_player_path(path);
-            assert_eq!(update.name, "episode.mkv");
-            assert_eq!(update.path.as_deref(), Some(path));
-        }
-    }
-
-    #[test]
-    fn network_media_identity_preserves_the_full_url() {
-        let path = "https://media.example.test/watch/episode.mkv";
-        let update = local_file_update_for_player_path(path);
-
-        assert_eq!(update.name, path);
-        assert_eq!(update.path.as_deref(), Some(path));
-    }
-
-    #[test]
-    fn test_player_observation_records_the_exact_open_file_path_as_json() {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time should follow the Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "sorotte-gui-test-player-observation-{}-{suffix}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("observation fixture directory should be created");
-        let observation_path = root.join("open-file.jsonl");
-        let media_path = "C:\\media\\episode \"one\".mkv";
-        let mut player = GuiTestPlayerAdapter {
-            open_file_observation_path: Some(observation_path.clone()),
-            ..GuiTestPlayerAdapter::default()
-        };
-
-        player
-            .open_file(media_path)
-            .expect("test player should record the Open File command");
-
-        let payload = std::fs::read_to_string(&observation_path)
-            .expect("test player observation should be readable");
-        let observation: serde_json::Value =
-            serde_json::from_str(payload.trim()).expect("observation should be valid JSON");
-        assert_eq!(observation["event"], "open_file");
-        assert_eq!(observation["path"], media_path);
-
-        std::fs::remove_file(observation_path)
-            .expect("observation fixture file should be removable");
-        std::fs::remove_dir(root).expect("observation fixture directory should be removable");
-    }
-
-    #[test]
-    fn gui_owned_player_forwards_unload_to_its_active_adapter() {
-        let mut player = GuiOwnedPlayer::Test(GuiTestPlayerAdapter::default());
-        player
-            .open_file("episode.mkv")
-            .expect("the GUI test player should accept a media load");
-        let GuiOwnedPlayer::Test(adapter) = &player else {
-            unreachable!();
-        };
-        assert_eq!(adapter.adapter.current_path(), Some("episode.mkv"));
-
-        player
-            .unload()
-            .expect("the GUI owner should forward canonical media retirement");
-
-        let GuiOwnedPlayer::Test(adapter) = &player else {
-            unreachable!();
-        };
-        assert_eq!(adapter.adapter.current_path(), None);
-    }
-
-    #[test]
-    fn gui_test_player_delivers_scoped_load_completion_until_acknowledged() {
-        let mut player = GuiOwnedPlayer::Test(GuiTestPlayerAdapter::default());
-
-        while let Some(batch) = player.take_player_event_batch() {
-            player
-                .acknowledge_player_event_batch(batch.acknowledgement_token)
-                .expect("initial snapshot should acknowledge");
-        }
-
-        let started = player
-            .open_file_tracked("episode.mkv")
-            .expect("the GUI test player should track the media load");
-        let command_id = started.player_command_id.expect("load should be tracked");
-        let batch = player
-            .take_player_event_batch()
-            .expect("media load should produce ordered observations");
-        let generation = batch
-            .events
-            .iter()
-            .find_map(|event| match &event.event {
-                PlayerEvent::LocalFileChanged {
-                    media_generation,
-                    update,
-                    ..
-                } if update.path.as_deref() == Some("episode.mkv") => Some(*media_generation),
-                _ => None,
-            })
-            .expect("file identity should carry its load generation");
-        assert!(batch.semantic_outcomes.iter().any(|outcome| {
-            matches!(
-                &outcome.outcome,
-                PlayerSemanticOutcome::Command(outcome)
-                    if outcome.command_id == command_id
-                        && outcome.media_generation == Some(generation)
-                        && outcome.result == PlayerCommandSemanticResult::Completed
-            )
-        }));
-        let redelivered = player
-            .take_player_event_batch()
-            .expect("unacknowledged load should be redelivered");
-        assert_eq!(
-            redelivered.acknowledgement_token,
-            batch.acknowledgement_token
-        );
-        assert_eq!(redelivered.sequence_boundary, batch.sequence_boundary);
-        assert_eq!(redelivered.semantic_outcomes, batch.semantic_outcomes);
-
-        player
-            .acknowledge_player_event_batch(batch.acknowledgement_token)
-            .expect("consumed observations should acknowledge");
-        assert!(player.take_player_event_batch().is_none());
-    }
-}
 
 impl GuiTestPlayerAdapter {
     pub(in crate::app) fn from_environment() -> Self {
@@ -535,5 +382,125 @@ impl GuiPlayerLaunchRuntimeState {
             Self::ManagedMpv(config) => Some(&config.effective_streaming_options),
             Self::None | Self::TestPlayer | Self::UnsupportedConfiguredPlayer { .. } => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use sorotte_player_api::{
+        PlayerAdapter, PlayerCommandSemanticResult, PlayerEvent, PlayerSemanticOutcome,
+    };
+
+    use super::{GuiOwnedPlayer, GuiTestPlayerAdapter};
+
+    #[test]
+    fn test_player_observation_records_the_exact_open_file_path_as_json() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time should follow the Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "sorotte-gui-test-player-observation-{}-{suffix}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("observation fixture directory should be created");
+        let observation_path = root.join("open-file.jsonl");
+        let media_path = "C:\\media\\episode \"one\".mkv";
+        let mut player = GuiTestPlayerAdapter {
+            open_file_observation_path: Some(observation_path.clone()),
+            ..GuiTestPlayerAdapter::default()
+        };
+
+        player
+            .open_file(media_path)
+            .expect("test player should record the Open File command");
+
+        let payload = std::fs::read_to_string(&observation_path)
+            .expect("test player observation should be readable");
+        let observation: serde_json::Value =
+            serde_json::from_str(payload.trim()).expect("observation should be valid JSON");
+        assert_eq!(observation["event"], "open_file");
+        assert_eq!(observation["path"], media_path);
+
+        std::fs::remove_file(observation_path)
+            .expect("observation fixture file should be removable");
+        std::fs::remove_dir(root).expect("observation fixture directory should be removable");
+    }
+
+    #[test]
+    fn gui_owned_player_forwards_unload_to_its_active_adapter() {
+        let mut player = GuiOwnedPlayer::Test(GuiTestPlayerAdapter::default());
+        player
+            .open_file("episode.mkv")
+            .expect("the GUI test player should accept a media load");
+        let GuiOwnedPlayer::Test(adapter) = &player else {
+            unreachable!();
+        };
+        assert_eq!(adapter.adapter.current_path(), Some("episode.mkv"));
+
+        player
+            .unload()
+            .expect("the GUI owner should forward canonical media retirement");
+
+        let GuiOwnedPlayer::Test(adapter) = &player else {
+            unreachable!();
+        };
+        assert_eq!(adapter.adapter.current_path(), None);
+    }
+
+    #[test]
+    fn gui_test_player_delivers_scoped_load_completion_until_acknowledged() {
+        let mut player = GuiOwnedPlayer::Test(GuiTestPlayerAdapter::default());
+
+        while let Some(batch) = player.take_player_event_batch() {
+            player
+                .acknowledge_player_event_batch(batch.acknowledgement_token)
+                .expect("initial snapshot should acknowledge");
+        }
+
+        let started = player
+            .open_file_tracked("episode.mkv")
+            .expect("the GUI test player should track the media load");
+        let command_id = started.player_command_id.expect("load should be tracked");
+        let batch = player
+            .take_player_event_batch()
+            .expect("media load should produce ordered observations");
+        let generation = batch
+            .events
+            .iter()
+            .find_map(|event| match &event.event {
+                PlayerEvent::LocalFileChanged {
+                    media_generation,
+                    update,
+                    ..
+                } if update.path.as_deref() == Some("episode.mkv") => Some(*media_generation),
+                _ => None,
+            })
+            .expect("file identity should carry its load generation");
+        assert!(batch.semantic_outcomes.iter().any(|outcome| {
+            matches!(
+                &outcome.outcome,
+                PlayerSemanticOutcome::Command(outcome)
+                    if outcome.command_id == command_id
+                        && outcome.media_generation == Some(generation)
+                        && outcome.result == PlayerCommandSemanticResult::Completed
+            )
+        }));
+        let redelivered = player
+            .take_player_event_batch()
+            .expect("unacknowledged load should be redelivered");
+        assert_eq!(
+            redelivered.acknowledgement_token,
+            batch.acknowledgement_token
+        );
+        assert_eq!(redelivered.sequence_boundary, batch.sequence_boundary);
+        assert_eq!(redelivered.semantic_outcomes, batch.semantic_outcomes);
+
+        player
+            .acknowledge_player_event_batch(batch.acknowledgement_token)
+            .expect("consumed observations should acknowledge");
+        assert!(player.take_player_event_batch().is_none());
     }
 }

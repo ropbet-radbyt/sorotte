@@ -16,6 +16,26 @@ fn service_messages_use_selected_language() {
 }
 
 #[test]
+fn readiness_keeps_the_full_name_when_it_contains_the_status_separator() {
+    let notice = "User readiness updated: A -> B -> ready.";
+    assert_eq!(localize_gui_runtime_message(notice, Some("en")), notice);
+    assert_eq!(
+        localize_gui_runtime_message(notice, Some("fr")),
+        "Etat de preparation de l'utilisateur mis a jour: A -> B -> pret."
+    );
+}
+
+#[test]
+fn controller_role_keeps_the_full_name_when_it_contains_the_status_separator() {
+    let notice = "Controller status updated: A -> B -> controller.";
+    assert_eq!(localize_gui_runtime_message(notice, Some("en")), notice);
+    assert_eq!(
+        localize_gui_runtime_message(notice, Some("de")),
+        "Controller-Status aktualisiert: A -> B -> Controller."
+    );
+}
+
+#[test]
 fn localized_runtime_message_translates_public_server_and_update_strings() {
     assert_eq!(
         localize_gui_runtime_message("Public servers refreshed: 2 entries.", Some("fr"),),

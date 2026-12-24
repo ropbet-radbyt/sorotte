@@ -2,10 +2,7 @@ use super::*;
 use crate::app::runtime_state::GuiRuntimeState;
 use crate::app::shell_state::MainWindowPlaylistRow;
 use sorotte_player_api::LocalFileUpdate;
-use sorotte_plex::{
-    PlexClientConfig, PlexMatchedItem, PlexPlaylistUri, format_plex_playlist_uri,
-    server_scoped_cache_key_for_file,
-};
+use sorotte_plex::{PlexClientConfig, PlexPlaylistUri, format_plex_playlist_uri};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SharedPlaylistImportFormat {
@@ -119,14 +116,15 @@ impl GuiPersistedConfigRuntimeOwner {
         };
         let contents = std::fs::read_to_string(path)
             .map_err(|error| format!("Shared playlist import failed reading '{path}': {error}"))?;
-        let Some(lines) = sorotte_client_core::playlist_import_lines(
-            &contents,
-            format != SharedPlaylistImportFormat::Text,
-            format == SharedPlaylistImportFormat::M3u8,
-        ) else {
+        let m3u = format != SharedPlaylistImportFormat::Text
+            || sorotte_client_core::has_extended_m3u_header(&contents);
+        let Some(lines) = sorotte_client_core::playlist_import_lines(&contents, m3u, m3u) else {
+            if format == SharedPlaylistImportFormat::Text {
+                return Err("This text file contains a streaming manifest. Open it as an M3U or M3U8 video instead.".to_owned());
+            }
             return Ok(None);
         };
-        let playlist_items = if format == SharedPlaylistImportFormat::Text {
+        let playlist_items = if !m3u {
             lines
                 .into_iter()
                 .map(SharedPlaylistImportItem::RawSharedEntry)
@@ -194,6 +192,9 @@ impl GuiPersistedConfigRuntimeOwner {
             || Self::shared_playlist_import_is_file_uri(&logical_entry)
         {
             published_entry
+        } else if logical_entry.starts_with("./#") {
+            // Undo the M3U comment escape even if this copy is offline.
+            logical_entry[2..].to_owned()
         } else {
             logical_entry
         };
@@ -225,13 +226,17 @@ impl GuiPersistedConfigRuntimeOwner {
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
     }
 
-    fn shared_playlist_local_file_update_for_path(path: &str) -> Option<LocalFileUpdate> {
+    fn shared_playlist_local_file_update_for_path(
+        path: &str,
+        single_selection: bool,
+    ) -> Option<LocalFileUpdate> {
         let path = normalized_editable_text(path)?;
+        // A single M3U reaches this point only after the importer has
+        // recognized an HLS manifest. A batch has not been inspected.
+        let format = Self::shared_playlist_import_format(&path);
         if (path.contains("://") && !Self::shared_playlist_import_path_is_absolute(&path))
-            || matches!(
-                Self::shared_playlist_import_format(&path),
-                Some(SharedPlaylistImportFormat::Text | SharedPlaylistImportFormat::M3u)
-            )
+            || format == Some(SharedPlaylistImportFormat::Text)
+            || (!single_selection && format == Some(SharedPlaylistImportFormat::M3u))
         {
             return None;
         }
@@ -263,14 +268,8 @@ impl GuiPersistedConfigRuntimeOwner {
             .map(str::trim)
             .filter(|value| !value.is_empty())?
             .to_owned();
-        let cache_key = server_scoped_cache_key_for_file(config, file)?;
-        let engine = self.take_plex_sync_engine(config.clone()).ok()?;
-        let item = engine
-            .cache()
-            .entries
-            .get(&cache_key)
-            .cloned()
-            .map(PlexMatchedItem::from);
+        let mut engine = self.take_plex_sync_engine(config.clone()).ok()?;
+        let item = engine.cached_match_for_file(file);
         self.plex_sync_engine = Some(engine);
         let item = item?;
         let file_name = file
@@ -313,7 +312,7 @@ impl GuiPersistedConfigRuntimeOwner {
         if !config.streaming_enabled || !config.has_selected_server() {
             return None;
         }
-        let local_file = Self::shared_playlist_local_file_update_for_path(path)?;
+        let local_file = Self::shared_playlist_local_file_update_for_path(path, false)?;
         if let Some(uri) = self.cached_plex_playlist_uri_for_local_file(&config, &local_file) {
             return Some(format_plex_playlist_uri(&uri));
         }
@@ -355,7 +354,8 @@ impl GuiPersistedConfigRuntimeOwner {
         let items = paths
             .iter()
             .filter_map(|path| {
-                let local_file = Self::shared_playlist_local_file_update_for_path(path);
+                let local_file =
+                    Self::shared_playlist_local_file_update_for_path(path, paths.len() == 1);
                 if local_file.is_none()
                     && (!path.contains("://")
                         || Self::shared_playlist_import_path_is_absolute(path))
@@ -402,7 +402,8 @@ impl GuiPersistedConfigRuntimeOwner {
         let items = paths
             .iter()
             .filter_map(|path| {
-                let local_file = Self::shared_playlist_local_file_update_for_path(path);
+                let local_file =
+                    Self::shared_playlist_local_file_update_for_path(path, paths.len() == 1);
                 if local_file.is_none()
                     && (!path.contains("://")
                         || Self::shared_playlist_import_path_is_absolute(path))

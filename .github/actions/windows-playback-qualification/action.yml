@@ -49,9 +49,9 @@ runs:
         MPV_ARCHIVE_URL: https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip
         MPV_ARCHIVE_SHA256: c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd
         MPV_BINARY_SHA256: dd3e3adb8987bf88fc26d5f7d9cf9b5b096980f86b63698c3b1e2f34c654fe3b
-        FFMPEG_ARCHIVE_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-full_build.7z
-        FFMPEG_ARCHIVE_SHA256: f0e46253c70dfe902bac915dfb4224f0cf1b7c6eeab9da2ccc9a5581f9a71b13
-        FFMPEG_BINARY_SHA256: 589e50b766d251afdf181dd664d40bd94407e200b019989fd7468c7d118a28d0
+        FFMPEG_ARCHIVE_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.7z
+        FFMPEG_ARCHIVE_SHA256: 1a86f2c8b51b4990ae9a0b0f8bd4f345f5c79389d293ac3fda128a58ec507b16
+        FFMPEG_BINARY_SHA256: 3ab4a9c404504ebff6662d6a48661db952f88ee7fb7d5949a711cad7a763b2cf
       run: |
         Set-StrictMode -Version Latest
         $ErrorActionPreference = "Stop"

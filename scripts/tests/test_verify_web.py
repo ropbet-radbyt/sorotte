@@ -55,6 +55,36 @@ class WebVerificationTests(unittest.TestCase):
         self.assertEqual(report["results"][-1]["name"], "playlist-2")
         self.assertEqual(report["results"][-1]["status"], "passed")
 
+    def test_temporary_windows_report_reader_does_not_interrupt_the_suite(self):
+        replace = Path.replace
+        denied = False
+
+        def reader(source, destination):
+            nonlocal denied
+            if not denied and destination.name == "report.json" and destination.exists():
+                denied = True
+                self.assertEqual(json.loads(destination.read_text(encoding="utf-8"))["status"], "running")
+                error = PermissionError("report open in a reader")
+                error.winerror = 5
+                raise error
+            return replace(source, destination)
+
+        with mock.patch.object(Path, "replace", reader):
+            report = self.simulate(["--only", "audio", "playlist"], "audio")
+        self.assertTrue(denied)
+        self.assertEqual(report["local_failures"], ["audio"])
+        self.assertEqual(report["results"][-1]["name"], "playlist")
+
+    def test_persistent_report_denial_is_bounded_and_visible(self):
+        error = PermissionError("report write denied")
+        error.winerror = 5
+        with (mock.patch.object(Path, "replace", side_effect=error) as replace,
+              mock.patch.object(runner.time, "sleep"),
+              self.assertRaises(PermissionError)):
+            self.simulate(["--only", "playlist"], None)
+        self.assertGreater(replace.call_count, 1)
+        self.assertLessEqual(replace.call_count, 10)
+
     def test_no_stale_binary_when_player_build_fails(self):
         report = self.simulate(["--only", "playlist"], "player")
         self.assertEqual(report["local_failures"], ["player", "session", "playlist"])

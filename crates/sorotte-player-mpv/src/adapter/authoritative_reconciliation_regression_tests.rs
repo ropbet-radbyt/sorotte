@@ -141,10 +141,22 @@ struct InterleavedAuthorityTransport {
     core_idle_response: bool,
     pause_event_after_response: Option<bool>,
     verified_transition_before_playlist_response: bool,
+    joining_during_load: bool,
+    no_position: bool,
+    next_playlist: Option<Value>,
+    read_playlist: bool,
 }
 
 impl InterleavedAuthorityTransport {
-    fn response_data(&self, property: &str) -> Value {
+    fn response_data(&mut self, property: &str) -> Value {
+        if property == MPV_PROPERTY_PLAYLIST {
+            if self.read_playlist
+                && let Some(replacement) = self.next_playlist.take()
+            {
+                return replacement;
+            }
+            self.read_playlist = true;
+        }
         let current_path = if self.verified_transition_before_playlist_response {
             "https://media.example.test/cap.wav"
         } else {
@@ -159,6 +171,7 @@ impl InterleavedAuthorityTransport {
             }]),
             MPV_PROPERTY_PATH => json!(current_path),
             MPV_PROPERTY_PAUSE => json!(self.pause_response),
+            MPV_PROPERTY_TIME_POS if self.no_position => Value::Null,
             MPV_PROPERTY_TIME_POS => json!(12.0),
             MPV_PROPERTY_SPEED => json!(1.0),
             MPV_PROPERTY_PAUSED_FOR_CACHE => json!(self.paused_for_cache_response),
@@ -178,6 +191,15 @@ impl MpvJsonIpcTransport for InterleavedAuthorityTransport {
         let request: Value = serde_json::from_str(line.trim()).expect("valid IPC request");
         let request_id = request["request_id"].as_u64().expect("request id");
         let property = request["command"][1].as_str().expect("get-property name");
+        if self.joining_during_load && !self.read_playlist && property == MPV_PROPERTY_PLAYLIST {
+            self.pending_lines
+                .push_back("{\"event\":\"file-loaded\"}\n".into());
+        }
+        if self.joining_during_load && property == MPV_PROPERTY_PAUSE {
+            self.pending_lines
+                .push_back("{\"event\":\"playback-restart\"}\n".into());
+            self.joining_during_load = false;
+        }
         if property == MPV_PROPERTY_PLAYLIST && self.verified_transition_before_playlist_response {
             self.pending_lines.push_back(format!(
                 "{}\n",
@@ -217,12 +239,13 @@ impl MpvJsonIpcTransport for InterleavedAuthorityTransport {
                 })
             ));
         }
+        let data = self.response_data(property);
         self.pending_lines.push_back(format!(
             "{}\n",
             json!({
                 "request_id": request_id,
                 "error": "success",
-                "data": self.response_data(property),
+                "data": data,
             })
         ));
         if property == MPV_PROPERTY_PAUSE
@@ -291,6 +314,122 @@ impl MpvJsonIpcTransport for PlaylistThenDisconnectTransport {
             io::ErrorKind::UnexpectedEof,
             "scripted disconnect after playlist response",
         ))
+    }
+}
+
+#[test]
+fn attachment_to_an_open_paused_file_publishes_once_without_a_replayed_event() {
+    let mut adapter = MpvAdapter::with_test_transport(InterleavedAuthorityTransport {
+        pause_response: true,
+        core_idle_response: true,
+        ..Default::default()
+    });
+    adapter.observed_state.duration_seconds = Some(90.);
+    adapter.reconcile_initial_playback();
+    assert!(adapter.active_file_loaded);
+    adapter.handle_file_loaded_event();
+    let delivery = collect_pending_player_delivery(&mut adapter);
+    let files: Vec<_> = delivery.local_files().collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "current.mkv");
+    assert_eq!(files[0].duration_seconds, Some(90.));
+    assert_eq!(delivery.load_outcomes().count(), 1);
+}
+
+#[test]
+fn attachment_during_file_load_keeps_the_announcement_after_playback_restart() {
+    let mut adapter = MpvAdapter::with_test_transport(InterleavedAuthorityTransport {
+        joining_during_load: true,
+        pause_response: true,
+        core_idle_response: true,
+        ..Default::default()
+    });
+    adapter.observed_state.duration_seconds = Some(90.);
+    adapter.reconcile_initial_playback();
+    let delivery = collect_pending_player_delivery(&mut adapter);
+    assert_eq!(delivery.load_outcomes().count(), 1);
+    assert_eq!(delivery.local_files().count(), 1);
+}
+
+#[test]
+fn attachment_snapshot_carries_only_current_file_metadata() {
+    let mut adapter = MpvAdapter::with_test_transport(InterleavedAuthorityTransport::default());
+    adapter.reconcile_initial_playback();
+    for (name, data) in [
+        (MPV_PROPERTY_PATH, json!("C:/media/current.mkv")),
+        (MPV_PROPERTY_DURATION, json!(90.0)),
+        (MPV_PROPERTY_FILE_SIZE, json!(240686)),
+    ] {
+        adapter.handle_ipc_event(&json!({"event": "property-change", "name": name, "data": data}));
+    }
+    // Reacquisition replaces pending file events. The snapshot must carry
+    // what we know about this file without borrowing from a previous load.
+    for expected in [(Some(90.0), Some(240686)), (None, None)] {
+        adapter.publish_authoritative_lifecycle_snapshot();
+        let batch = adapter.player_lifecycle.peek_event_batch().unwrap();
+        let file = batch
+            .authoritative_snapshot
+            .unwrap()
+            .loaded_file_update()
+            .unwrap();
+        assert_eq!(file.name, "current.mkv");
+        assert_eq!((file.duration_seconds, file.size_bytes), expected);
+        adapter
+            .acknowledge_player_event_batch(batch.acknowledgement_token)
+            .unwrap();
+        adapter.reset_timeline_metadata();
+    }
+}
+
+#[test]
+fn attachment_that_observes_start_still_waits_for_file_loaded() {
+    let mut adapter = MpvAdapter::with_test_transport(InterleavedAuthorityTransport::default());
+    adapter.handle_start_file_observation(41);
+    adapter.reconcile_initial_playback();
+    assert!(!adapter.active_file_loaded);
+    assert_eq!(
+        collect_pending_player_delivery(&mut adapter)
+            .load_outcomes()
+            .count(),
+        0
+    );
+    adapter.handle_file_loaded_event();
+    assert!(adapter.active_file_loaded);
+    assert_eq!(
+        collect_pending_player_delivery(&mut adapter)
+            .load_outcomes()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn attachment_does_not_publish_a_loading_queued_or_replaced_item() {
+    for (no_position, next_playlist) in [
+        (true, None),
+        (false, Some(json!([]))),
+        (
+            false,
+            Some(json!([{"id":41,"filename":"C:/media/current.mkv","current":true}])),
+        ),
+        (
+            false,
+            Some(
+                json!([{"id":42,"filename":"C:/media/current.mkv","current":true,"playing":true}]),
+            ),
+        ),
+    ] {
+        let mut adapter = MpvAdapter::with_test_transport(InterleavedAuthorityTransport {
+            no_position,
+            next_playlist,
+            ..Default::default()
+        });
+        adapter.observed_state.duration_seconds = Some(90.);
+        adapter.reconcile_initial_playback();
+        assert!(!adapter.active_file_loaded);
+        let delivery = collect_pending_player_delivery(&mut adapter);
+        assert_eq!(delivery.local_files().count(), 0);
+        assert_eq!(delivery.load_outcomes().count(), 0);
     }
 }
 

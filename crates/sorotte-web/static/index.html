@@ -29,7 +29,7 @@
         <label id="serverChoice" hidden>Sorotte server
           <select id="roomServer" required><option value="local">Local preview</option></select>
         </label>
-        <label>Display name<input id="name" required autocomplete="nickname" maxlength="16" placeholder="Your name"></label>
+        <label>Display name<input id="name" required autocomplete="nickname" maxlength="32" placeholder="Your name"></label>
         <label>Room<input id="room" required autocomplete="off" maxlength="70" placeholder="Room name"></label>
         <label class="remember remoteOption"><input id="remoteOnly" type="checkbox">Join as remote control only</label>
         <small id="remoteHint" hidden>On older servers a remote may prevent automatic starts. Use Play to start manually.</small>
@@ -62,6 +62,10 @@
             <div id="transport" hidden>
               <button id="resume" class="primary" hidden>Enable playback</button>
               <div class="controls">
+                <div id="localRecovery" class="actions" hidden>
+                  <span id="recoveryStatus" role="status"></span>
+                  <button id="rejoinPlayback" class="primary" title="Jump to the room’s current position on this device only">Sync my player</button>
+                </div>
                 <input id="position" type="range" min="0" max="1" step="0.1" value="0" aria-label="Seek room">
                 <div class="actions">
                   <button id="toggle" class="primary">Play</button>
@@ -126,7 +130,7 @@
           <h2 class="section-title">Chat</h2>
           <div id="log" role="log" aria-label="Room chat"><p id="hint">Messages appear here while you're in the room.</p></div>
           <form id="chat">
-            <input id="message" aria-label="Chat message" maxlength="150" placeholder="Message or /help" autocomplete="off">
+            <input id="message" aria-label="Chat message" placeholder="Message or /help" autocomplete="off">
             <button aria-label="Send message" class="quiet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4M4 12L12 4L20 12"/></svg></button>
           </form>
         </aside>
@@ -144,6 +148,7 @@
     <form id="switchForm">
       <label>Join or create another room<input id="switchName" maxlength="70" autocomplete="off" required></label>
       <button>Switch rooms</button>
+      <p id="switchResult" role="status"></p>
     </form>
     <h3>Visible rooms</h3>
     <div id="roomList"></div>
@@ -191,7 +196,7 @@
       </details>
       </fieldset>
       <fieldset><legend>Keep my player in sync</legend>
-        <label>My time offset (seconds)<input id="offset" type="number" min="-600" max="600" step="0.01" value="0" required></label>
+        <label>My time offset (seconds)<input id="offset" type="number" min="-600" max="600" step="any" value="0" required></label>
         <p>Positive values play ahead on this device. The room clock stays the same.</p>
         <label>After buffering on the next video<select id="recovery"><option value="">Player default</option><option value="balanced">Balanced</option><option value="preserve">Preserve content</option><option value="closest">Catch up quickly</option></select></label>
         <label><input type="checkbox" id="rewind"> Rewind when too far ahead</label>

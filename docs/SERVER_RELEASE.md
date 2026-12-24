@@ -48,7 +48,7 @@ Supported options include:
 
 Supported environment overrides:
 
-- `SOROTTE_SERVER_PORT`
+- `SOROTTE_SERVER_PORT` accepts 0 through 65535. An empty or missing value uses 8999. An invalid value stops startup unless `--port` overrides it. Port 0 asks the operating system to choose a free port.
 - `SOROTTE_PASSWORD`
 - `SOROTTE_SERVER_PASSWORD`
 - `SOROTTE_SALT`
@@ -61,6 +61,8 @@ Supported environment overrides:
 - `SOROTTE_SERVER_PERSISTENT_ROOMS`
 
 ## Persistence
+
+Sorotte trims surrounding whitespace from room names and usernames, applies the 35-character room limit or the configured username limit, then removes any trailing whitespace left by truncation. The server checks for duplicate usernames after these steps. A blank room switch returns an error and keeps the viewer in the current room.
 
 Enable persistent rooms with SQLite:
 
@@ -80,6 +82,10 @@ Load permanent room names from a file:
 
 Each permanent-room file line is treated as a room name.
 
+When the last viewer leaves a permanent room or a persistent room with a
+playlist, playback pauses at the departure position. Returning viewers can
+resume there even if the server has stayed running.
+
 Enable stats snapshots:
 
 ```powershell
@@ -87,6 +93,10 @@ Enable stats snapshots:
   --port 8999 `
   --stats-db-file .\sorotte-stats.sqlite3
 ```
+
+Each snapshot records the versions of clients connected at the time of observation.
+If the server misses a scheduled interval, it takes one snapshot when it resumes
+and keeps the original schedule. Missed intervals stay empty.
 
 ## Passwords, MOTD, And Room Isolation
 

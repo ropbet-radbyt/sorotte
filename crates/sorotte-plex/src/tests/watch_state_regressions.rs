@@ -19,6 +19,53 @@ fn select_fixture_movie(transport: &FakeTransport, file: &LocalFileUpdate, ratin
 }
 
 #[test]
+fn filename_only_history_keeps_distinct_episode_names() {
+    assert_separate_plex_history("Series [01].mkv", "Series [02].mkv");
+}
+
+#[test]
+fn filename_only_history_supports_non_latin_titles() {
+    assert_separate_plex_history("朝.mkv", "夜.mkv");
+}
+
+fn assert_separate_plex_history(a: &str, b: &str) {
+    let transport = FakeTransport::default();
+    let mut engine = configured_engine(transport.clone());
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    let first = LocalFileUpdate::new(a).with_duration_seconds(300.0);
+    let second = LocalFileUpdate::new(b).with_duration_seconds(300.0);
+    select_fixture_movie(&transport, &first, "first");
+    engine.tick(Some(watch(first, 60.0)), now);
+    select_fixture_movie(&transport, &second, "second");
+    engine.tick(Some(watch(second, 1.0)), now + Duration::from_secs(1));
+    let reports = transport.reports.borrow();
+    assert_eq!(
+        reports
+            .iter()
+            .map(|r| (r.rating_key.as_str(), r.state, r.time_millis))
+            .collect::<Vec<_>>(),
+        [
+            ("first", PlexTimelineState::Playing, 60_000),
+            ("first", PlexTimelineState::Stopped, 60_000),
+            ("second", PlexTimelineState::Playing, 1_000),
+        ],
+        "{a} then {b}"
+    );
+}
+
+#[test]
+fn clearing_an_unmatched_file_clears_the_warning_in_ready_status() {
+    let mut engine = configured_engine(FakeTransport::default());
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    let missing = engine.tick(Some(watch(movie_file(), 1.0)), now);
+    assert!(missing.last_error.is_some());
+    let idle = engine.tick(None, now + Duration::from_secs(1));
+    assert_eq!(idle.state, PlexSyncState::Ready);
+    assert!(idle.current_item.is_none());
+    assert_eq!(idle.last_error, None);
+}
+
+#[test]
 fn same_path_replacement_retires_the_old_item_and_refreshes_its_cached_match() {
     for (new_size, new_duration) in [(2_000, 300.0), (1_000, 600.0)] {
         let old = LocalFileUpdate::new("Current.mkv")
@@ -90,6 +137,37 @@ fn metadata_enrichment_and_later_absence_keep_the_current_item_and_report_thrott
             12_000
         );
     }
+}
+
+#[test]
+fn partial_player_samples_preserve_plex_position_and_pause_until_a_real_seek() {
+    let file = movie_file();
+    let transport = FakeTransport::default();
+    select_fixture_movie(&transport, &file, "movie");
+    let mut engine = configured_engine(transport.clone());
+    let at = |second| SystemTime::UNIX_EPOCH + Duration::from_secs(second);
+    let sample = PlexWatchEvent::new(file);
+    engine.tick(Some(sample.clone().with_position_seconds(125.5)), at(1));
+    engine.tick(Some(sample.clone().with_paused(true)), at(2));
+    engine.tick(Some(sample.clone()), at(3));
+    engine.tick(Some(sample.clone().with_position_seconds(0.0)), at(4));
+    engine.tick(Some(sample.with_paused(false)), at(5));
+    engine.tick(None, at(6));
+    assert_eq!(
+        transport
+            .reports
+            .borrow()
+            .iter()
+            .map(|r| (r.state, r.time_millis))
+            .collect::<Vec<_>>(),
+        [
+            (PlexTimelineState::Playing, 125_500),
+            (PlexTimelineState::Paused, 125_500),
+            (PlexTimelineState::Paused, 0),
+            (PlexTimelineState::Playing, 0),
+            (PlexTimelineState::Stopped, 0),
+        ],
+    );
 }
 
 #[test]

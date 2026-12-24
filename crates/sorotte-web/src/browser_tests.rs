@@ -91,6 +91,62 @@ fn new_connection_keeps_only_the_same_viewers_reconnect_identity() {
 }
 
 #[test]
+fn buffering_and_recovery_can_reach_the_room_between_polls() {
+    call(json!({"op":"join","name":"Viewer","room":"Movies"}));
+    receive(
+        json!({"Hello":{"username":"Viewer","room":{"name":"Movies"},"version":"1.7.5",
+        "features":{"sharedPlaylists":true,"sorottePlaybackBarrierV1":true}}}),
+    );
+    playlist();
+    attach();
+    receive(json!({"State":{"playstate":{"position":1.,"paused":false}}}));
+    receive(
+        json!({"Set":{"sorottePlaybackBarrierV1":{"bufferingPolicy":{
+            "mediaGeneration":7,"policy":"pauseAnyEligible"
+        }}}}),
+    );
+    let flush = || call(json!({"op":"flushPlayback"}));
+    for (now, flags, buffering) in [(2.0, 4, true), (2.4, 0, false)] {
+        crate::sample(now, 1.0, flags, 1.0, 1, 0.0);
+        let messages = flush();
+        let report = &messages[0]["State"]["sorottePlaybackBarrierV1"]["transport"];
+        assert_eq!(report["mediaGeneration"], 7, "{messages}");
+        assert_eq!(report["buffering"], buffering);
+        assert_eq!(flush(), json!([]));
+    }
+}
+
+#[test]
+fn detaching_a_video_cancels_the_legacy_autoplay_countdown() {
+    join();
+    let mut config = call(json!({"op":"defaults"}));
+    config["op"] = json!("configure");
+    config["buffering"] = json!("quorum");
+    config["minUsers"] = json!(1);
+    config["sameNames"] = json!(false);
+    config["countdown"] = json!(3);
+    assert_eq!(call(config), true);
+    attach();
+    receive(json!({"State":{"playstate":{"position":0.,"paused":true}}}));
+    receive(json!({"Set":{"ready":{"username":"Viewer","isReady":true}}}));
+    let poll = |now: f64| call(json!({"op":"poll","now":now}));
+    assert_eq!(poll(2.)["countdown"], 2.);
+    assert_eq!(poll(3.)["countdown"], 1.);
+    call(json!({"op":"detach"}));
+    let detached = poll(4.);
+    call(
+        json!({"op":"attach","file":{"name":"b.mkv","size":42},"streaming":false,
+        "youtube":false,"initiate":false,"now":5.,"key":"b.mkv"}),
+    );
+    crate::sample(5., 0., 1, 1., 0, 2.);
+    let next = poll(6.);
+    assert_eq!(
+        json!([detached["countdown"], next["countdown"]]),
+        json!([null, 2.])
+    );
+}
+
+#[test]
 fn direct_session_applies_the_room_clock_and_keeps_personal_offset_private() {
     join();
     configure(2.5);
@@ -165,6 +221,54 @@ fn completion_requires_the_original_selection_and_is_consumed_once() {
 }
 
 #[test]
+fn text_import_rejects_hls_manifests_before_publishing_segments() {
+    join();
+    playlist();
+    for m3u in [false, true] {
+        let result = call(json!({
+            "op":"import", "m3u":m3u, "next":false,
+            "text":"\u{feff}#EXTM3U\r\n#EXT-X-TARGETDURATION:10\r\n#EXTINF:10,\r\npart-01.ts\r\n#EXT-X-ENDLIST"
+        }));
+        assert_eq!(
+            result,
+            json!({"error":"Streaming manifests cannot be imported."})
+        );
+    }
+    let ordinary =
+        call(json!({"op":"import","m3u":false,"next":false,"text":"#EXT-X-1.mkv\nmovie.ts"}));
+    let rows = ordinary["message"][0]["Set"]["playlistChange"]["files"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        &rows[rows.len() - 2..],
+        &[json!("#EXT-X-1.mkv"), json!("movie.ts")]
+    );
+}
+
+#[test]
+fn playlist_commands_surface_parser_errors_without_dispatching() {
+    join();
+    playlist();
+    let cmd = |text: &str| call(json!({"op":"command","text":text,"now":1.}));
+    for text in ["select", "qs zero", "delete 0", "qd -1", "queue", "qa"] {
+        let response = cmd(text);
+        assert!(response["error"].is_string(), "{text} gave {response}");
+        assert!(response.get("reply").is_none());
+    }
+}
+
+#[test]
+fn playlist_commands_explain_out_of_bounds_rows() {
+    join();
+    playlist();
+    for text in ["select 5", "delete 5"] {
+        let response = call(json!({"op":"command","text":text,"now":1.}));
+        assert!(response["error"].is_string(), "{text} gave {response}");
+        assert!(response.get("reply").is_none());
+    }
+}
+
+#[test]
 fn room_actions_keep_server_authority_and_reject_duplicate_or_unsafe_entries() {
     join();
     playlist();
@@ -178,6 +282,14 @@ fn room_actions_keep_server_authority_and_reject_duplicate_or_unsafe_entries() {
     assert_eq!(cmd("help")["help"], true);
     assert_eq!(cmd("select 2")["reply"]["Set"]["playlistIndex"]["index"], 1);
     assert_eq!(cmd("chat Hi")["reply"]["Chat"], "Hi");
+    for alias in ["ch", "chat"] {
+        // The legacy Hello in join() omits maxChatMessageLength.
+        let full = "🎞".repeat(50);
+        assert_eq!(cmd(&format!("{alias} {full}"))["reply"]["Chat"], full);
+        let too_long = cmd(&format!("{alias} {full}!"));
+        assert!(too_long["reply"].is_null(), "{too_long}");
+        assert!(too_long["error"].as_str().unwrap().contains("50"));
+    }
     assert_eq!(cmd("offset 2")["offset"], 2.);
     assert_eq!(cmd("undo")["undoSeek"], true);
     assert_eq!(

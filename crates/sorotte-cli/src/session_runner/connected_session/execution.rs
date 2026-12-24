@@ -306,6 +306,18 @@ pub(super) fn report_contained_connected_session_player_failure(
     }
 }
 
+fn inbound_needs_readiness_check(runtime: &ClientApplication<MpvAdapter>) -> bool {
+    // A preparing gate can require an explicit pause. Otherwise a viewer
+    // following a running room hasn't made a local unpause attempt.
+    runtime.readiness_gate_holds_current_playback()
+        || (runtime.session().local_paused() == Some(false)
+            && runtime
+                .session()
+                .current_room_playstate()
+                .and_then(|state| state.paused)
+                != Some(false))
+}
+
 fn run_connected_session_branch_runtime_steps(
     runtime: &mut ClientApplication<MpvAdapter>,
     config: &ClientLoopConfig,
@@ -338,13 +350,7 @@ fn run_connected_session_branch_runtime_steps(
             outcome.map_err(|error| ("synchronize room pause state", error.into()))?;
         }
         match event {
-            // Preparing needs an explicit pause to establish playability.
-            // Otherwise receiving a packet is not an unpause attempt.
-            // The compatibility check assumes a player already playing.
-            ConnectedSessionEvent::InboundMessage(_)
-                if runtime.readiness_gate_holds_current_playback()
-                    || runtime.session().local_paused() == Some(false) =>
-            {
+            ConnectedSessionEvent::InboundMessage(_) if inbound_needs_readiness_check(runtime) => {
                 runtime
                     .run_readiness_unpause_attempt(
                         now_seconds,
@@ -1297,6 +1303,37 @@ mod tests {
             ))
             .expect("canonical V2 snapshot should apply");
         session
+    }
+
+    #[test]
+    fn a_viewer_following_the_room_clock_is_not_attempting_a_local_unpause() {
+        for v2 in [true, false] {
+            let mut session = ClientSession::default();
+            session.apply_hello_json(&format!(
+                r#"{{"Hello":{{"username":"alice","room":{{"name":"+room:ABCDEF123456"}},"version":"1.7.5","features":{{"readiness":true,"managedRooms":true,"sorotteReadinessV2":{v2}}}}}}}"#
+            )).unwrap();
+            assert_eq!(session.local_can_control(), Some(false));
+            assert_eq!(session.server_readiness_v2_supported(), v2);
+            let mut app = ClientApplication::new(session, MpvAdapter::simulated());
+            app.session_mut().apply_player_playback_telemetry_update(
+                &sorotte_player_api::PlayerPlaybackTelemetryUpdate::default().with_paused(false),
+            );
+            assert!(inbound_needs_readiness_check(&app));
+            app.session_mut()
+                .apply_message_json_at(
+                    r#"{"State":{"playstate":{"position":0.0,"paused":false,"setBy":"host"}}}"#,
+                    1.0,
+                )
+                .unwrap();
+            assert!(!inbound_needs_readiness_check(&app));
+            app.session_mut()
+                .apply_message_json_at(
+                    r#"{"State":{"playstate":{"position":1.0,"paused":true,"setBy":"host"}}}"#,
+                    2.0,
+                )
+                .unwrap();
+            assert!(inbound_needs_readiness_check(&app));
+        }
     }
 
     #[test]

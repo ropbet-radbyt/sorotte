@@ -135,7 +135,7 @@ class PlaybackLifecycleSystemTests(unittest.TestCase):
             )
         )
 
-    def test_scheduled_write_failure_is_bound_to_the_exact_large_frame_lease(self) -> None:
+    def test_scheduled_write_failure_is_bound_to_the_held_seek_lease(self) -> None:
         records = [
             {
                 "transition": "TX-DELIVERY-001",
@@ -147,23 +147,16 @@ class PlaybackLifecycleSystemTests(unittest.TestCase):
             },
             {
                 "transition": "TX-DELIVERY-001",
-                "identities": {
-                    "frame-receipt": 41,
-                    "frame-bytes": system.WRITE_FAILURE_FRAME_PAYLOAD_BYTES + 100,
-                },
-            },
-            {
-                "transition": "TX-FAIL-001",
-                "identities": {"frame-receipt": 42},
+                "identities": {"frame-receipt": 41, "frame-bytes": 120},
             },
         ]
-
-        delivery = system.bounded_playback_frame_delivery(
-            records,
-            after=0,
-            minimum_frame_bytes=system.WRITE_FAILURE_FRAME_PAYLOAD_BYTES,
-        )
-        self.assertEqual(delivery["identities"]["frame-receipt"], 41)
+        self.assertEqual(system.held_playback_frame_receipt(records, after=0), 41)
+        self.assertIsNone(system.held_playback_frame_receipt(records[:2], after=0))
+        self.assertIsNone(system.held_playback_frame_receipt(records, after=3))
+        records.append({
+            "transition": "TX-FAIL-001",
+            "identities": {"frame-receipt": 42},
+        })
         self.assertIsNone(
             system.exact_leased_frame_failure(
                 records,
@@ -198,9 +191,7 @@ class PlaybackLifecycleSystemTests(unittest.TestCase):
                 frame_receipt=41,
             )
 
-    def test_fault_frame_is_bounded_and_only_the_follower_gets_a_write_barrier(self) -> None:
-        self.assertGreaterEqual(system.WRITE_FAILURE_FRAME_PAYLOAD_BYTES, 256 * 1024)
-        self.assertLess(system.WRITE_FAILURE_FRAME_PAYLOAD_BYTES, 512 * 1024 - 16 * 1024)
+    def test_only_the_follower_gets_the_targeted_seek_barrier(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             harness = system.PlaybackLifecycleHarness(
@@ -227,7 +218,7 @@ class PlaybackLifecycleSystemTests(unittest.TestCase):
         self.assertNotIn("SOROTTE_LIFECYCLE_WRITE_BARRIER", controller)
         self.assertEqual(
             follower["SOROTTE_LIFECYCLE_WRITE_BARRIER"],
-            system.LIFECYCLE_WRITE_BARRIER_MODE,
+            "leased-seek-frame:4.25",
         )
 
     def test_lifecycle_write_barrier_markers_are_derived_from_follower_evidence(self) -> None:
@@ -1304,6 +1295,44 @@ class PlaybackLifecycleSystemTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "verified clean candidate"):
                 system.stage_privacy_safe_evidence(artifact_dir, root / "safe")
+
+    def test_scheduled_reset_interrupts_idle_relay_before_the_next_small_write(self) -> None:
+        faults = system.lifecycle_faults
+        schedule = faults.FaultSchedule(
+            "idle-reset", 1, (
+                faults.FaultStep("hold", "harness-partition", "channel-hold", 1, 1),
+                faults.FaultStep("reset", "harness-partition", "reset", 2, 0),
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
+            listener = resources.enter_context(socket.socket())
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(2.0)
+            proxy = system.ProtocolFaultProxy(
+                upstream_host="127.0.0.1",
+                upstream_port=listener.getsockname()[1],
+                role="follower",
+                ledger=system.TraceLedger(pathlib.Path(directory) / "trace.jsonl", "idle-reset"),
+                fault_cursor=faults.FaultScheduleCursor(schedule),
+            )
+            resources.callback(proxy.close)
+            client = resources.enter_context(
+                socket.create_connection(("127.0.0.1", proxy.port), timeout=2.0)
+            )
+            upstream = resources.enter_context(listener.accept()[0])
+            upstream.settimeout(2.0)
+            client.sendall(b"first\n")
+            self.assertEqual(self.receive_exact(upstream, 6), b"first\n")
+            upstream.sendall(b"ack\n")
+            self.assertEqual(self.receive_exact(client, 4), b"ack\n")
+            proxy.apply_scheduled_write_failure_hold()
+            proxy.apply_scheduled_write_failure_reset()
+            # Neither peer should need to send again to unblock a relay reader.
+            self.wait_until(lambda: proxy.completed_connection_count == 1)
+            with self.assertRaises((BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                client.sendall(b"seek\n")
+            self.assertIsNone(proxy.error)
 
     def test_protocol_fault_proxy_fragments_then_holds_and_releases_reconnect(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -1,5 +1,5 @@
 use sorotte_client_app::app_boundary::state::{
-    ServerPort, parse_host_and_optional_port_from_host_arg, stored_client_settings_runtime_snapshot,
+    ServerPort, stored_client_settings_runtime_snapshot,
 };
 
 use crate::env_support::parse_env_port;
@@ -21,17 +21,12 @@ pub(crate) fn apply_stored_client_settings(
     }
     // An invalid explicit/embedded stored port must not fall through to a
     // different stored port. An invalid environment port does not shadow it.
-    let embedded_port = settings
-        .host
-        .as_deref()
-        .and_then(|host| parse_host_and_optional_port_from_host_arg(host).1);
     if env_value("SOROTTE_CLIENT_PORT")
         .and_then(|value| parse_env_port(&value))
         .is_none()
-        && let Some(port) = settings
+        && let Some(port) = resolved
+            .settings
             .port
-            .or(embedded_port)
-            .or(resolved.settings.port)
             .and_then(|port| ServerPort::new(port).ok())
     {
         config.port = port.get();

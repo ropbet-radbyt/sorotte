@@ -66,7 +66,7 @@ MPV_FRAMED_TRANSCRIPT_CORPUS_FILE_COUNT = CORPUS_COUNTS["mpv_framed_transcript"]
 MPV_FRAMED_TRANSCRIPT_CORPUS_DIRECTORY = (
     REPO_ROOT / MPV_FRAMED_TRANSCRIPT_CORPUS_PATH
 )
-FUZZ_TOOLCHAIN = "nightly-2026-11-17"
+FUZZ_TOOLCHAIN = "nightly-2026-12-24"
 CARGO_FUZZ_INSTALL_COMMAND = [
     "cargo",
     f"+{FUZZ_TOOLCHAIN}",
@@ -395,7 +395,7 @@ class ProtocolFuzzPolicyTests(unittest.TestCase):
                 },
                 "sorotte-protocol": {"path": "../crates/sorotte-protocol"},
                 "tokio": {
-                    "version": "=1.54.2",
+                    "version": "=1.55.0",
                     "features": ["io-util", "rt", "sync"],
                 },
             },
@@ -435,7 +435,7 @@ class ProtocolFuzzPolicyTests(unittest.TestCase):
         self.assertIn(("libfuzzer-sys", "0.4.13"), locked_versions)
         self.assertIn(("serde", "1.0.230"), locked_versions)
         self.assertIn(("serde_json", "1.0.157"), locked_versions)
-        self.assertIn(("tokio", "1.54.2"), locked_versions)
+        self.assertIn(("tokio", "1.55.0"), locked_versions)
 
     def test_target_exercises_every_public_decode_boundary_and_oracle(self) -> None:
         target = FUZZ_TARGET_PATH.read_text(encoding="utf-8")

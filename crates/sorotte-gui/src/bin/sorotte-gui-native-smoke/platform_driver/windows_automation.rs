@@ -183,7 +183,8 @@ impl PlatformNativeGuiDriver {
     ) -> Option<String> {
         // SAFETY: The interface is owned by the current UI Automation traversal; unavailable
         // properties are represented as missing names for resilient smoke-driver matching.
-        unsafe { element.CurrentName().ok() }.map(|value| value.to_string().trim().to_owned())
+        unsafe { element.CurrentName().ok() }
+            .map(|value| String::from_utf16_lossy(&value).trim().to_owned())
     }
 
     pub(super) fn automation_element_name_required(
@@ -194,7 +195,7 @@ impl PlatformNativeGuiDriver {
         unsafe {
             element
                 .CurrentName()
-                .map(|value| value.to_string().trim().to_owned())
+                .map(|value| String::from_utf16_lossy(&value).trim().to_owned())
                 .map_err(|error| format!("failed to read UI Automation element name: {error}"))
         }
     }
@@ -205,7 +206,7 @@ impl PlatformNativeGuiDriver {
         // SAFETY: The interface is owned by the current UI Automation traversal; controls may
         // omit automation IDs, so callers treat lookup failure as an empty ID.
         unsafe { element.CurrentAutomationId().ok() }
-            .map(|value| value.to_string().trim().to_owned())
+            .map(|value| String::from_utf16_lossy(&value).trim().to_owned())
             .unwrap_or_default()
     }
 
@@ -320,7 +321,7 @@ impl PlatformNativeGuiDriver {
         // SAFETY: The pattern was obtained from the active UI Automation element; HRESULT
         // failures are returned as smoke-driver errors.
         unsafe { pattern.CurrentValue() }
-            .map(|value| value.to_string())
+            .map(|value| String::from_utf16_lossy(&value))
             .map_err(|error| format!("failed to read edit control value: {error}"))
     }
 
@@ -657,8 +658,8 @@ impl PlatformNativeGuiDriver {
                     rect.bottom,
                 ]);
                 nodes.push(NativeAccessibilityNode {
-                    name: name.to_string().trim().to_owned(),
-                    automation_id: automation_id.to_string(),
+                    name: String::from_utf16_lossy(&name).trim().to_owned(),
+                    automation_id: String::from_utf16_lossy(&automation_id),
                     control_type: control_type.0,
                     enabled: enabled.as_bool(),
                     focused: focused.as_bool(),

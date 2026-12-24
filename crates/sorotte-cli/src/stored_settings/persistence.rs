@@ -144,28 +144,7 @@ pub(crate) fn persist_sorotte_cli_per_player_arguments_setting(
         return Ok(());
     };
     shared_update_sorotte_ini_stored_client_settings_at_path(&path, |settings| {
-        let mut per_player_arguments = settings.per_player_arguments.take().unwrap_or_default();
-        if let Some(normalized_player_path) =
-            normalize_player_path_for_stored_per_player_arguments_lookup(player_path)
-        {
-            let duplicate_keys = per_player_arguments
-                .keys()
-                .filter(|stored_player_path| stored_player_path.as_str() != player_path)
-                .filter_map(|stored_player_path| {
-                    let normalized_stored_path =
-                        normalize_player_path_for_stored_per_player_arguments_lookup(
-                            stored_player_path,
-                        )?;
-                    (normalized_stored_path == normalized_player_path)
-                        .then_some(stored_player_path.clone())
-                })
-                .collect::<Vec<_>>();
-            for duplicate_key in duplicate_keys {
-                per_player_arguments.remove(&duplicate_key);
-            }
-        }
-        per_player_arguments.insert(player_path.to_owned(), player_args.to_vec());
-        settings.per_player_arguments = Some(per_player_arguments);
+        settings.set_player_arguments_for_path(player_path, Some(player_args.to_vec()));
     })
 }
 

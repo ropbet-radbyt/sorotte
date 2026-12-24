@@ -221,6 +221,34 @@ where
             }
             break;
         }
+        // A missing destination must fail before startup can write to a
+        // fallback profile. Keep empty attached values separate from omissions.
+        let (name, attached) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+        let destination = match name {
+            "--config-path" => Some(&mut overrides.config_path),
+            "--config-root" => Some(&mut overrides.config_root),
+            "--language" => Some(&mut overrides.language),
+            "--player-path" => {
+                overrides.connect_requested = true;
+                Some(&mut overrides.player_path)
+            }
+            "--load-playlist-from-file" => Some(&mut overrides.load_playlist_from_file),
+            _ => None,
+        };
+        if let Some(destination) = destination {
+            *destination = attached
+                .map(str::to_owned)
+                .or_else(|| take_next_non_flag_arg(&mut iter))
+                .filter(|value| !value.trim().is_empty());
+            if destination.is_none() {
+                overrides
+                    .unknown_options
+                    .push(SyncplayClientArgumentIssue::missing_value(name));
+            }
+            continue;
+        }
         if let Some(value) = attached_long_option_value(&arg, "--host") {
             overrides.connect_requested = true;
             replace_host_override(&mut overrides, "--host", value);
@@ -257,12 +285,6 @@ where
             "--clear-gui-data" => {
                 overrides.clear_gui_data_requested = true;
             }
-            "--config-path" => {
-                overrides.config_path = take_next_non_flag_arg(&mut iter);
-            }
-            "--config-root" => {
-                overrides.config_root = take_next_non_flag_arg(&mut iter);
-            }
             "--no-store" => {
                 overrides.no_store = true;
             }
@@ -275,16 +297,6 @@ where
             }
             value if value.starts_with("-psn=") => {
                 // macOS process-serial-number compatibility black hole.
-            }
-            "--language" => {
-                overrides.language = take_next_non_flag_arg(&mut iter);
-            }
-            "--player-path" => {
-                overrides.connect_requested = true;
-                overrides.player_path = take_next_non_flag_arg(&mut iter);
-            }
-            "--load-playlist-from-file" => {
-                overrides.load_playlist_from_file = take_next_non_flag_arg(&mut iter);
             }
             "--no-gui" => {
                 overrides.connect_requested = true;

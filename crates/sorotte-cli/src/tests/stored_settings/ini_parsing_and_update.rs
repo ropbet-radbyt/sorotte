@@ -121,6 +121,35 @@ fn utc_timestamp_string_roundtrips_fixed_timestamp() {
 }
 
 #[test]
+fn automatic_update_recovers_from_clock_rollback() {
+    let now = parse_utc_timestamp("2026-03-01 12:00:00.000").unwrap();
+    let last_checked = "2040-01-01 00:00:00.000";
+    assert!(should_run_headless_automatic_update_check(
+        Some(&StoredClientSettings {
+            check_for_updates_automatically: Some(true),
+            last_checked_for_updates: Some(last_checked.to_owned()),
+            ..StoredClientSettings::default()
+        }),
+        now,
+    ));
+}
+
+#[test]
+fn automatic_update_rejects_impossible_calendar_dates() {
+    assert!(parse_utc_timestamp("2024-02-29 00:00:00.000").is_some());
+    let now = parse_utc_timestamp("2026-03-01 12:00:00.000").unwrap();
+    let last_checked = "2026-02-29 12:00:00.000";
+    assert!(should_run_headless_automatic_update_check(
+        Some(&StoredClientSettings {
+            check_for_updates_automatically: Some(true),
+            last_checked_for_updates: Some(last_checked.to_owned()),
+            ..StoredClientSettings::default()
+        }),
+        now,
+    ));
+}
+
+#[test]
 fn should_run_headless_automatic_update_check_honors_frequency() {
     let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let recent_timestamp = utc_timestamp_string(

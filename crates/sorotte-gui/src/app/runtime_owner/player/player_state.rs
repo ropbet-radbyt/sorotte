@@ -3,6 +3,10 @@ use crate::app::runtime_state::GuiRuntimeState;
 
 use sorotte_plex::{is_plex_playlist_uri, parse_plex_playlist_uri};
 
+fn player_identifiers_equal(left: &str, right: &str) -> bool {
+    left == right || (cfg!(windows) && !left.contains("://") && left.eq_ignore_ascii_case(right))
+}
+
 impl GuiPersistedConfigRuntimeOwner {
     /// Playlist identity can name Plex while the matching physical source is
     /// local. Only a loaded Plex identity/URL establishes a Plex source.
@@ -29,6 +33,10 @@ impl GuiPersistedConfigRuntimeOwner {
     }
 
     pub(in crate::app::runtime_owner) fn normalized_current_player_match_key(path: &str) -> String {
+        // URL paths, query values and trailing slashes can identify distinct videos.
+        if path.contains("://") {
+            return path.trim().to_owned();
+        }
         let mut key = path.trim().replace('\\', "/");
         while key.ends_with('/') && key.len() > 1 {
             key.pop();
@@ -159,28 +167,16 @@ impl GuiPersistedConfigRuntimeOwner {
         }
 
         if browser_is_url(target) {
-            return if cfg!(windows) {
-                local_file.name.eq_ignore_ascii_case(target)
-            } else {
-                local_file.name == target
-            };
+            return local_file.name == target;
         }
         if Self::local_media_target_has_path_context(target) {
             return false;
         }
 
-        let target_name = if browser_is_url(target) {
-            Some(target)
-        } else {
-            Path::new(target).file_name().and_then(|name| name.to_str())
-        };
-        target_name.is_some_and(|target_name| {
-            if cfg!(windows) {
-                local_file.name.eq_ignore_ascii_case(target_name)
-            } else {
-                local_file.name == target_name
-            }
-        })
+        Path::new(target)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| player_identifiers_equal(&local_file.name, name))
     }
 
     pub(in crate::app::runtime_owner) fn current_player_is_loading_media_target(
@@ -280,11 +276,7 @@ impl GuiPersistedConfigRuntimeOwner {
             .map(str::trim)
             .filter(|path| !path.is_empty());
         if let (Some(current_path), Some(next_path)) = (current_path, next_path) {
-            return if cfg!(windows) {
-                current_path.eq_ignore_ascii_case(next_path)
-            } else {
-                current_path == next_path
-            };
+            return player_identifiers_equal(current_path, next_path);
         }
 
         let current_name = current.name.trim();
@@ -293,11 +285,7 @@ impl GuiPersistedConfigRuntimeOwner {
             return false;
         }
 
-        if cfg!(windows) {
-            current_name.eq_ignore_ascii_case(next_name)
-        } else {
-            current_name == next_name
-        }
+        player_identifiers_equal(current_name, next_name)
     }
 
     pub(super) fn local_file_update_replaces_current_file(
@@ -335,5 +323,35 @@ impl GuiPersistedConfigRuntimeOwner {
             return;
         };
         self.player_position_seconds = Some(position_seconds.clamp(0.0, duration_seconds));
+    }
+}
+
+#[cfg(test)]
+mod url_identity_tests {
+    use super::*;
+
+    #[test]
+    fn playlist_url_switch_changes_identity_even_without_a_path() {
+        let first = "https://media.example.test/watch?v=AbC";
+        let second = "https://media.example.test/watch?v=aBc";
+        for paths in [false, true] {
+            let file = |url: &str| {
+                let update = LocalFileUpdate::new(url);
+                if paths { update.with_path(url) } else { update }
+            };
+            let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
+            owner.player_local_file = Some(file(first));
+            assert!(owner.current_player_matches_media_target(first));
+            assert_eq!(
+                (
+                    owner.current_player_matches_media_target(second),
+                    GuiPersistedConfigRuntimeOwner::local_file_update_replaces_current_file(
+                        owner.player_local_file.as_ref(),
+                        &file(second)
+                    )
+                ),
+                (false, true)
+            );
+        }
     }
 }

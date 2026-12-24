@@ -40,9 +40,10 @@ async function durationMillis(file, signal) {
     }
 }
 
-// Store sizes on scan entries, not File objects for the entire library.
-// A rescan replaces the entries. Reopen the selected file to check its size.
+// Read current metadata in bounded batches and keep only matching files.
 async function sameSize(target, roots, signal) {
+    // A skipped directory could contain a second file of the same size.
+    if (roots.some(root => root.needsAccess || root.incomplete)) return null;
     const hits = [];
     function* entries() {
         for (const [order, root] of roots.entries()) {
@@ -60,10 +61,10 @@ async function sameSize(target, roots, signal) {
             if (next.done) return;
             const { item, order } = next.value;
             const { entry, depth } = item;
-            if (item.size != null && item.size !== target.size) continue;
             try {
+                // A file handle may refer to a completed download or replacement
+                // since the last lookup. A previous size cannot rule it out.
                 const file = entry.getFile ? await entry.getFile() : entry;
-                item.size = file.size;
                 if (file.size === target.size) hits.push({ file, order, depth });
             } catch { incomplete = true; }
         }
@@ -76,7 +77,10 @@ async function sameSize(target, roots, signal) {
 export async function localMatch(target, roots, signal, probe = durationMillis) {
     const copies = [], files = [];
     let unreadable = false;
-    const names = new Set((target.aliases?.length ? target.aliases : [target.name]).map(fold));
+    // Use the same Unicode form for ranking as for the folder index. Keep
+    // the original name and File object for playback and display.
+    const aliases = (target.aliases?.length ? target.aliases : [target.name]).map(name => name.normalize("NFC"));
+    const names = new Set(aliases.map(fold));
     for (const [order, root] of roots.entries()) {
         for (const key of names) {
             for (const { entry, depth } of root.index.get(key) || []) {
@@ -84,12 +88,12 @@ export async function localMatch(target, roots, signal, probe = durationMillis) 
                 try { file = entry.getFile ? await entry.getFile() : entry; }
                 catch { unreadable = true; continue; }
                 const { name, size } = file;
-                files.push({ name, size, root: order, depth });
+                files.push({ name: name.normalize("NFC"), size, root: order, depth });
                 copies.push({ file, name, size, folder: root.name });
             }
         }
     }
-    const match = call("local", { target, files });
+    const match = call("local", { target: { ...target, aliases }, files });
     if (match.index != null) return { copy: copies[match.index] };
     if (match.ambiguous || target.conflict) return match;
     const miss = unreadable ? { message: "A matching file couldn’t be opened. Rescan its folder." } :
@@ -207,6 +211,7 @@ export function createFolders(changed) {
 
     async function scan(root, prompt = false) {
         root.busy = true;
+        root.incomplete = false;
         root.status = "Scanning…";
         root.index.clear();
         render();
@@ -214,8 +219,10 @@ export function createFolders(changed) {
         async function walk(dir, depth = 1) {
             for await (const entry of dir.values()) {
                 if (root.removing) return;
-                if (entry.kind === "directory") await walk(entry, depth + 1);
-                else if (video.test(entry.name)) {
+                if (entry.kind === "directory") {
+                    try { await walk(entry, depth + 1); }
+                    catch { root.incomplete = true; }
+                } else if (video.test(entry.name)) {
                     indexFile(root.index, entry, depth);
                     count++;
                 }
@@ -231,8 +238,10 @@ export function createFolders(changed) {
             else {
                 await walk(handle);
                 root.status = count + (count === 1 ? " video" : " videos");
+                if (root.incomplete) root.status += " · Scan incomplete. Check subfolder access and rescan.";
             }
         } catch {
+            root.incomplete = true;
             root.index.clear();
             root.status = "Couldn’t read this folder. Check access and retry.";
         } finally {

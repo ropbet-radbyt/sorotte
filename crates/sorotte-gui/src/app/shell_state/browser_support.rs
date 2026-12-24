@@ -118,7 +118,27 @@ pub(in crate::app) fn save_playlist_entries_to_path(
     path: &str,
     entries: &[String],
 ) -> Result<(), String> {
-    std::fs::write(path, playlist_entries_multiline_text(entries))
+    let m3u = std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u") || ext.eq_ignore_ascii_case("m3u8"));
+    let mut contents = String::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.contains(['\r', '\n']) {
+            return Err(format!(
+                "Cannot save playlist entry {}. Remove the line break or replace this entry before saving.",
+                index + 1
+            ));
+        }
+        if index != 0 {
+            contents.push('\n');
+        }
+        // A bare # starts an M3U comment, even when it names a real video.
+        if m3u && entry.starts_with('#') {
+            contents.push_str("./");
+        }
+        contents.push_str(entry);
+    }
+    std::fs::write(path, contents)
         .map_err(|error| format!("Failed to save playlist file '{path}': {error}"))
 }
 

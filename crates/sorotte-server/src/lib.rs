@@ -597,6 +597,7 @@ pub struct ServerRuntime {
     persistent_room_inactivity_expiry_seconds: f64,
     persistent_room_owner_by_room: BTreeMap<String, String>,
     persistent_room_created_at_by_room: BTreeMap<String, f64>,
+    // Elapsed clock for cooldowns and retention. Per-room creation times above are persisted wall times.
     persistent_room_last_creation_by_identity: BTreeMap<String, f64>,
     persistent_room_last_activity_at: BTreeMap<String, f64>,
     persistent_room_quota_secret: [u8; 32],

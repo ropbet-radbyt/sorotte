@@ -230,7 +230,12 @@ fn parse_serialized_python_string_cursor(input: &str, index: &mut usize) -> Opti
                 'n' => parsed.push('\n'),
                 'r' => parsed.push('\r'),
                 't' => parsed.push('\t'),
-                other => parsed.push(other),
+                // Python keeps the backslash on an unrecognized escape.
+                // Dropping it changes paths such as D:\Movies to D:Movies.
+                other => {
+                    parsed.push('\\');
+                    parsed.push(other);
+                }
             }
             continue;
         }

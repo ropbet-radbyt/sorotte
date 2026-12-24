@@ -169,7 +169,9 @@ impl ClientSession {
             return Vec::new();
         }
         let (room, inline_password) = Self::normalize_runtime_controlled_room_input(room);
-        if room.is_empty() {
+        // A server can truncate Set.room and confirm a different destination.
+        // Validate before replacing either the membership or a pending switch.
+        if room.is_empty() || room.chars().count() > self.room_name_limit() {
             return Vec::new();
         }
         if let Some(password) = inline_password.as_deref() {

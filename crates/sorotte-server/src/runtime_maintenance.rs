@@ -285,14 +285,18 @@ impl ServerRuntime {
         if self.stats_next_snapshot_at_seconds.is_none() {
             self.initialize_stats_snapshot_schedule_at(now_seconds);
         }
-        let Some(mut next_snapshot_at_seconds) = self.stats_next_snapshot_at_seconds else {
+        let Some(due) = self.stats_next_snapshot_at_seconds else {
             return Ok(());
         };
-        while next_snapshot_at_seconds <= now_seconds {
-            self.record_stats_snapshot_at(next_snapshot_at_seconds)?;
-            next_snapshot_at_seconds += self.stats_snapshot_interval_seconds;
+        if due <= now_seconds {
+            // We only know who is connected now. Skip missed samples while
+            // keeping the next tick on the original port-staggered schedule.
+            self.record_stats_snapshot_at(now_seconds)?;
+            let interval = self.stats_snapshot_interval_seconds;
+            let remaining = interval - (now_seconds - due) % interval;
+            self.stats_next_snapshot_at_seconds =
+                Some((now_seconds + remaining).max(now_seconds.next_up()));
         }
-        self.stats_next_snapshot_at_seconds = Some(next_snapshot_at_seconds);
         Ok(())
     }
 
@@ -594,12 +598,8 @@ impl ServerRuntime {
         };
         let mut outbound_messages =
             self.mark_playback_barrier_participant_disconnected(client_id, &session.room)?;
-        outbound_messages
-            .extend(self.mark_room_buffering_participant_disconnected(client_id, &session.room)?);
         outbound_messages.extend(self.detach_readiness_membership(client_id, true)?);
-        let Some(session) = self.remove_session_tracking(client_id) else {
-            return Ok(outbound_messages);
-        };
+        outbound_messages.extend(self.retire_session(client_id, &session.room, None)?);
         outbound_messages.extend(self.refresh_mixed_readiness_cohort(&session.room)?);
         self.cleanup_room_if_empty(&session.room)?;
         let left_message = user_event_message(
@@ -632,14 +632,30 @@ impl ServerRuntime {
         Ok(outbound_messages)
     }
 
-    pub(crate) fn remove_session_tracking(&mut self, client_id: &str) -> Option<ServerSession> {
-        if !self.sessions.contains_key(client_id) {
-            return None;
+    pub(crate) fn retire_session(
+        &mut self,
+        client_id: &str,
+        room: &str,
+        replacement_buffering_room: Option<&str>,
+    ) -> Result<Vec<DirectedProtocolMessage>, ServerRuntimeError> {
+        // A capable replacement in the same room still counts toward quorum.
+        // Fenced transports are already excluded and need their fence during cleanup.
+        if replacement_buffering_room == Some(room)
+            || self.playback_barrier_fenced_clients.contains(client_id)
+        {
+            let updates = self.mark_room_buffering_participant_disconnected(client_id, room)?;
+            self.remove_session_tracking(client_id);
+            return Ok(updates);
         }
-        let status_supported = self
-            .sessions
-            .get(client_id)
-            .is_some_and(|session| session.capabilities.participant_status_v1);
+        self.remove_session_tracking(client_id);
+        self.mark_room_buffering_participant_disconnected(client_id, room)
+    }
+
+    fn remove_session_tracking(&mut self, client_id: &str) {
+        let Some(session) = self.sessions.get(client_id) else {
+            return;
+        };
+        let status_supported = session.capabilities.participant_status_v1;
         let membership_epoch = self.client_room_join_order(client_id);
         emit_server_lifecycle_transition(
             "ROOM-LEAVE-001",
@@ -676,7 +692,9 @@ impl ServerRuntime {
             Disposition::Applied,
             &[("membership-epoch", membership_epoch)],
         );
-        let session = self.sessions.remove(client_id)?;
+        let Some(session) = self.sessions.remove(client_id) else {
+            return;
+        };
         self.playback_barrier_fenced_clients.remove(client_id);
         let _ = self
             .room_roster
@@ -704,7 +722,6 @@ impl ServerRuntime {
             Disposition::Applied,
             &[("membership-epoch", membership_epoch)],
         );
-        Some(session)
     }
 
     /// Retires one connection's advisory status and every cached projection
@@ -1071,6 +1088,7 @@ impl ServerRuntime {
         persisted_rooms: BTreeMap<String, PersistedRoomState>,
     ) {
         let now_seconds = self.current_time_seconds();
+        let local_seconds = self.local_time_seconds();
         for (room_name, persisted_room) in persisted_rooms {
             let persisted_last_activity_at_seconds = persisted_room.last_activity_at_seconds;
             let position = persisted_room.position;
@@ -1095,8 +1113,11 @@ impl ServerRuntime {
             } else {
                 now_seconds
             };
+            // Account for time before startup once. Local timestamps can be
+            // negative when the room predates this process.
+            let local_activity = local_seconds - (now_seconds - last_activity_at_seconds);
             self.persistent_room_last_activity_at
-                .insert(room_name.clone(), last_activity_at_seconds);
+                .insert(room_name.clone(), local_activity);
             let created_at_seconds = if persisted_room.created_at_seconds.is_finite()
                 && persisted_room.created_at_seconds > 0.0
                 && persisted_room.created_at_seconds <= now_seconds
@@ -1109,12 +1130,13 @@ impl ServerRuntime {
                 .insert(room_name.clone(), owner_bucket.clone());
             self.persistent_room_created_at_by_room
                 .insert(room_name.clone(), created_at_seconds);
+            let local_creation = local_seconds - (now_seconds - created_at_seconds);
             self.persistent_room_last_creation_by_identity
                 .entry(owner_bucket.clone())
                 .and_modify(|last_creation| {
-                    *last_creation = last_creation.max(created_at_seconds);
+                    *last_creation = last_creation.max(local_creation);
                 })
-                .or_insert(created_at_seconds);
+                .or_insert(local_creation);
             let room_playback = self
                 .room_playback_states
                 .entry(room_name.clone())
@@ -1226,7 +1248,9 @@ impl ServerRuntime {
     }
 
     pub(crate) fn room_should_be_retained_when_empty(&self, room_name: &str) -> bool {
-        self.room_is_persistent(room_name) && !self.room_playlist_state(room_name).files.is_empty()
+        self.room_is_permanent(room_name)
+            || (self.room_is_persistent(room_name)
+                && !self.room_playlist_state(room_name).files.is_empty())
     }
 
     pub(crate) fn persistent_room_creation_identity(&self, client_id: &str) -> String {
@@ -1291,38 +1315,42 @@ impl ServerRuntime {
         room_name: &str,
         files: &[String],
         identity: &str,
-        now_seconds: f64,
     ) -> bool {
         if !self.persistent_room_creation_required(room_name, files) {
             return true;
         }
 
-        let retained_client_rooms = self
-            .room_playlists
-            .iter()
-            .filter(|(existing_room, playlist)| {
-                !playlist.files.is_empty()
-                    && self.room_is_persistent(existing_room)
-                    && !self.room_is_permanent(existing_room)
-            })
-            .count();
-        if retained_client_rooms >= self.max_persistent_rooms {
-            return false;
+        // A room can become permanent after its creator was recorded. Keep
+        // that ownership for a later demotion, but count the same set of
+        // client-retained rooms against both limits.
+        let mut retained_client_rooms = 0;
+        let mut rooms_owned_by_identity = 0;
+        for (name, playlist) in &self.room_playlists {
+            if playlist.files.is_empty()
+                || !self.room_is_persistent(name)
+                || self.room_is_permanent(name)
+            {
+                continue;
+            }
+            retained_client_rooms += 1;
+            if self
+                .persistent_room_owner_by_room
+                .get(name)
+                .is_some_and(|owner| owner == identity)
+            {
+                rooms_owned_by_identity += 1;
+            }
         }
-        let rooms_owned_by_identity = self
-            .persistent_room_owner_by_room
-            .values()
-            .filter(|owner| owner.as_str() == identity)
-            .count();
-        if rooms_owned_by_identity >= self.max_persistent_rooms_per_identity {
+        if retained_client_rooms >= self.max_persistent_rooms
+            || rooms_owned_by_identity >= self.max_persistent_rooms_per_identity
+        {
             return false;
         }
         self.persistent_room_last_creation_by_identity
             .get(identity)
             .is_none_or(|last_creation| {
-                now_seconds >= *last_creation
-                    && now_seconds - *last_creation
-                        >= self.persistent_room_creation_cooldown_seconds
+                self.local_time_seconds() - *last_creation
+                    >= self.persistent_room_creation_cooldown_seconds
             })
     }
 
@@ -1336,8 +1364,9 @@ impl ServerRuntime {
             .insert(room_name.to_owned(), identity.clone());
         self.persistent_room_created_at_by_room
             .insert(room_name.to_owned(), now_seconds);
+        let local_seconds = self.local_time_seconds();
         self.persistent_room_last_creation_by_identity
-            .insert(identity, now_seconds);
+            .insert(identity, local_seconds);
         let active_owners: BTreeSet<_> = self
             .persistent_room_owner_by_room
             .values()
@@ -1346,9 +1375,8 @@ impl ServerRuntime {
         self.persistent_room_last_creation_by_identity
             .retain(|identity, last_creation| {
                 active_owners.contains(identity)
-                    || (now_seconds >= *last_creation
-                        && now_seconds - *last_creation
-                            <= self.persistent_room_creation_cooldown_seconds)
+                    || local_seconds - *last_creation
+                        <= self.persistent_room_creation_cooldown_seconds
             });
     }
 
@@ -1357,13 +1385,11 @@ impl ServerRuntime {
         self.persistent_room_created_at_by_room.remove(room_name);
     }
 
-    pub(crate) fn expire_inactive_persistent_rooms_at(
-        &mut self,
-        now_seconds: f64,
-    ) -> Result<bool, ServerRuntimeError> {
+    pub(crate) fn expire_inactive_persistent_rooms(&mut self) -> Result<bool, ServerRuntimeError> {
         if self.persistent_room_inactivity_expiry_seconds <= 0.0 {
             return Ok(false);
         }
+        let local_seconds = self.local_time_seconds();
         let expired_rooms: Vec<_> = self
             .persistent_room_last_activity_at
             .iter()
@@ -1371,8 +1397,7 @@ impl ServerRuntime {
                 self.clients_in_room(room_name).is_empty()
                     && self.room_is_persistent(room_name)
                     && !self.room_is_permanent(room_name)
-                    && now_seconds >= **last_activity
-                    && now_seconds - **last_activity
+                    && local_seconds - **last_activity
                         >= self.persistent_room_inactivity_expiry_seconds
             })
             .map(|(room_name, _)| room_name.clone())
@@ -1400,7 +1425,7 @@ impl ServerRuntime {
             return Ok(());
         }
         self.persistent_room_last_activity_at
-            .insert(room_name.to_owned(), now_seconds);
+            .insert(room_name.to_owned(), self.local_time_seconds());
         if self.room_persistence.is_none() {
             return Ok(());
         }
@@ -1460,9 +1485,8 @@ impl ServerRuntime {
                 .persistent_room_last_activity_at
                 .get(room_name)
                 .is_some_and(|last_activity| {
-                    now_seconds >= *last_activity
-                        && now_seconds - *last_activity
-                            < self.persistent_room_activity_heartbeat_interval_seconds()
+                    self.local_time_seconds() - *last_activity
+                        < self.persistent_room_activity_heartbeat_interval_seconds()
                 })
         {
             return Ok(());
@@ -1519,13 +1543,18 @@ impl ServerRuntime {
         if !self.clients_in_room(room_name).is_empty() {
             return Ok(());
         }
-        if self.room_is_permanent(room_name) {
-            self.persist_room_if_needed(room_name)?;
-            return Ok(());
-        }
         if self.room_should_be_retained_when_empty(room_name) {
-            self.persist_room_if_needed(room_name)?;
-            return Ok(());
+            // Keep the same resume position in memory as a database reload.
+            // Only time spent with a viewer in the room counts as playback.
+            let now = self.current_time_seconds();
+            let state = self.room_playback_state_mut(room_name);
+            if !state.paused {
+                state.position = state.position_at(now);
+                state.updated_at_seconds = now;
+                state.paused = true;
+                self.advance_transport_authority_revision(room_name);
+            }
+            return self.persist_room_at_if_needed(room_name, now);
         }
         self.remove_room_runtime_state(room_name);
         self.delete_persisted_room_if_needed(room_name)?;
@@ -1976,6 +2005,25 @@ impl ServerRuntime {
         set_by: Option<&str>,
     ) -> ProtocolMessage {
         let server_ignoring_counter = self.next_server_ignoring_counter(client_id);
+        self.scoped_state_sync_message_for_client(
+            client_id,
+            position,
+            paused,
+            do_seek,
+            set_by,
+            Some(server_ignoring_counter),
+        )
+    }
+
+    pub(crate) fn scoped_state_sync_message_for_client(
+        &mut self,
+        client_id: &str,
+        position: f64,
+        paused: bool,
+        do_seek: impl Into<Option<bool>>,
+        set_by: Option<&str>,
+        server_ignoring_counter: Option<u32>,
+    ) -> ProtocolMessage {
         let server_rtt_seconds = self.server_rtt_seconds(client_id);
         let (pending_client_latency, pending_client_ignoring) =
             self.take_client_passthrough_state_metadata(client_id);
@@ -2006,7 +2054,7 @@ impl ServerRuntime {
                     .as_ref()
                     .and_then(|r| self.room_participant_status_scopes.get(r))
                     .is_some_and(|s| s.terminal),
-                server_ignoring_counter: Some(server_ignoring_counter),
+                server_ignoring_counter,
                 client_latency_calculation: pending_client_latency,
                 client_ignoring_counter: pending_client_ignoring,
                 server_rtt_seconds,
@@ -2335,10 +2383,10 @@ impl ServerRuntime {
             .filter(|(client_id, _)| {
                 excluded_client_id.is_none_or(|excluded| *client_id != excluded)
             })
-            .map(|(_, session)| session.username.to_ascii_lowercase())
+            .map(|(_, session)| session.username.to_lowercase())
             .collect();
 
-        if !all_names.contains(&username.to_ascii_lowercase()) {
+        if !all_names.contains(&username.to_lowercase()) {
             return Some(username.to_owned());
         }
 
@@ -2360,7 +2408,7 @@ impl ServerRuntime {
                 .take(prefix_chars)
                 .collect::<String>();
             chosen_username.extend(std::iter::repeat_n('_', suffix_chars));
-            if !all_names.contains(&chosen_username.to_ascii_lowercase()) {
+            if !all_names.contains(&chosen_username.to_lowercase()) {
                 return Some(chosen_username);
             }
         }

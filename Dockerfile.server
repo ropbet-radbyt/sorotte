@@ -1,17 +1,17 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
 
-FROM rust:1.100.0-trixie@sha256:223cc32ddca8f3ee90c436dbc94b6b5f052ea7f9653c5201e9612f08ad7d21b8 AS builder
+FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS builder
 
 # The base image and its digest are reviewed separately. Install the compiler
 # selected by verification-tools.toml, matching the workspace and CI.
-RUN rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+RUN rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
 
 WORKDIR /src
 COPY . .
 
 RUN cargo build --release --locked -p sorotte-server --bin sorotte-server
 
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 
 ARG BUILD_DATE
 ARG VCS_REF

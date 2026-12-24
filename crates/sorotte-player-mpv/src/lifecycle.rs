@@ -866,6 +866,8 @@ impl PlayerLifecycleState {
                 .and_then(|attempt| attempt.playlist_entry_id)
                 .map(SnapshotField::Known)
                 .unwrap_or(SnapshotField::KnownAbsent),
+            file_duration_seconds: Default::default(),
+            file_size_bytes: Default::default(),
             current_path: SnapshotField::Unavailable,
         }
     }
@@ -4805,6 +4807,8 @@ mod tests {
                     logical_ownership_revoked: false,
                 }),
                 current_playlist_entry_id: SnapshotField::Known(1),
+                file_duration_seconds: Default::default(),
+                file_size_bytes: Default::default(),
                 current_path: SnapshotField::Known("new".to_owned()),
             }),
         );

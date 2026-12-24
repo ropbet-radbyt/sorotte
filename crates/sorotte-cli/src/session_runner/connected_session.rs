@@ -15,7 +15,7 @@ use self::execution::{
     report_contained_connected_session_player_failure, run_connected_session_event,
     run_contained_planned_local_runtime_action,
 };
-use sorotte_client_app::app_boundary::commands::PlannedLocalRuntimeAction;
+use sorotte_client_app::app_boundary::commands::{LocalInputCommand, PlannedLocalRuntimeAction};
 use sorotte_client_app::app_boundary::transport::{
     ConnectedSessionAsyncStream, DEFAULT_INITIAL_HELLO_TIMEOUT, DEFAULT_STARTTLS_RESPONSE_TIMEOUT,
     DEFAULT_TLS_HANDSHAKE_TIMEOUT, negotiate_start_tls_with_policy,
@@ -574,6 +574,7 @@ where
         had_current_v2_membership,
     });
     let mut pending_causally_fenced_player_input = None;
+    let mut pre_hello_lines = 0;
     let initial_hello_deadline = tokio::time::sleep_until(initial_hello_deadline);
     tokio::pin!(initial_hello_deadline);
     let mut outbound_state_sync_enabled = false;
@@ -601,8 +602,8 @@ where
         tokio::pin!(playback_barrier_retry_timer);
         let player_input_fence_active = pending_ready_at_start_on_server_hello.is_some()
             || runtime.session().has_pending_playlist_index_reset_intent();
-        let may_poll_local_input =
-            pending_causally_fenced_player_input.is_none() || !player_input_fence_active;
+        let retrying_player_input = pending_causally_fenced_player_input.is_some();
+        let may_poll_local_input = !retrying_player_input || !player_input_fence_active;
 
         tokio::select! {
             _ = &mut initial_hello_deadline, if pending_ready_at_start_on_server_hello.is_some() => {
@@ -619,6 +620,12 @@ where
             ) => {
                 match line? {
                     Some(line) => {
+                        // A queued seek can block stdin until Hello. Remember
+                        // which lines were already waiting when the server
+                        // confirmed membership, before handling its reply.
+                        if pending_ready_at_start_on_server_hello.is_some() {
+                            pre_hello_lines = local_input_rx.as_ref().map_or(0, |rx| rx.len());
+                        }
                         let now_seconds = client_runtime_now_seconds();
                         let event_result = run_connected_session_event(
                             runtime,
@@ -734,7 +741,15 @@ where
                     continue;
                 };
 
+                let before_hello =
+                    pending_ready_at_start_on_server_hello.is_some() || pre_hello_lines > 0;
+                if !retrying_player_input {
+                    pre_hello_lines = pre_hello_lines.saturating_sub(1);
+                }
                 if let Some(command) = parse_local_input_command(&local_line) {
+                    if before_hello && matches!(command, LocalInputCommand::Chat(_)) {
+                        continue;
+                    }
                     let dispatch = plan_local_input_dispatch(
                         command,
                         &LocalInputCommandPlanningContext {

@@ -11,6 +11,7 @@ fn gui_client_session_normalizes_public_server_refresh_rows() {
             ("Duplicate".to_owned(), "SYNCPLAY.PL:8999".to_owned()),
             (" ".to_owned(), "backup.example:9000".to_owned()),
             ("Invalid".to_owned(), " :9000 ".to_owned()),
+            ("Bad port".to_owned(), "other.example:65536".to_owned()),
             ("IPv6".to_owned(), "[::1]:8999".to_owned()),
         ],
         Some("fr"),

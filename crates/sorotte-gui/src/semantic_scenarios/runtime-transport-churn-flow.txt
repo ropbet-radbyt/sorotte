@@ -48,3 +48,9 @@ assert-value	main-window:chat-input	<empty>
 apply-main-window-runtime	smoke-room	true	true	false	true	true	true	true	smoke-user,true,true,false	reconnect-post1.mkv|reconnect-post2.mkv	system>reconnected|smoke-user>goodbyereconnect|system>carol left
 assert-label	main-window:user:0	smoke-user
 assert-value	main-window:user:0:state	self=yes, ready=yes, controller=no
+# A room command must wait for the confirmed runtime snapshot.
+enter-text	main-window:chat-input	true	/room next-room
+assert-value	main-window:room	smoke-room
+apply-main-window-runtime	next-room	true	true	false	true	true	true	true	smoke-user,true,true,false	new.mkv	system>connected
+assert-value	main-window:room	next-room
+assert-label	main-window:playlist:0	new.mkv

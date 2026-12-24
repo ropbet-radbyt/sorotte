@@ -1,4 +1,6 @@
 use super::*;
+use sorotte_media_match::{ExactMatch, ExactMatches};
+use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StartupMediaSearchResolution {
@@ -115,7 +117,7 @@ pub(crate) fn resolve_startup_file_with_media_search_fallback(
             continue;
         }
 
-        if let Some(found_path) = search_media_directories_for_startup_file_name(
+        if let Some(found) = search_media_directories_for_startup_file_name(
             directory_path,
             simple_file_name,
             folder_timeout_seconds,
@@ -123,8 +125,15 @@ pub(crate) fn resolve_startup_file_with_media_search_fallback(
             warning_repeat_interval_seconds,
             &mut warning_lines,
         ) {
+            if found.count > 1 {
+                warning_lines.push(format!(
+                    "warning: ambiguous startup file '{simple_file_name}' in '{directory}' ({} equally ranked copies). Specify a path to choose one.",
+                    found.count
+                ));
+                break;
+            }
             return StartupMediaSearchResolution {
-                file: Some(found_path.to_string_lossy().into_owned()),
+                file: Some(found.candidate.to_string_lossy().into_owned()),
                 warning_lines,
             };
         }
@@ -143,14 +152,20 @@ fn search_media_directories_for_startup_file_name(
     warning_threshold_seconds: f64,
     warning_repeat_interval_seconds: f64,
     warning_lines: &mut Vec<String>,
-) -> Option<PathBuf> {
+) -> Option<ExactMatch<PathBuf>> {
     let search_started = Instant::now();
     let mut last_warning_elapsed_seconds = None::<f64>;
     let mut scanned_file_count = 0usize;
-    let mut pending_directories = vec![root_directory.to_path_buf()];
+    let mut pending_directories = VecDeque::from([(root_directory.to_path_buf(), 0)]);
+    let mut matches = ExactMatches::new([target_file_name]);
+    let mut exact_depth = usize::MAX;
     let warning_repeat_interval_seconds = warning_repeat_interval_seconds.max(1.0);
 
-    while let Some(directory) = pending_directories.pop() {
+    // Finish scanning siblings for ties. No deeper file can beat an exact spelling.
+    while let Some((directory, depth)) = pending_directories.pop_front() {
+        if depth > exact_depth {
+            break;
+        }
         if search_started.elapsed().as_secs_f64() > folder_timeout_seconds {
             warning_lines.push(format!(
                 "warning: mediaSearchDirectories aborted recursive startup-file search in '{}' after scanning {} file(s) because folderSearchTimeout was reached",
@@ -193,7 +208,9 @@ fn search_media_directories_for_startup_file_name(
                 continue;
             };
             if file_type.is_dir() {
-                pending_directories.push(entry.path());
+                if depth < exact_depth {
+                    pending_directories.push_back((entry.path(), depth + 1));
+                }
                 continue;
             }
             if !file_type.is_file() {
@@ -202,14 +219,14 @@ fn search_media_directories_for_startup_file_name(
 
             scanned_file_count = scanned_file_count.saturating_add(1);
             let file_name = entry.file_name();
-            if file_name
-                .to_str()
-                .is_some_and(|name| name == target_file_name)
-            {
-                return Some(entry.path());
+            if let Some(name) = file_name.to_str() {
+                matches.consider(name, 0, depth, || Some(entry.path()));
+                if name == target_file_name {
+                    exact_depth = depth;
+                }
             }
         }
     }
 
-    None
+    matches.finish()
 }

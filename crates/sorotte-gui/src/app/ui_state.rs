@@ -5,7 +5,7 @@ use std::{
 
 use sorotte_client_app::app_boundary::{
     persistence::{format_serialized_public_servers_list, parse_serialized_public_servers_list},
-    state::StoredClientSettings,
+    state::{PublicServerConfig, StoredClientSettings},
 };
 
 use super::SYNCPLAY_QSETTINGS_STORE_NAMES;
@@ -249,6 +249,14 @@ impl GuiPersistedUiState {
                 .then_some(state.selected_configuration_tab),
             selected_public_server_address: state
                 .selected_public_server_address()
+                // Replaying a selection writes the host and port at startup.
+                // A default highlight or an old selection can differ from the draft.
+                .filter(|address| {
+                    PublicServerConfig::parse_address(address).is_some_and(|(host, port)| {
+                        current_settings.host.as_deref() == Some(host.as_str())
+                            && current_settings.port == port.map(|value| value.get())
+                    })
+                })
                 .map(str::to_owned),
             selected_media_search_directory: state
                 .selection

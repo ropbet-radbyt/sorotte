@@ -151,16 +151,11 @@ pub(crate) fn managed_mpv_settings_decision_from_settings(
     }
 
     let extra_args = settings
-        .per_player_arguments
-        .as_ref()
-        .and_then(|arguments| arguments.get(player_path))
-        .map(|arguments| {
-            arguments
-                .iter()
-                .map(|argument| normalize_stored_player_argument(argument))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .configured_player_arguments()
+        .iter()
+        .map(String::as_str)
+        .map(normalize_stored_player_argument)
+        .collect::<Vec<_>>();
     let streaming = ClientConfig::resolve(settings).config.playback.streaming;
     let effective_streaming_options = streaming.effective_mpv_options(&extra_args);
     let program = resolve_managed_mpv_launch_program(Path::new(player_path));
@@ -735,6 +730,24 @@ mod tests {
         assert!(!rendered.contains("Authorization: Bearer"));
         assert!(!rendered.contains("--cookies-file"));
         assert!(!rendered.contains("?Signature="));
+    }
+
+    #[test]
+    fn managed_mpv_keeps_advanced_arguments_after_reselecting_the_same_windows_executable() {
+        let settings = StoredClientSettings {
+            player_path: Some(r"c:\Apps\MPV\mpv.exe".to_owned()),
+            per_player_arguments: Some(BTreeMap::from([(
+                "C:/Apps/mpv/mpv.exe".to_owned(),
+                vec!["--cache-secs=75".to_owned()],
+            )])),
+            ..StoredClientSettings::default()
+        };
+        let ManagedMpvSettingsDecision::Launch(config) =
+            managed_mpv_settings_decision_from_settings(Some(&settings))
+        else {
+            panic!("expected mpv launch");
+        };
+        assert_eq!(config.extra_args, ["--cache-secs=75"]);
     }
 
     #[test]

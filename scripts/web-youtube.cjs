@@ -27,6 +27,7 @@ function installPlayer(attempt) {
         mute() {}
         loadVideoById({ startSeconds }) { this.seconds = startSeconds; this.playVideo(); }
         playVideo() {
+            (window.startPositions ??= []).push(this.seconds);
             if (this.stalled || this.id === "FixtureStop") {
                 this.state = 3;
                 return;
@@ -68,21 +69,80 @@ async function mockPlayer(page) {
 }
 
 async function browserFixture(url, newPage, until) {
-    const join = async name => {
+    const join = async (name, room = "Cued") => {
         const page = await newPage();
         page.embedLoads = await mockPlayer(page);
-        await page.goto(url + "/#room=Cued");
+        await page.goto(url + "/#room=" + room);
         await page.fill("#name", name);
         await page.click("#connect");
         await page.waitForSelector("#session");
         return page;
     };
+    const position = async page => Number(await page.inputValue("#position"));
+
+    // Drive the adapter without a running room clock. A zero cue must replace
+    // the blocked ten-second start, even when no time has elapsed.
+    const exact = await join("Exact", "ExactRewind");
+    await exact.evaluate(async () => {
+        const { createYouTube } = await import("/youtube.js");
+        window.cued = createYouTube("FixtureWait", {
+            loaded() {}, title() {}, sample() {}, playing() {},
+            blocked() { window.cueBlocked = true; },
+            error(message) { throw new Error(message); },
+        });
+        window.cued.currentTime = 10;
+    });
+    await until("player is visible for the exact rewind", () => exact.evaluate(async () => {
+        if (!window.cued.duration) return false;
+        try {
+            await window.cued.play();
+            return true;
+        } catch (error) {
+            if (error.name !== "NotAllowedError") throw error;
+            return false;
+        }
+    }));
+    await exact.waitForFunction(() => window.cueBlocked);
+    await exact.evaluate(async () => {
+        window.cued.currentTime = 0;
+        await window.cued.play();
+    });
+    const exactFrame = exact.frame({ url: /sorotte-player\.localhost/ });
+    await exactFrame.waitForFunction(() => window.startPositions.length > 1);
+    assert.deepEqual(await exactFrame.evaluate(() => window.startPositions), [10, 0]);
+    await exact.close();
+
+    const rewind = await join("Rewind", "BlockedRewind");
+    await rewind.click("#empty .youtube");
+    await rewind.fill("#youtubeUrl", "https://youtu.be/FixtureWait");
+    await rewind.click("#youtubeForm button");
+    await rewind.click("#ahead:enabled");
+    await until("cue before blocked playback", async () => await position(rewind) === 10);
+    await rewind.click("#toggle");
+    await rewind.waitForSelector("#resume:visible");
+    const wrapper = rewind.frame({ url: /sorotte-player\.localhost/ });
+    assert.equal(await wrapper.evaluate(() => window.startPositions[0]), 10);
+    await rewind.click("#toggle");
+    await until("paused after blocked autoplay", async () => await rewind.innerText("#toggle") === "Play");
+    await rewind.locator("#position").fill("0");
+    await until("rewind a blocked YouTube cue to zero", async () =>
+        (await rewind.innerText("#clock")).startsWith("00:00") && await rewind.innerText("#status") === "Paused", 3000);
+    // The room can advance between the play request and the iframe command.
+    const requested = performance.now();
+    await rewind.click("#toggle");
+    await wrapper.waitForFunction(() => window.startPositions.length > 1);
+    const start = await wrapper.evaluate(() => window.startPositions[1]);
+    const elapsed = (performance.now() - requested) / 1000;
+    assert(start >= 0 && start <= elapsed && start < 3, `retry started at ${start}s after ${elapsed}s`);
+    await until("play from the start after a blocked cue", async () =>
+        await rewind.innerText("#status") === "Playing" && await position(rewind) < 3, 4000);
+    await rewind.close();
+
     const a = await join("Owner");
     await a.click("#empty .youtube");
     await a.fill("#youtubeUrl", "https://www.youtube.com/shorts/FixtureWait");
     await a.click("#youtubeForm button");
     await a.click("#ahead:enabled");
-    const position = async page => Number(await page.inputValue("#position"));
     await until("initial seek", async () => await position(a) === 10);
     const b = await join("Late");
     await until("late paused join", async () => await position(b) === 10 &&

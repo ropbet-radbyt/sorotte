@@ -237,7 +237,7 @@ mod inbound_order;
 pub mod local_commands;
 pub mod media_resolution;
 mod playlist_additions;
-pub use playlist_additions::playlist_import_lines;
+pub use playlist_additions::{has_extended_m3u_header, playlist_import_lines};
 pub use sorotte_player_api::unique_playlist_additions;
 mod model;
 pub mod native_seek;

@@ -18,6 +18,7 @@ sorotte-lifecycle-evidence = { path = "../sorotte-lifecycle-evidence" }
 tokio = { workspace = true, features = ["io-util", "net"] }
 sorotte-client-app = { path = "../sorotte-client-app" }
 sorotte-client-core = { path = "../sorotte-client-core" }
+sorotte-media-match = { path = "../sorotte-media-match" }
 sorotte-player-mpv = { path = "../sorotte-player-mpv" }
 sorotte-player-api = { path = "../sorotte-player-api" }
 sorotte-protocol = { path = "../sorotte-protocol" }

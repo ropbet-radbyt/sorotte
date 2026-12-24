@@ -354,6 +354,28 @@ fn client_runtime_set_room_is_omitted_when_target_is_empty() {
 }
 
 #[test]
+fn room_limit_counts_canonical_characters_and_preserves_pending_membership_on_refusal() {
+    let mut session = ClientSession::default();
+    session.apply_hello_json(
+        r#"{"Hello":{"username":"alice","room":{"name":"old"},"version":"1.7.5","features":{"maxRoomNameLength":15,"managedRooms":true}}}"#,
+    ).unwrap();
+    let mut runtime = ClientRuntime::new(
+        session,
+        RecordingPlayer::default(),
+        QueuedRuntimeControl::default(),
+    );
+    assert!(runtime.run_set_room("+映:ABCDEF123456:AB-123-456").unwrap());
+    let n = runtime.control().outbound_messages().len();
+    assert_eq!(n, 3);
+    assert!(!runtime.run_set_room("1234567890123456").unwrap());
+    assert_eq!(runtime.control().outbound_messages().len(), n);
+    assert_eq!(
+        runtime.session().connection_target_room(),
+        Some("+映:ABCDEF123456")
+    );
+}
+
+#[test]
 fn client_runtime_set_room_dispatches_when_target_is_whitespace_only() {
     let mut session = ClientSession::default();
     session

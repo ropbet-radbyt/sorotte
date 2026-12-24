@@ -1,7 +1,6 @@
 import { call } from "./core.js";
 import { createPlayer, formatTime } from "./player.js";
 import { progress, forgetProgress } from "./plex-playback.js";
-import { createLibrary } from "./plex.js";
 import { roomVideo } from "./plex-match.js";
 import { createFolders } from "./folders.js";
 
@@ -20,56 +19,63 @@ const preferences = read("localStorage", "sorotte.playback") || {};
 let defaults = {};
 const settings = ["offset", "quorum", "timeout", "timeoutAction", "maxPause", "loopList", "loopOne", "initialReady",
     "namePrivacy", "sizePrivacy", "minUsers", "countdown", "sameNames", "recovery", "notifyChat","start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "quality", "history"];
+function savedSetting(field) {
+    const value = preferences[field.id] ?? defaults[field.id];
+    if (field.type === "checkbox") return Boolean(value ?? field.defaultChecked);
+    if (field.type === "number") return Number(value ?? field.defaultValue);
+    return Array.from(field.options).find(option => option.value === value)?.value ?? field.options[0].value;
+}
 function displaySettings() {
     for (const key of settings) {
         const field = el(key);
-        if (field.type === "checkbox") field.checked = preferences[key] ?? defaults[key] ?? field.defaultChecked;
-        else {
-            field.value = preferences[key] ?? defaults[key] ?? (field.type === "number" ? field.defaultValue : field.options[0].value);
-            if (!field.value && field.tagName === "SELECT") field.selectedIndex = 0;
-        }
+        if (field.type === "checkbox") field.checked = savedSetting(field);
+        else field.value = savedSetting(field);
     }
 }
 function configure() {
-    displaySettings();
+    // A reconnect can happen while Settings is open. Use committed values
+    // without applying the draft or overwriting its fields.
     for (const [id, sign] of [["ahead", "+"], ["back", "−"]]) {
         el(id).textContent = sign + seekStep() + "s";
         el(id).setAttribute("aria-label", "Seek " + id + " " + seekStep() + " seconds");
     }
-    const values = Object.fromEntries(settings.map(key => {
-        const field = el(key);
-        return [key, field.type === "number" ? Number(field.value) : field.type === "checkbox" ? field.checked : field.value];
-    }));
-    call("configure", { ...values, offset: remote ? 0 : values.offset, start: el("start").value || null, buffering: el("buffering").value,
-        rewind: el("rewind").checked, forward: el("forward").checked, slow: el("slow").checked,
-        rewind_at: Number(el("rewindAt").value), forward_at: Number(el("forwardAt").value),
-        threshold: Number(el("threshold").value) || defaults.threshold });
+    const values = Object.fromEntries(settings.map(key => [key, savedSetting(el(key))]));
+    call("configure", { ...values, offset: remote ? 0 : values.offset, start: values.start || null,
+        rewind_at: values.rewindAt, forward_at: values.forwardAt, threshold: values.threshold || defaults.threshold });
 }
 function rememberSession() {
     save("sessionStorage", "sorotte.session", preferences.restore !== false && joined ?
         { ...identity, server: roomServer, remote } : null);
 }
-function savePreferences() {
-    preferences.volume = player.sound.volume;
-    preferences.muted = player.sound.muted;
-    save("localStorage", "sorotte.playback", preferences);
+function savePreferences(changes) {
+    // Each tab keeps its own live playback settings. Merge only deliberate
+    // edits into shared defaults so a stale tab can't restore older choices.
+    Object.assign(preferences, changes);
+    save("localStorage", "sorotte.playback", { ...read("localStorage", "sorotte.playback"), ...changes });
 }
-el("settingsButton").onclick = () => { displaySettings(); el("settings").showModal(); };
+const settingValue = field => field.type === "checkbox" ? field.checked : field.value;
+let settingsAtOpen;
+el("settingsButton").onclick = () => {
+    displaySettings();
+    settingsAtOpen = Object.fromEntries(settings.map(key => [key, settingValue(el(key))]));
+    el("settings").showModal();
+};
 el("closeSettings").onclick = () => el("settings").close();
 el("preferences").onsubmit = event => {
     event.preventDefault();
-    const previous = { ...preferences };
+    const changes = {};
     for (const key of settings) {
-        const field = el(key);
-        preferences[key] = field.type === "checkbox" ? field.checked : field.value;
+        const value = settingValue(el(key));
+        if (value !== settingsAtOpen[key]) changes[key] = value;
     }
-    applyPlaybackPreferences(previous);
+    applyPlaybackPreferences(changes);
     rememberSession();
     updateUnread(unread);
     el("settings").close();
 };
-function applyPlaybackPreferences(previous) {
-    savePreferences();
+function applyPlaybackPreferences(changes) {
+    const previous = { ...preferences };
+    savePreferences(changes);
     configure();
     // A local EOF stops the reporter. Either settings or /offset can bring
     // this same decoder back into range without a new loaded event.
@@ -77,7 +83,7 @@ function applyPlaybackPreferences(previous) {
     else if (player.media && !tracking) startProgress(player.media);
     if (connected() && player.media) {
         if (previous.namePrivacy !== preferences.namePrivacy || previous.sizePrivacy !== preferences.sizePrivacy) shareMedia();
-        if (Number(previous.offset || 0) !== Number(preferences.offset)) player.realign();
+        if (Number(previous.offset ?? 0) !== Number(preferences.offset ?? 0)) player.realign();
     }
 }
 let legacyStart, phaseTimer, resumeCopy, awaitingRoster;
@@ -95,13 +101,24 @@ const roomLogs = new Map();
 const youtubeTitles = new Map();
 let reconnects = 0;
 let lookup, tracking, haveRoster = false, preparing = false;
-const library = createLibrary(sourcesChanged, () => {
+// A failed module fetch is cached for this document. Retry once with
+// a distinct URL, then leave local playback and remote controls available.
+const plex = await import("./plex.js").catch(() => import("./plex.js?retry")).catch(() => null);
+const library = plex?.createLibrary(sourcesChanged, () => {
     endProgress();
     forgetProgress();
     for (const [key, copy] of copies) if (copy.plex) copies.delete(key);
     if (player?.selection?.plex) retireMedia("Disconnected from Plex.");
     sourcesChanged();
-});
+}) ?? {
+    status: "Plex could not load. Reload the page to try again.",
+    open() { note(this.status); },
+};
+if (!plex) {
+    el("serverInfo").textContent = library.status;
+    el("configurePlex").disabled = true;
+    for (const button of document.querySelectorAll(".plex")) button.hidden = true;
+}
 const folders = createFolders(sourcesChanged);
 
 let editSequence = 0, selectionGeneration = 0, switching;
@@ -219,13 +236,17 @@ const seekStep = () => Number(preferences.seekStep) || 10;
 
 function switchRoom(room) {
     if (!connected() || !room || room === identity.room || call("inlinePassword", { room })) return;
+    const reject = reason => {
+        if (el("roomsDialog").open) el("switchResult").textContent = reason;
+        else note(reason);
+        return false;
+    };
     const limit = features.maxRoomNameLength || 35;
     if ([...room].length > limit) {
-        el("controlResult").textContent = "Use a room name of at most " + limit + " characters.";
-        return;
+        return reject("Use a room name of at most " + limit + " characters.");
     }
     const commands = call("switchRoom", { room });
-    if (!commands.length) return note("This server could not switch rooms.");
+    if (!commands.length) return reject("This server could not switch rooms.");
     send(commands);
     el("roomsDialog").close();
 }
@@ -250,6 +271,7 @@ function showRooms() {
 }
 el("roomsButton").onclick = () => {
     el("switchName").value = "";
+    el("switchResult").textContent = "";
     send(call("list"));
     showRooms();
     el("roomsDialog").showModal();
@@ -295,7 +317,7 @@ function setControls() {
     el("ready").setAttribute("aria-pressed", String(ready));
     el("ready").disabled = !active || features.readiness === false;
     const editing = !!pendingEdit;
-    el("addPlex").hidden = !features.sorottePlexPlaylistUris;
+    el("addPlex").hidden = !plex || !features.sorottePlexPlaylistUris;
     for (const button of document.querySelectorAll(".youtube")) {
         button.hidden = features.sharedPlaylists === false;
         button.disabled = editing || !connected() || !canControl;
@@ -306,6 +328,7 @@ function setControls() {
     el("openImport").disabled = editing || !connected() || !canControl || !features.sharedPlaylists;
     el("roomsButton").disabled = !connected();
     el("retryYoutube").disabled = !connected();
+    el("rejoinPlayback").disabled = !active || preparing;
     for (const button of document.querySelectorAll("#choose, #replace, .plex")) {
         button.disabled = editing || !connected() || (!playlist.length && !haveRoster);
     }
@@ -324,7 +347,7 @@ function setControls() {
         el("toggle").disabled = blocked;
     }
     if (!connected() || !canControl || player.target?.paused !== true) el("stayPaused").hidden = true;
-    el("message").disabled = !connected() || features.chat === false;
+    el("message").disabled = !connected();
     el("chat").querySelector("button").disabled = el("message").disabled;
 }
 
@@ -428,6 +451,9 @@ window.addEventListener("pagehide", endProgress);
 
 function mediaEvents() {
     return {
+        bufferingChanged() {
+            if (connected()) send(call("flushPlayback"));
+        },
         attach(media) {
             if (!connected()) return;
             const initiate = Boolean(legacyStart && legacyStart === media.roomKey);
@@ -469,6 +495,15 @@ function mediaEvents() {
             finishPlayback();
         },
         blocked(value) { el("resume").hidden = !value; },
+        recovery(state) {
+            el("localRecovery").hidden = !state;
+            el("rejoinPlayback").hidden = state !== "ready";
+            el("recoveryStatus").textContent = {
+                ready: "Your player is out of sync.",
+                seeking: "Syncing your player…",
+                unseekable: "Out of sync. Wait for seeking to become available or change your copy.",
+            }[state] || "";
+        },
         sound(text, blocked) {
             el("audioStatus").textContent = text;
             el("enableSound").hidden = !blocked;
@@ -485,7 +520,9 @@ function mediaEvents() {
                     "Plex found the video, but this browser could not play the original file. Check server access or try a compatible version.";
             }
             clearMedia(message);
-            if (media.folder && library.server) resolveCurrent(true);
+            // Finish the failed lookup even without Plex so the reader can
+            // retry the folder after the file is repaired or replaced.
+            if (media.folder) resolveCurrent(true);
         },
         warn: note, toggle: () => toggle(),
     };
@@ -749,8 +786,9 @@ function resolveCurrent(skipLocal = false) {
             loadCopy(video, { ...outcome.copy, automatic: true });
             return;
         }
-        const message = localReason + " " + (library.server && outcome.message ?
-            outcome.message : "Open a copy, add a folder or connect Plex in Media sources.");
+        const next = plex ? "Open a copy, add a folder or connect Plex in Media sources." :
+            "Open a copy or add a folder. " + library.status;
+        const message = localReason + " " + (library.server && outcome.message ? outcome.message : next);
         hint(message, true);
         if (library.server) library.present(video, { ...outcome, message });
     }
@@ -813,7 +851,7 @@ function describeSelection() {
     el("choose").textContent = fileOnly || playlist.length ? "Open local copy" : "Open videos";
     el("empty").querySelector(".plex").textContent = current?.plex ? "Open with Plex" : current ? "Find on Plex" : "Browse Plex";
     el("sourceHint").textContent = fileOnly || playlist.length
-        ? "Open your copy or find it on Plex. Adjust what you share in Settings."
+        ? (plex ? "Open your copy or find it on Plex." : "Open your copy.") + " Adjust what you share in Settings."
         : "Everyone plays their own copy. Add videos to share their names in the room playlist.";
 }
 
@@ -876,7 +914,9 @@ function showEditor() {
         rows.append(row);
     }
 }
+let editorSession = 0;
 el("manageList").onclick = () => {
+    editorSession++;
     el("editMessage").textContent = "";
     showEditor();
     el("listDialog").showModal();
@@ -887,27 +927,33 @@ el("undoList").onclick = () => editList("undo");
 el("shuffleAll").onclick = () => editList("shuffle", { all: true });
 el("shuffleNext").onclick = () => editList("shuffle", { all: false });
 let importRequest;
-el("listFile").onclick = () => {
-    importRequest = { owner: identity, generation: selectionGeneration, next: el("insertNext").checked };
-};
+function importContext() {
+    return { editor: editorSession, owner: identity, generation: selectionGeneration, next: el("insertNext").checked };
+}
+el("listFile").onclick = () => { importRequest = importContext(); };
+el("listFile").oncancel = () => { importRequest = null; };
 el("importList").onclick = () => el("listFile").click();
 el("listFile").onchange = async event => {
     const file = event.target.files[0];
     event.target.value = "";
     if (!file) return;
-    const { owner, generation, next } = importRequest ??
-        { owner: identity, generation: selectionGeneration, next: el("insertNext").checked };
+    const { editor, owner, generation, next } = importRequest ?? importContext();
     importRequest = null;
+    // The same room and dialog can be open again by the time a slow read finishes.
+    const current = () => editor === editorSession && el("listDialog").open &&
+        owner === identity && connected() && canControl;
     try {
         if (file.size > 512 * 1024) throw Error();
         const text = await file.text();
-        if (!connected() || !canControl || owner !== identity || !el("listDialog").open) return;
+        if (!current()) return;
         if (pendingEdit) return note(waitingForEdit);
         if (next && generation !== selectionGeneration) return editFailed("stale");
         const result = call("import", { text, m3u: /[.]m3u8?$/i.test(file.name), next });
         el("editMessage").textContent = result.error || (result.message ? "" : "Unable to import that list.");
         send(result.message);
-    } catch { el("editMessage").textContent = "Choose a readable text playlist smaller than 512 KB."; }
+    } catch {
+        if (current()) el("editMessage").textContent = "Choose a readable text playlist smaller than 512 KB.";
+    }
 };
 el("closeList").onclick = () => el("listDialog").close();
 el("retryMatch").onclick = () => { cancelLookup(); resolveCurrent(); };
@@ -931,18 +977,28 @@ function choosePanel(panel) {
 }
 for (const button of panels.children) button.onclick = () => choosePanel(button.dataset.panel);
 compact.addEventListener("change", () => choosePanel(panels.parentNode.dataset.panel));
-document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && (!compact.matches || panels.parentNode.dataset.panel === "messages")) updateUnread(0);
-});
-function chat(message) {
-    if (message.username !== identity.name && (document.hidden || (compact.matches && panels.parentNode.dataset.panel !== "messages"))) updateUnread(unread + 1);
+function chatVisible() {
+    return !document.hidden && (!compact.matches || panels.parentNode.dataset.panel === "messages");
+}
+function atChatEnd(log) {
+    return log.scrollHeight - log.clientHeight - log.scrollTop <= 1;
+}
+function markChatRead() {
+    if (unread && chatVisible() && atChatEnd(el("log"))) updateUnread(0);
+}
+document.addEventListener("visibilitychange", markChatRead);
+el("log").addEventListener("scroll", markChatRead);
+function chat(message, local = false) {
     const log = el("log");
+    const own = local || message.username === identity.name;
+    const follow = own || atChatEnd(log);
+    if (!own && (!chatVisible() || !follow)) updateUnread(unread + 1);
     el("hint")?.remove();
     const entry = document.createElement("p");
     entry.append(textNode("strong", message.username), textNode("span", message.message));
     log.append(entry);
     if (log.childElementCount > 150) log.firstElementChild.remove();
-    log.scrollTop = log.scrollHeight;
+    if (follow) log.scrollTop = log.scrollHeight;
 }
 
 function handle(message) {
@@ -991,8 +1047,13 @@ function handle(message) {
             showPlaylist();
         }
         const hello = message.Hello;
+        const resuming = reconnects > 0 && !message.switched && identity?.room === hello.room.name;
         identity = { name: hello.username, room: hello.room.name };
         features = hello.features || {};
+        const commandsOnly = features.chat === false;
+        el("message").placeholder = commandsOnly ? "Commands only · /help" : "Message or /help";
+        el("message").setAttribute("aria-label", commandsOnly ? "Command" : "Chat message");
+        el("chat").querySelector("button").setAttribute("aria-label", commandsOnly ? "Run command" : "Send message");
         canControl = !features.controlled;
         send(message.reidentify);
         joined = true;
@@ -1004,19 +1065,17 @@ function handle(message) {
         reconnects = 0;
         if (!switching) clearTimeout(joining);
         el("roomTitle").textContent = identity.room;
-        updateUnread(0);
-        choosePanel("queue");
+        // Selecting a panel also scrolls chat and marks it read on desktop.
+        // A transport reconnect should leave the reader where they were.
+        updateUnread(resuming ? unread : 0);
+        if (!resuming) choosePanel("queue");
         el("connection").textContent = "Connected";
         el("connection").title = el("roomServer").selectedOptions[0].textContent;
         el("connection").classList.remove("offline");
-        el("message").maxLength = features.maxChatMessageLength || 150;
         el("lobby").hidden = true;
         el("roomBar").hidden = el("session").hidden = false;
         revealSelection();
-        const invite = new URLSearchParams({ room: identity.room });
-        if (!el("serverChoice").hidden) invite.set("server", roomServer);
-        history.replaceState(null, "", location.pathname + "#" + invite);
-        document.title = identity.room + " · Sorotte";
+        refreshInvite();
         send(call("list"));
         if (switching) {
             setControls();
@@ -1260,6 +1319,10 @@ el("join").onsubmit = event => {
     if (el("connect").disabled) return;
     const name = el("name").value.trim();
     const room = el("room").value.trim();
+    if ([...name].length > 16) {
+        el("joinError").textContent = "Use a display name of at most 16 characters.";
+        return;
+    }
     if (call("inlinePassword", { room })) {
         el("joinError").textContent = "Enter only the room name. Use Rooms after joining to enter a controller password.";
         return;
@@ -1287,9 +1350,20 @@ el("leave").onclick = () => leave();
 el("manageSources").onclick = () => el("sources").showModal();
 el("closeSources").onclick = () => el("sources").close();
 el("configurePlex").onclick = () => library.open(null, null);
+function refreshInvite() {
+    const invite = new URLSearchParams({ room: identity.room });
+    if (!el("serverChoice").hidden) invite.set("server", roomServer);
+    const link = location.origin + location.pathname + "#" + invite;
+    if (location.href !== link) history.replaceState(null, "", link);
+    return link;
+}
+
 el("invite").onclick = async () => {
+    // The fragment can change without a new join. Keep the address bar
+    // fallback and the clipboard tied to the same confirmed membership.
+    const link = refreshInvite();
     try {
-        await navigator.clipboard.writeText(location.href);
+        await navigator.clipboard.writeText(link);
         el("invite").textContent = "Link copied";
         setTimeout(() => { el("invite").textContent = "Copy invite link"; }, 1800);
     } catch { note("Copy the address from your browser to invite someone."); }
@@ -1305,23 +1379,24 @@ function command(text) {
     const action = call("command", {text, editing: Boolean(pendingEdit), now: performance.now() / 1000});
     if (action.waiting) return note(waitingForEdit);
     if (action.undoSeek) return requestPlayback({ undo: true });
-    if (action.error) return note(action.error);
+    if (action.error) {
+        note(action.error);
+        return false;
+    }
     if (action.help) {
-        chat({ username: "Commands · only you", message: "/play, /pause, /seek 1:30, /seek +10, /undo, /offset 2, /toggle, /list, /room NAME, /playlist, /select 2, /next, /delete 2, /undoplaylist, /shuffleremainingplaylist, /shuffleentireplaylist, /queue YOUTUBE_LINK. Start with // to send a slash." });
+        chat({ username: "Commands · only you", message: "/play, /pause, /seek 1:30, /seek +10, /undo, /offset 2, /toggle, /list, /room NAME, /playlist, /select 2, /next, /delete 2, /undoplaylist, /shuffleremainingplaylist, /shuffleentireplaylist, /queue YOUTUBE_LINK. Start with // to send a slash." }, true);
         return;
     }
     if (action.panel) choosePanel(action.panel);
     if (action.rooms) el("roomsButton").click();
-    if (action.room) switchRoom(action.room);
+    if (action.room) return switchRoom(action.room);
     if (action.decision) decideSeek(action.decision);
     if (action.toggle || action.pause != null) return toggle(action.pause);
     if (action.seek != null) return requestPlayback({ position: action.seek, seek: true, roomTime: true });
     if (action.relative != null) return skip(action.relative);
     if (action.offset != null) {
         if (remote || Math.abs(action.offset) > 600) return note("Use an offset between −600 and 600 seconds on a player.");
-        const previous = { ...preferences };
-        preferences.offset = String(action.offset);
-        applyPlaybackPreferences(previous);
+        applyPlaybackPreferences({ offset: String(action.offset) });
         note("Personal offset " + action.offset + " s");
     }
     if (action.reply !== undefined) {
@@ -1335,7 +1410,12 @@ el("chat").onsubmit = event => {
     if (connected() && text) {
         if (text.startsWith("/") && !text.startsWith("//")) {
             if (command(text.slice(1)) === false) return;
-        } else send(call("chat", { text: text.startsWith("//") ? text.slice(1) : text }));
+        } else {
+            const message = text.startsWith("//") ? text.slice(1) : text;
+            const reply = call("chat", { text: message });
+            if (reply?.error) return note(reply.error);
+            send(reply);
+        }
         el("message").value = "";
     }
 };
@@ -1394,6 +1474,9 @@ el("trackOptions").onclick = () => {
 };
 el("enableSound").onclick = () => player.sound.enable();
 el("resume").onclick = () => { player.sound.enable(); player.enable(); };
+el("rejoinPlayback").onclick = () => {
+    if (connected() && !preparing && !resumeCopy) player.rejoin();
+};
 el("toggle").onclick = () => toggle();
 el("stayPaused").onclick = () => toggle(true);
 el("undoSeek").onclick = () => requestPlayback({ undo: true });
@@ -1430,6 +1513,14 @@ function invalidateSelection({ keepListUndo = false } = {}) {
     remoteDuration = 0;
 }
 scrubber.onpointerdown = () => { scrubState = "active"; };
+scrubber.onpointerup = () => {
+    // Returning the thumb to its starting point fires input but no change.
+    // End the preview here. Only change should send a seek to the room.
+    if (scrubState === "active") {
+        scrubState = "idle";
+        dragging = false;
+    }
+};
 scrubber.onpointercancel = cancelScrub;
 scrubber.oninput = () => {
     if (scrubState === "cancelled") {
@@ -1450,14 +1541,14 @@ scrubber.onchange = () => {
 };
 el("mute").onclick = () => {
     player.sound.muted = !player.sound.muted;
-    savePreferences();
+    savePreferences({ muted: player.sound.muted });
     if (!player.sound.muted) player.sound.enable();
     el("mute").textContent = player.sound.muted ? "Unmute" : "Mute";
 };
 el("volume").oninput = event => {
     player.sound.volume = Number(event.target.value);
     player.sound.muted = false;
-    savePreferences();
+    savePreferences({ volume: player.sound.volume, muted: false });
     player.sound.enable();
     el("mute").textContent = "Mute";
 };
@@ -1483,8 +1574,9 @@ document.addEventListener("keydown", event => {
         scrubState = "active";
         return;
     }
-    if (event.key === " ") toggle();
-    else skip(event.key === "ArrowLeft" ? -seekStep() : seekStep());
+    if (event.key === " ") {
+        if (!event.repeat) toggle();
+    } else skip(event.key === "ArrowLeft" ? -seekStep() : seekStep());
     event.preventDefault();
 });
 

@@ -2763,6 +2763,41 @@ fn playlist_boundary(runtime: &ServerRuntime, last: bool, position: f64) -> serd
 }
 
 #[test]
+fn a_local_path_selects_the_published_basename_for_next_and_final_pause() {
+    for last in [false, true] {
+        let mut runtime = completion_room();
+        let mut files = vec![r"C:\Series\One.mkv"];
+        if !last {
+            files.push("Two.mkv");
+        }
+        let send = send_and_acknowledge;
+        send(
+            &mut runtime,
+            "alice",
+            serde_json::json!({"Set":{"playlistChange":{"files":files},"playlistIndex":{"index":0}}}),
+        );
+        runtime.room_playback_state_mut("room1").paused = false;
+        for (id, name, length) in [("alice", "One.mkv", 44), ("bob", "Alternate.mkv", 55)] {
+            send(
+                &mut runtime,
+                id,
+                serde_json::json!({"Set":{"file":{"name":name,"duration":length}}}),
+            );
+        }
+        let finish = playlist_boundary(&runtime, last, 44.);
+        send(&mut runtime, "alice", finish);
+        assert_eq!(
+            runtime.room_playlist_state("room1").index,
+            Some(i64::from(!last))
+        );
+        assert_eq!(
+            runtime.room_participant_status_scopes["room1"].terminal,
+            last
+        );
+    }
+}
+
+#[test]
 fn automatic_next_and_final_pause_recheck_the_selected_duration_and_refresh_the_sender() {
     use sorotte_protocol::file_privacy::{PRIVACY_HIDDEN_FILENAME as hidden, privacy_hash};
     let hash = privacy_hash("one");

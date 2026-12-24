@@ -238,6 +238,7 @@ impl GuiPersistedConfigRuntimeOwner {
         &self,
         state: &GuiRuntimeState,
         player_attached: bool,
+        player_setup: &GuiPlayerSetupRuntimeSnapshot,
     ) -> GuiCommandAvailabilityState {
         let player_runtime_available =
             player_attached || self.player_runtime_available_for_actions();
@@ -258,7 +259,10 @@ impl GuiPersistedConfigRuntimeOwner {
             can_reload_configuration: !busy,
             can_connect_saved_server: !busy
                 && state.saved_session_connect_target().is_some()
-                && !state.connect_blocked_by_player_setup_issue(),
+                && !crate::app::configuration_model::connect_blocked_by_player_setup_issue(
+                    &state.settings.draft,
+                    &player_setup.issue,
+                ),
             can_disconnect_session: !busy && self.session_active(),
             can_connect_public_server: !busy && state.session.public_servers.can_connect,
             can_refresh_public_servers: !busy && state.session.public_servers.can_refresh,
@@ -438,6 +442,13 @@ impl GuiPersistedConfigRuntimeOwner {
         }
 
         let desired_player_setup = self.player_setup_runtime_snapshot_impl();
+        // The shell applies both snapshots in this update. A command computed
+        // from the previous issue could override the new first-run blocker.
+        let desired_command_availability = self.command_availability_for_runtime_state_impl(
+            state,
+            player_attached,
+            &desired_player_setup,
+        );
         if state.player.setup_issue != desired_player_setup.issue {
             handle.push_action(GuiShellAction::ApplyGuiPlayerSetupRuntimeSnapshot(
                 desired_player_setup,
@@ -603,8 +614,6 @@ impl GuiPersistedConfigRuntimeOwner {
             ));
         }
 
-        let desired_command_availability =
-            self.command_availability_for_runtime_state_impl(state, player_attached);
         if state.session.commands != desired_command_availability {
             handle.push_action(GuiShellAction::ApplyGuiCommandRuntimeSnapshot(
                 GuiCommandRuntimeSnapshot {

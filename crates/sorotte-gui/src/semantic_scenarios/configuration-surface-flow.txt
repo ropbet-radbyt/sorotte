@@ -50,6 +50,9 @@ enter-text	settings.connection.room	false	smoke-room
 enter-text	settings.player.executable	false	C:/Windows/System32/notepad.exe
 assert-enabled	settings.player.arguments	true
 enter-text	settings.player.arguments	false	--profile=fast '--title=Watch party' --no-border
+enter-text	settings.player.executable	false	c:/WINDOWS/System32/notepad.exe
+assert-value	settings.player.arguments	--profile=fast '--title=Watch party' --no-border
+enter-text	settings.player.executable	false	C:/Windows/System32/notepad.exe
 enter-text	settings.connection.room_history	false	smoke-backup\nsmoke-room
 activate	configuration:tab:overview
 activate	settings.playback.ready_at_start
@@ -169,6 +172,10 @@ assert-enabled	plugins:plex:disable-sync	true
 assert-enabled	plugins:plex:disable-streaming	true
 activate	configuration-root
 assert-selected	configuration-root	true
+enter-text	settings.connection.host	false	syncplay.example:65536
+assert-value	shell:validation:status	1 issue(s)
+assert-value	settings.connection.host.validation	must be a host with an optional port from 1 to 65535.
+enter-text	settings.connection.host	false	syncplay.example
 enter-text	settings.connection.port	false	70000
 assert-value	shell:validation:status	1 issue(s)
 assert-label	settings.connection.port.validation	Connection / Port
@@ -271,6 +278,17 @@ activate	public-servers:command:connect
 assert-pending	connect-public-server
 cancel-pending
 assert-pending	none
+# Editing the target after browsing a public server must survive a save.
+enter-text	settings.connection.host	false	home.example
+enter-text	settings.connection.port	false	9010
+activate	config-command:save
+assert-pending	save-configuration
+complete-pending
+assert-value	settings.connection.host	home.example
+assert-value	settings.connection.port	9010
+activate	public-servers:row:0
+assert-value	settings.connection.host	syncplay.pl
+assert-value	settings.connection.port	8999
 # An intentionally empty public-server list must remain explicit across a
 # complete save and reload instead of reverting to an uninitialized cache.
 activate	public-servers:command:remove

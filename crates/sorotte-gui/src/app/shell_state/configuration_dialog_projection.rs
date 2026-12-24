@@ -3,12 +3,7 @@ use super::*;
 impl GuiConfigurationState {
     pub(in crate::app) fn from_stored_settings(settings: &StoredClientSettings) -> Self {
         let config = ClientConfig::resolve(settings).config;
-        let advanced_player_arguments = settings
-            .player_path
-            .as_deref()
-            .and_then(|path| settings.per_player_arguments.as_ref()?.get(path))
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let advanced_player_arguments = settings.configured_player_arguments();
         let effective_mpv_options = config
             .playback
             .streaming
@@ -45,10 +40,7 @@ impl GuiConfigurationState {
                     .map(str::trim)
                     .is_some_and(|value| !value.is_empty()),
                 player_path: settings.player_path.clone(),
-                player_arguments_text: player_arguments_text_for_path(
-                    settings.per_player_arguments.as_ref(),
-                    settings.player_path.as_deref(),
-                ),
+                player_arguments_text: player_arguments_text(advanced_player_arguments),
                 room_history_text: optional_string_list_multiline_text(
                     settings.room_list.as_deref(),
                 ),

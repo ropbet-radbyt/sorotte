@@ -16,7 +16,7 @@ concurrency:
 env:
   # Keep unqualified cargo-fuzz probes on the same nightly as the build.
   # Otherwise rustup tries to install the workspace toolchain mid-job.
-  RUSTUP_TOOLCHAIN: nightly-2026-11-17
+  RUSTUP_TOOLCHAIN: nightly-2026-12-24
   VERIFICATION_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
@@ -77,9 +77,9 @@ jobs:
 
       - name: Setup pinned nightly Rust
         id: ci_setup_pinned_nightly_rust_a2f02be5
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable resolved 2026-11-18
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable resolved 2026-12-24
         with:
-          toolchain: nightly-2026-11-17
+          toolchain: nightly-2026-12-24
           components: rust-src
 
       - name: Setup Python
@@ -95,7 +95,7 @@ jobs:
       - name: Install pinned cargo-fuzz
         id: ci_install_pinned_cargo_fuzz_e3416ca0
         run: >-
-          cargo +nightly-2026-11-17 install cargo-fuzz
+          cargo +nightly-2026-12-24 install cargo-fuzz
           --version 0.13.2
           --locked
 
@@ -103,7 +103,7 @@ jobs:
         id: ci_verify_exact_fuzz_toolchain_81ea4c0b
         run: |
           test "$(cargo fuzz --version)" = "cargo-fuzz 0.13.2"
-          rustc +nightly-2026-11-17 -vV
+          rustc +nightly-2026-12-24 -vV
 
       - name: Validate protocol fuzz policy
         id: ci_validate_protocol_fuzz_policy_f620a684
@@ -115,9 +115,9 @@ jobs:
 
       - name: Install deterministic regression runner
         id: ci_install_deterministic_regression_runne_33ef97e6
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.154
           fallback: none
 
       - name: Replay retained product fuzz regressions
@@ -140,7 +140,7 @@ jobs:
         id: ci_run_bounded_protocol_fuzz_target_d27893e1
         run: >-
           python fuzz/run_protocol_fuzz.py
-          --toolchain nightly-2026-11-17
+          --toolchain nightly-2026-12-24
           --source-sha "${{ env.VERIFICATION_SHA }}"
           --seconds "${FUZZ_SECONDS}"
           --seed-corpus crates/sorotte-protocol/tests/corpus/protocol_parser
@@ -174,9 +174,9 @@ jobs:
 
       - name: Setup pinned nightly Rust
         id: ci_setup_pinned_nightly_rust_821f6d09
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable resolved 2026-11-18
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable resolved 2026-12-24
         with:
-          toolchain: nightly-2026-11-17
+          toolchain: nightly-2026-12-24
           components: rust-src
 
       - name: Setup Python
@@ -192,7 +192,7 @@ jobs:
       - name: Install pinned cargo-fuzz
         id: ci_install_pinned_cargo_fuzz_4ebf80ea
         run: >-
-          cargo +nightly-2026-11-17 install cargo-fuzz
+          cargo +nightly-2026-12-24 install cargo-fuzz
           --version 0.13.2
           --locked
 
@@ -200,7 +200,7 @@ jobs:
         id: ci_verify_exact_fuzz_toolchain_11603e2f
         run: |
           test "$(cargo fuzz --version)" = "cargo-fuzz 0.13.2"
-          rustc +nightly-2026-11-17 -vV
+          rustc +nightly-2026-12-24 -vV
 
       - name: Validate protocol fuzz policy
         id: ci_validate_protocol_fuzz_policy_7f06d3f9
@@ -211,7 +211,7 @@ jobs:
         run: >-
           python fuzz/run_protocol_fuzz.py
           --target framed_session
-          --toolchain nightly-2026-11-17
+          --toolchain nightly-2026-12-24
           --source-sha "${{ env.VERIFICATION_SHA }}"
           --seconds "${FUZZ_SECONDS}"
           --seed-corpus crates/sorotte-cli/tests/corpus/framed_session
@@ -245,9 +245,9 @@ jobs:
 
       - name: Setup pinned nightly Rust
         id: ci_setup_pinned_nightly_rust_da171eb8
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable resolved 2026-11-18
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable resolved 2026-12-24
         with:
-          toolchain: nightly-2026-11-17
+          toolchain: nightly-2026-12-24
           components: rust-src
 
       - name: Setup Python
@@ -263,7 +263,7 @@ jobs:
       - name: Install pinned cargo-fuzz
         id: ci_install_pinned_cargo_fuzz_0f4839e1
         run: >-
-          cargo +nightly-2026-11-17 install cargo-fuzz
+          cargo +nightly-2026-12-24 install cargo-fuzz
           --version 0.13.2
           --locked
 
@@ -271,7 +271,7 @@ jobs:
         id: ci_verify_exact_fuzz_toolchain_4748da5a
         run: |
           test "$(cargo fuzz --version)" = "cargo-fuzz 0.13.2"
-          rustc +nightly-2026-11-17 -vV
+          rustc +nightly-2026-12-24 -vV
 
       - name: Validate protocol fuzz policy
         id: ci_validate_protocol_fuzz_policy_53c4d32b
@@ -282,7 +282,7 @@ jobs:
         run: >-
           python fuzz/run_protocol_fuzz.py
           --target mpv_framed_transcript
-          --toolchain nightly-2026-11-17
+          --toolchain nightly-2026-12-24
           --source-sha "${{ env.VERIFICATION_SHA }}"
           --seconds "${FUZZ_SECONDS}"
           --seed-corpus crates/sorotte-player-mpv/tests/corpus/framed_ipc_transcript

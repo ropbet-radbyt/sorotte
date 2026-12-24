@@ -538,6 +538,103 @@ fn lua_settings_reconfigure_input_and_disable_captured_handlers() -> mlua::Resul
 }
 
 #[test]
+fn lua_chat_paste_limits_the_insert_without_truncating_the_draft() -> mlua::Result<()> {
+    let harness = LuaHarness::new()?;
+    harness.apply("owner-a", "attachment-a", 1, &settings())?;
+    harness.trigger_text("type", "A朝夜Z")?;
+    harness
+        .lua
+        .load(
+            r#"
+        opts.MaxChatMessageLength = 5
+        get_clipboard = function() return "🎬余分" end
+        go_home()
+        next_char()
+        paste(true)
+    "#,
+        )
+        .exec()?;
+    harness.invoke_binding("sorotte-chat-enter")?;
+    assert_eq!(harness.payloads(CHAT_MESSAGE)?[0]["text"], "A🎬朝夜Z");
+    Ok(())
+}
+
+#[test]
+fn lua_chat_full_draft_keeps_its_suffix_and_allows_overwrite() -> mlua::Result<()> {
+    let harness = LuaHarness::new()?;
+    harness.apply("owner-a", "attachment-a", 1, &settings())?;
+    harness.trigger_text("type", "A朝夜Z")?;
+    harness
+        .lua
+        .load(
+            r#"
+        opts.MaxChatMessageLength = 4
+        go_home()
+        next_char()
+        handle_char_input("x")
+        handle_ins()
+        handle_char_input("🎬")
+    "#,
+        )
+        .exec()?;
+    harness.invoke_binding("sorotte-chat-enter")?;
+    assert_eq!(harness.payloads(CHAT_MESSAGE)?[0]["text"], "A🎬夜Z");
+    Ok(())
+}
+
+#[test]
+fn lua_chat_preserves_pipes_alongside_backslashes() -> mlua::Result<()> {
+    let harness = LuaHarness::new()?;
+    harness.apply("owner-a", "attachment-a", 1, &settings())?;
+    let input: Function = harness.lua.globals().get("handle_char_input")?;
+    let text = r"朝 | C:\new\夜";
+    for ch in text.chars() {
+        input.call::<()>(ch.to_string())?;
+    }
+    let preview: String = harness.lua.load("return input_ass()").eval()?;
+    harness.invoke_binding("sorotte-chat-enter")?;
+    assert_eq!(harness.payloads(CHAT_MESSAGE)?[0]["text"], text);
+    assert!(preview.contains('|'));
+    harness.trigger_text("chat", "A|B")?;
+    harness.tick()?;
+    assert!(harness.harness_table()?.get::<String>("osd")?.contains('|'));
+    Ok(())
+}
+
+#[test]
+fn lua_chat_clear_shortcut_clears_history_and_keeps_the_draft() -> mlua::Result<()> {
+    let harness = LuaHarness::new()?;
+    harness.apply("owner-a", "attachment-a", 1, &settings())?;
+    harness.trigger_text("chat", "🎬")?;
+    harness.trigger_text("type", "draft")?;
+    harness.tick()?;
+    assert!(
+        harness
+            .harness_table()?
+            .get::<String>("osd")?
+            .contains('🎬')
+    );
+    let sections: Table = harness.harness_table()?.get("sections")?;
+    let section: Table = sections.get("repl-input")?;
+    let config: String = section.get("config")?;
+    let binding = config
+        .lines()
+        .find(|line| line.starts_with("ctrl+l "))
+        .unwrap();
+    harness.invoke_binding(binding.rsplit_once('/').unwrap().1)?;
+    harness.tick()?;
+    assert!(
+        !harness
+            .harness_table()?
+            .get::<String>("osd")?
+            .contains('🎬')
+    );
+    harness.invoke_binding("sorotte-chat-enter")?;
+    assert_eq!(harness.payloads(CHAT_MESSAGE)?[0]["text"], "draft");
+    Ok(())
+}
+
+#[test]
 fn lua_direct_input_toggles_idempotently_and_heartbeat_preserves_tab_escape() -> mlua::Result<()> {
     let harness = LuaHarness::new()?;
     let mut next = settings();
@@ -574,6 +671,26 @@ fn lua_direct_input_toggles_idempotently_and_heartbeat_preserves_tab_escape() ->
     assert_eq!(harness.section_define_count("repl-alpha-input")?, 1);
     assert_eq!(harness.binding_add_count("sorotte-chat-enter")?, 1);
     assert_eq!(harness.binding_add_count("sorotte-chat-kp-enter")?, 1);
+    Ok(())
+}
+
+#[test]
+fn lua_scrolling_chat_keeps_windows_paths_distinct_from_ass_breaks() -> mlua::Result<()> {
+    let harness = LuaHarness::new()?;
+    let mut options = settings();
+    options["chatOutputMode"] = json!("Scrolling");
+    harness.apply("owner-a", "attachment-a", 1, &options)?;
+    let message = "50% C:\\new\\Next\\home\\雪.mkv\r\nsecond line";
+    let payload = crate::syncplay_ui::sanitize_syncplay_script_message_text(message);
+    harness.trigger_text("chat", &payload)?;
+    let overlay = harness.scrolling_item(1)?;
+    // Match the mpv editor's zero-width escape. Only the actual newline
+    // should reach libass as a line break.
+    let path = r"C:\new\Next\home\雪.mkv".replace('\\', "\\\u{feff}");
+    assert!(
+        overlay.contains(&format!("50% {path}\\nsecond line")),
+        "{overlay:?}"
+    );
     Ok(())
 }
 

@@ -3,9 +3,9 @@
 use super::{Browser, Request};
 use serde_json::{Value, json};
 use sorotte_client_core::local_commands::{
-    LocalInputCommand, LocalInputCommandPlanningContext, PlannedLocalInputDispatch as Plan,
-    PlannedLocalRuntimeAction as Action, parse_local_input_command, plan_local_input_dispatch,
-    resolved_local_user_offset_seconds,
+    LocalInputCommand, LocalInputCommandErrorKind, LocalInputCommandPlanningContext,
+    PlannedLocalInputDispatch as Plan, PlannedLocalRuntimeAction as Action,
+    parse_local_input_command, plan_local_input_dispatch, resolved_local_user_offset_seconds,
 };
 
 impl Browser {
@@ -35,6 +35,17 @@ impl Browser {
         let action = match plan {
             Plan::Run(a) => a,
             Plan::EmitPlaylist => return Some(json!({"panel":"queue"})),
+            Plan::EmitError(kind) => {
+                let error = match kind {
+                    LocalInputCommandErrorKind::PlaylistInvalidIndex => {
+                        "Enter a playlist row number starting at 1."
+                    }
+                    LocalInputCommandErrorKind::QueueMissingFile => {
+                        "Use /queue followed by a YouTube link."
+                    }
+                };
+                return Some(json!({"error":error}));
+            }
             _ => return Some(json!({"help":true})),
         };
         if editing
@@ -50,6 +61,15 @@ impl Browser {
             )
         {
             return Some(json!({"waiting":true}));
+        }
+        if let Action::SetPlaylistIndex(index) | Action::DeletePlaylistIndex(index) = &action {
+            let count = session.current_room_playlist().map_or(0, |p| p.files.len());
+            if count == 0 {
+                return Some(json!({"error":"The playlist is empty."}));
+            }
+            if !usize::try_from(*index).is_ok_and(|row| row < count) {
+                return Some(json!({"error":format!("Choose a playlist row from 1 to {count}.")}));
+            }
         }
         let binding = self.runtime.local_playback_offset_seconds();
         let position = session

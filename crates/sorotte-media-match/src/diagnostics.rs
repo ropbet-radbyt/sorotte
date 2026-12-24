@@ -216,10 +216,16 @@ fn average_audio_landmark_weight(landmarks: &[crate::audio_v3::AudioLandmarkV3])
 fn read_amplification_ratio(stream: &crate::MediaAudioStreamMetrics) -> Option<f64> {
     let input = stream.ffmpeg_input_read_bytes?;
     let output = stream.ffmpeg_output_pcm_bytes;
-    (output > 0).then(|| input as f64 / output as f64)
+    if output == 0 {
+        return None;
+    }
+    Some(input as f64 / output as f64)
 }
 
 fn reservoir_acceptance_ratio(stream: &crate::MediaAudioStreamMetrics) -> Option<f64> {
     let total = stream.landmarks_accepted_into_reservoir + stream.landmarks_rejected_by_reservoir;
-    (total > 0).then(|| stream.landmarks_accepted_into_reservoir as f64 / total as f64)
+    if total == 0 {
+        return None;
+    }
+    Some(stream.landmarks_accepted_into_reservoir as f64 / total as f64)
 }

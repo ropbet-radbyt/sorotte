@@ -55,8 +55,10 @@ INTENDED_EOF_LEAD_SECONDS = 2.5
 ROOM_VERSION = "1.7.5"
 MINIMUM_MPV_VERSION = (0, 42, 0)
 MINIMUM_CROSS_PROCESS_EDGES = 6
-WRITE_FAILURE_FRAME_PAYLOAD_BYTES = 256 * 1024
-LIFECYCLE_WRITE_BARRIER_MODE = "leased-oversized-frame"
+# Reliable playlist edits intentionally retry after reconnect. Target a causal
+# seek instead, whose delivery belongs exclusively to the failed connection.
+WRITE_FAILURE_SEEK_SECONDS = 4.25
+LIFECYCLE_WRITE_BARRIER_MODE = f"leased-seek-frame:{WRITE_FAILURE_SEEK_SECONDS}"
 LIFECYCLE_WRITE_BARRIER_READY_SUFFIX = ".leased-frame-ready"
 LIFECYCLE_WRITE_BARRIER_RELEASE_SUFFIX = ".leased-frame-release"
 
@@ -275,24 +277,18 @@ def participant_status_authority_withdrawn(
     }
 
 
-def bounded_playback_frame_delivery(
-    records: Sequence[Mapping[str, Any]],
-    *,
-    after: int,
-    minimum_frame_bytes: int,
-) -> Mapping[str, Any] | None:
-    """Find the staged playback frame large enough to own the fault boundary."""
-
-    return next(
-        (
-            record
-            for record in records[after:]
-            if record.get("transition") == "TX-DELIVERY-001"
-            and isinstance(record.get("identities"), Mapping)
-            and record["identities"].get("frame-bytes", 0) >= minimum_frame_bytes
-        ),
-        None,
-    )
+def held_playback_frame_receipt(
+    records: Sequence[Mapping[str, Any]], *, after: int
+) -> int | None:
+    """The single writer cannot lease another frame while its seek is held."""
+    for record in reversed(records[after:]):
+        if record.get("transition") in {"TX-FAIL-001", "TX-WRITTEN-001"}:
+            return None
+        if record.get("transition") == "TX-DELIVERY-001":
+            identities = record.get("identities")
+            receipt = identities.get("frame-receipt") if isinstance(identities, Mapping) else None
+            return receipt if type(receipt) is int and receipt > 0 else None
+    return None
 
 
 def canonical_playstate_matches_snapshot(
@@ -1637,6 +1633,13 @@ class ProtocolFaultProxy:
             value.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
         except OSError:
             pass
+        # Linux keeps the socket alive while another thread is blocked in
+        # recv(). Wake only the reader so the abortive close still sends RST
+        # instead of a graceful write shutdown.
+        try:
+            value.shutdown(socket.SHUT_RD)
+        except OSError:
+            pass
         try:
             value.close()
         except OSError:
@@ -1670,8 +1673,11 @@ class ProtocolFaultProxy:
                 raise lifecycle_faults.FaultScheduleError(
                     "reset step has no active transport"
                 )
-            self._reset_socket(source)
-            self._reset_socket(destination)
+            # A woken pump must not run its normal shutdown between the
+            # read-side wakeup and the abortive close of either endpoint.
+            with self._lock:
+                self._reset_socket(source)
+                self._reset_socket(destination)
         elif step.action == "channel-hold":
             self._channel_allowed.setdefault(step.value, threading.Event()).clear()
         elif step.action == "channel-release":
@@ -1717,9 +1723,9 @@ class ProtocolFaultProxy:
         channel = self._channel_allowed[1 if observe_client_protocol else 2]
         try:
             while not self._stop.is_set() and not finished.is_set():
-                while not self._stop.is_set() and not channel.wait(0.05):
-                    pass
-                if self._stop.is_set():
+                if not channel.wait(0.05):
+                    continue
+                if self._stop.is_set() or finished.is_set():
                     return
                 self._fault_checkpoint(worker_boundary, source, destination)
                 data = source.recv(16 * 1024)
@@ -1819,9 +1825,10 @@ class ProtocolFaultProxy:
         except OSError:
             return
         finally:
-            finished.set()
-            self._close_socket(source)
-            self._close_socket(destination)
+            with self._lock:
+                self._close_socket(source)
+                self._close_socket(destination)
+                finished.set()
 
     def _run_connection(self, client: socket.socket) -> None:
         while not self._stop.is_set() and not self._upstream_allowed.wait(0.05):
@@ -1866,6 +1873,8 @@ class ProtocolFaultProxy:
         self._close_socket(upstream)
         for pump in pumps:
             pump.join(timeout=1.0)
+        if any(pump.is_alive() for pump in pumps):
+            raise OSError("relay workers did not retire before connection completion")
         with self._lock:
             if self._active_client is client:
                 self._active_client = None
@@ -3673,33 +3682,17 @@ class PlaybackLifecycleHarness:
 
         self.stage = "scheduled-write-failure-hold"
         proxy.apply_scheduled_write_failure_hold()
-        large_target = (
-            "fault-payload-" + ("x" * WRITE_FAILURE_FRAME_PAYLOAD_BYTES) + ".mkv"
-        )
-        self.clients["follower"].process.write_line(f"queue {large_target}")
-        self._emit(
-            event="local-command-issued",
-            role="follower",
-            detail="bounded-large-playlist-frame",
-        )
-        leased_record = self._wait(
-            "the follower to lease the bounded large playback frame",
-            lambda: bounded_playback_frame_delivery(
-                lifecycle_evidence.read_jsonl(lifecycle_path),
-                after=lifecycle_cursor,
-                minimum_frame_bytes=WRITE_FAILURE_FRAME_PAYLOAD_BYTES,
-            ),
+        self._command("follower", f"seek {WRITE_FAILURE_SEEK_SECONDS}")
+        self._wait(
+            "the follower's seek to enter the deterministic write barrier",
+            barrier_ready_path.is_file,
             timeout=6.0,
         )
-        leased_receipt = leased_record["identities"].get("frame-receipt")
-        if not isinstance(leased_receipt, int) or leased_receipt <= 0:
-            raise HarnessFailure(
-                self.stage,
-                "the bounded large playback frame has no valid lease receipt",
-            )
-        self._wait(
-            "the exact leased playback frame to enter the deterministic write barrier",
-            barrier_ready_path.is_file,
+        leased_receipt = self._wait(
+            "the exact pending seek receipt",
+            lambda: held_playback_frame_receipt(
+                lifecycle_evidence.read_jsonl(lifecycle_path), after=lifecycle_cursor
+            ),
             timeout=3.0,
         )
         self.stage = "scheduled-write-failure-reset"
@@ -3799,7 +3792,7 @@ class PlaybackLifecycleHarness:
         if leaked_playlist is not None:
             raise HarnessFailure(
                 self.stage,
-                "the failed oversized playlist mutation reached canonical authority",
+                "the playlist changed during recovery from the failed seek",
             )
 
         self.stage = "scheduled-write-failure-convergence"

@@ -457,7 +457,6 @@ opts = {
     --
     ['inputPromptStartCharacter'] = ">",
     ['inputPromptEndCharacter'] = "<",
-    ['backslashSubstituteCharacter'] = "|",
     --Lang:
     ['mpv-key-tab-hint'] = "[TAB] to toggle access to alphabet row key shortcuts.",
     ['mpv-key-hint'] = "[ENTER] to send message. [ESC] to escape chat mode.",
@@ -709,52 +708,35 @@ function wordwrapify_string(line)
         end
         currentChar = nextChar
     until currentChar > maxChars
-    newstr = string.gsub(newstr,opts['backslashSubstituteCharacter'], '\\\239\187\191') -- Workaround for \ escape issues
     return newstr
 end
 
 
-function trim_input()
--- Naive helper function to find the next UTF-8 character in 'str' after 'pos'
--- by skipping continuation bytes. Assumes 'str' contains valid UTF-8.
-
-    local str = line
-    if str == nil or str == "" or str:len() <= opts['MaxChatMessageLength'] then
-        return
+local function insert_text(text, overwrite)
+    local before = line:sub(1, cursor - 1)
+    local after = line:sub(overwrite and next_utf8(line, cursor) or cursor)
+    local limit = opts['MaxChatMessageLength']
+    if #before + #text + #after > limit then
+        -- Count UTF-8 leading bytes. Only clip incoming text, keeping the
+        -- existing suffix and the cursor immediately after the accepted part.
+        local _, used = (before .. after):gsub('[^\128-\191]', '')
+        if used >= limit then return end
+        text = trim_string(text, limit - used)
     end
-    local pos = 0
-    local oldPos = -1
-    local chars = 0
-
-    repeat
-        oldPos = pos
-        pos = next_utf8(str, pos)
-        chars = chars + 1
-    until pos == oldPos or chars > opts['MaxChatMessageLength']
-    line = line:sub(1,pos-1)
-    if cursor > pos then
-        cursor = pos
-    end
-    return
+    line = before .. text .. after
+    cursor = cursor + #text
+    update()
 end
 
 -- Insert a character at the current cursor position (' '-'~', Shift+Enter)
 function handle_char_input(c)
     if not sorotte_chat_input_allowed() then return end
     if c == nil then return end
-    if c == "\\" then c = opts['backslashSubstituteCharacter'] end
     if key_hints_enabled and (string.len(line) > 0 or opts['chatDirectInput'] == false) then
         key_hints_enabled = false
     end
     set_active(true)
-    if insert_mode then
-        line = line:sub(1, cursor - 1) .. c .. line:sub(next_utf8(line, cursor))
-    else
-        line = line:sub(1, cursor - 1) .. c .. line:sub(cursor)
-    end
-    cursor = cursor + c:len()
-    trim_input()
-    update()
+    insert_text(c, insert_mode)
 end
 
 -- Remove the character behind the cursor (Backspace)
@@ -840,16 +822,10 @@ function handle_enter()
         return
     end
     key_hints_enabled = false
-    local sorotte_chat_line = line
-    if opts['backslashSubstituteCharacter'] ~= nil then
-        sorotte_chat_line = string.gsub(
-            sorotte_chat_line,
-            opts['backslashSubstituteCharacter'],
-            "\\"
-        )
-    end
+    -- The preview escapes ASS separately. The bridge needs the literal
+    -- input, including both pipes and backslashes.
     if emit_sorotte_chat_request ~= nil then
-        emit_sorotte_chat_request(sorotte_chat_line)
+        emit_sorotte_chat_request(line)
     end
     line = string.gsub(line,"\\", "\\\\")
     line = string.gsub(line,"\"", "\\\"")
@@ -927,13 +903,7 @@ end
 -- Paste text from the window-system's clipboard. 'clip' determines whether the
 -- clipboard or the primary selection buffer is used (on X11 only.)
 function paste(clip)
-    local text = get_clipboard(clip)
-    local before_cur = line:sub(1, cursor - 1)
-    local after_cur = line:sub(cursor)
-    line = before_cur .. text .. after_cur
-    cursor = cursor + text:len()
-    trim_input()
-    update()
+    insert_text(get_clipboard(clip), false)
 end
 
 -- The REPL has pretty specific requirements for key bindings that aren't
@@ -990,7 +960,7 @@ local bindings = {
     { 'ctrl+c',      clear                                  },
     { 'ctrl+d',      maybe_exit                             },
     { 'ctrl+k',      del_to_eol                             },
-    { 'ctrl+l',      clear_log_buffer                       },
+    { 'ctrl+l',      clear_chat                             },
     { 'ctrl+u',      del_to_start                           },
     { 'ctrl+v',      function() paste(true) end             },
     { 'meta+v',      function() paste(true) end             },

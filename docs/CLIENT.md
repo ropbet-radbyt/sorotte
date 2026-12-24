@@ -61,6 +61,8 @@ If install-folder `sorotte.ini` already exists, Sorotte leaves it untouched at s
 5. legacy GUI-saved custom root pointer in the platform default Sorotte folder
 6. platform default appdata root
 
+In the install-folder locator, a nonempty `configRoot` in `[settings]` takes precedence over legacy root entries outside that section. Older files with only a legacy entry still work.
+
 `SOROTTE_CLIENT_CONFIG_PATH` is a full-file override and points directly at `sorotte.ini` or another config file. `SOROTTE_CLIENT_CONFIG_ROOT` is a folder override and Sorotte uses `<dir>\sorotte.ini`.
 
 In the GUI, open `Interface & System` -> `Storage Location`. `Browse` selects a root and leaves the normal `Save` button available; saving writes the current configuration into the selected root, updates install-folder `sorotte.ini`, copies known Sorotte state/cache/tool files from the old root on a best-effort basis, and leaves the old folder untouched. `Use Default` selects the platform default root and saving writes that root into install-folder `sorotte.ini`. Persistent GUI changes are disabled while a CLI or environment override is active, because that external override wins on the next launch.
@@ -131,6 +133,8 @@ Useful managed-mode variables:
 
 ## CLI Explicit mpv IPC
 
+When attaching to an existing mpv instance, the CLI applies a player argument such as `--profile=screening,subtitles` one profile at a time, in the order listed.
+
 Start `mpv` yourself with JSON IPC enabled:
 
 ```powershell
@@ -172,7 +176,7 @@ Useful options:
 - `-r, --room [room]`
 - `-p, --password [password]`
 - `--player-path <path>`
-- `--load-playlist-from-file <path>`
+- `--load-playlist-from-file <path>` loads nonempty rows from a text or M3U playlist. M3U comments and metadata are skipped. Empty lists and HLS streaming manifests leave the existing room queue and selection alone.
 - `--language <language>`
 - `--config-path <file>`
 - `--config-root <dir>`
@@ -182,6 +186,8 @@ Useful options:
 - `-h, --help`
 
 Explicit-IPC mode applies a practical subset of startup player options directly to the attached `mpv` instance, including pause, start position, speed, volume, mute, subtitle visibility, fullscreen/window flags, and generic `--name=value` / `--profile` attach commands.
+
+If a filename such as `episode.mkv` is missing from the current directory, the CLI checks configured media folders in order. Within each folder it checks the top level first. A recursive search prefers an exact spelling and then the shortest directory depth. If several copies tie, the CLI warns and leaves the filename unresolved. Supply a path to choose the episode.
 
 ## Plex watch history for renamed files
 
@@ -221,6 +227,8 @@ See the [Stream Synchronization Guide](STREAM_SYNCHRONIZATION.md) for every sett
 Room names are normal Syncplay room names. Controlled-room suffix parsing and controller password overrides are supported for Python-compatible flows.
 
 Shared playlist support includes connect-time playlist load in the CLI and GUI playlist import/edit/open/shuffle/undo workflows. URL playlist entries can be restricted with trusted-domain settings.
+
+Text playlists use one entry per line. A file starting with `#EXTM3U` uses M3U rules even when its extension is `.txt`. The desktop app resolves relative paths in these playlists from the playlist folder. If a shared entry contains a line break, saving stops before writing the file and tells you which entry to edit.
 
 ## Diagnostics
 

@@ -177,9 +177,15 @@ impl ServerRuntime {
             self.stats_next_snapshot_at_seconds = None;
             return Ok(());
         };
-        // Reconfiguration is an explicit startup/control-plane boundary: finish
-        // the old worker before opening or loading a replacement database.
-        drop(self.stats_persistence.take());
+        // Drain prior writes, but keep the old worker and schedule if the
+        // new database cannot be opened or its worker fails to start.
+        if self
+            .stats_persistence
+            .as_ref()
+            .is_some_and(|service| !service.flush())
+        {
+            return Err(ServerRuntimeError::PersistenceWorkerUnavailable("stats"));
+        }
         let store = StatsPersistenceStore::open(&db_path)?;
         self.stats_persistence = Some(StatsPersistenceService::start(
             store,
@@ -592,7 +598,7 @@ impl ServerRuntime {
         self.prune_readiness_reconnect_cache();
         self.prune_playback_barrier_request_tombstones();
         self.persist_occupied_room_activity_if_due_at_for_all_rooms(now_seconds)?;
-        let expired_persistent_rooms = self.expire_inactive_persistent_rooms_at(now_seconds)?;
+        let expired_persistent_rooms = self.expire_inactive_persistent_rooms()?;
         let mut outbound_messages = self.collect_due_periodic_updates_at(now_seconds)?;
         if expired_persistent_rooms && self.persistent_rooms_enabled {
             self.enqueue_list_snapshots_for_clients(

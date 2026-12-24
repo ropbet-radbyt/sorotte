@@ -67,8 +67,12 @@ Recovery is one generation-scoped episode:
 1. retain the latest desired room state while the player is blocked;
 2. wait for a post-cache position baseline and a later forward-advancing sample;
 3. measure lag against the moving room anchor;
-4. choose at most one recovery strategy for the episode;
+4. choose a correction and keep any fallback within the same episode’s seek and time limits;
 5. require continuous observed advancement and convergence for the configured stability interval before closing it.
+
+The player can report a frame twice when a room update or property change coincides with a periodic read. Within 50 ms of the first report, an identical position or a forward step of at most 10 ms leaves the stability check unchanged. If these small steps persist for 50 ms without a larger advance, the check restarts.
+
+If playback starts in sync and falls behind before it stabilizes, `balanced` and `stay-closest` can still start recovery. A new room timestamp cannot restart an active correction or replenish its seek budget.
 
 With the default `balanced` policy:
 
@@ -78,12 +82,13 @@ With the default `balanced` policy:
 - without at least 2 seconds of observed buffer headroom, catch-up is conservatively capped at `1.03`;
 - lag at or above `streamingHardSeekThreshold` may spend at most `streamingMaxHardSeeks` hard seeks;
 - a catch-up episode receives an expected-convergence deadline capped at 300 seconds;
-- renewed buffering after a hard seek, residual large lag after the seek, a missed catch-up deadline, a non-seekable target, or an exhausted command budget produces an explicit degraded result instead of another seek loop.
+- if rate correction misses its deadline, a local file or on-demand stream can use an unused alignment seek. The current advancing sample must confirm seeking is available and show continuous buffer through the room target plus two seconds. The player returns to normal speed. This fallback never overrides a request to join the nearest buffered point.
+- if that fallback is unavailable, the missed deadline produces a degraded result. Renewed buffering during a hard seek, large residual lag or an exhausted command budget can also end automatic recovery.
 
 Other policies are:
 
 - `preserve-content`: never skip watched content to catch up; persistent lag degrades and remains correction-blocked;
-- `stay-closest`: prefer a bounded hard seek when outside negligible lag;
+- `stay-closest`: prefer a bounded hard seek when outside negligible lag. If a slow seek leaves moderate lag, a rate-capable player with at least two seconds buffered can finish by gentle catch-up. YouTube skips this step because it supports discrete speeds.
 - `pause-room`: ask the room controller to pause instead of locally chasing an unsafe target.
 
 Explicit room pause, explicit room seek, and source replacement remain authoritative and supersede the old recovery target. A recovery-owned catch-up rate is reset on every exit, including pause, media replacement, manual seek, adapter reset, degradation, disconnect, and barrier supersession; ownership is cleared only after the normal baseline rate is observed. Live/sliding seeks are clamped to a confirmed locally usable interval rather than sent beyond the window, except when the exact target is already present in another disjoint cached interval.
@@ -171,7 +176,11 @@ Set `SOROTTE_CLIENT_LOG_PLAYER_TELEMETRY=1` for a CLI support reproduction. In a
 
 Non-independent room buffering is accepted only in a controlled room and only from its authenticated controller. This prevents a public-room participant or an unauthenticated client from turning buffering reports into a hostage mechanism.
 
+When a new buffering policy changes the room’s transport revision, the server sends the current clock with that change. A controller can press Play as soon as setup finishes. This clock update does not request a seek.
+
 Capable clients publish generation/revision-bound transitions between buffering and recovered. The server sends a complete current policy/status snapshot after Hello, a room switch, or a capability upgrade, and that snapshot rearms one report of the client's current transport state. This keeps late joiners and reconnecting clients able to contribute to the same dynamic cohort used by `pause-eligible` and `quorum`. The server uses a 750 ms pause debounce and 1.5 second resume hysteresis by default. It can pause for the controller, any eligible client, or a quorum. A policy-owned pause always fails open at its bounded maximum, disconnects remove participants safely, and legacy clients receive only the canonical compatible pause/resume state.
+
+The browser sends buffering and recovery reports when the player changes state. This matters in a background tab, where the browser can delay the next timer tick beyond the server's 750 ms pause threshold. A brief stall that clears before that threshold should stay local to the affected viewer. If a late `waiting` event arrives after recovery, the browser can clear the report when the unpaused video has more data and advances beyond the recorded position outside a seek.
 
 ### Start synchronization
 

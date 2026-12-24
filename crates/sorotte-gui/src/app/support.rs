@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-    time::SystemTime,
-};
+use std::{collections::BTreeSet, path::Path, time::SystemTime};
 
 use sorotte_client_app::app_boundary::{
     commands::LocalOffsetCommand,
@@ -166,55 +162,39 @@ pub(super) fn shared_playlist_entry_for_media_path(path: &str) -> Option<String>
     )
 }
 
-pub(super) fn player_arguments_text_for_path(
-    arguments: Option<&BTreeMap<String, Vec<String>>>,
-    player_path: Option<&str>,
-) -> String {
-    let Some(player_path) = player_path.and_then(normalized_editable_text) else {
-        return String::new();
-    };
-    arguments
-        .and_then(|arguments| arguments.get(&player_path))
-        .map(|arguments| {
-            arguments
-                .iter()
-                .map(|argument| {
-                    if argument.is_empty()
-                        || argument.chars().any(|character| {
-                            character.is_whitespace() || matches!(character, '\'' | '"')
-                        })
-                    {
-                        // Adjacent quoted segments preserve literal quotes without treating
-                        // Windows path separators as shell escapes.
-                        format!("'{}'", argument.replace('\'', "'\"'\"'"))
-                    } else {
-                        argument.clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_default()
+fn quote_player_argument(argument: &str) -> String {
+    if argument.is_empty()
+        || argument
+            .chars()
+            .any(|character| character.is_whitespace() || matches!(character, '\'' | '"'))
+    {
+        // Adjacent quoted segments preserve literal quotes without treating
+        // Windows path separators as shell escapes.
+        format!("'{}'", argument.replace('\'', "'\"'\"'"))
+    } else {
+        argument.to_owned()
+    }
 }
 
-pub(super) fn set_player_arguments_text_for_path(
-    arguments: &mut Option<BTreeMap<String, Vec<String>>>,
-    player_path: Option<&str>,
-    value: &str,
-) {
-    let Some(player_path) = player_path.and_then(normalized_editable_text) else {
+pub(super) fn player_arguments_text(arguments: &[String]) -> String {
+    arguments
+        .iter()
+        .map(String::as_str)
+        .map(quote_player_argument)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(super) fn set_player_arguments_text(settings: &mut StoredClientSettings, value: &str) {
+    let Some(path) = settings
+        .player_path
+        .as_deref()
+        .and_then(normalized_editable_text)
+    else {
         return;
     };
-    let parsed_arguments = parse_command_line_like_text(value);
-    let map = arguments.get_or_insert_with(BTreeMap::new);
-    if parsed_arguments.is_empty() {
-        map.remove(&player_path);
-    } else {
-        map.insert(player_path, parsed_arguments);
-    }
-    if map.is_empty() {
-        *arguments = None;
-    }
+    let args = parse_command_line_like_text(value);
+    settings.set_player_arguments_for_path(&path, (!args.is_empty()).then_some(args));
 }
 
 fn parse_command_line_like_text(value: &str) -> Vec<String> {

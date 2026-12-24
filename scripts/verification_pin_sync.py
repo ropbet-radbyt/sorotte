@@ -237,9 +237,10 @@ def plan(root: Path = ROOT, *, workflows: bool = True) -> tuple[list[Change], li
                                  lambda m: m[1] + tools["rust"] + m[2], count=1)
     file("verification/windows-native-guest.json").substitute(
         r'("rust_toolchain": ")[^"]+(")', lambda m: m[1] + tools["rust"] + m[2], count=1)
-    file("Dockerfile.server").substitute(
-        rf"^(RUN rustup toolchain install ){VERSION}( --profile minimal && rustup default ){VERSION}(\r?)$",
-        lambda m: m[1] + tools["rust"] + m[2] + tools["rust"] + m[3], count=1)
+    for relative in ("Dockerfile.server", "Dockerfile.web"):
+        file(relative).substitute(
+            rf"^(RUN rustup toolchain install ){VERSION}( --profile minimal && rustup default ){VERSION}(\r?)$",
+            lambda m: m[1] + tools["rust"] + m[2] + tools["rust"] + m[3], count=1)
     for relative in ("AGENTS.md", "docs/DEVELOPMENT.md"):
         file(relative).substitute(rf"(Use Rust `){VERSION}(`)",
                                  lambda m: m[1] + tools["rust"] + m[2], count=1)

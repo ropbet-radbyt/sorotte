@@ -8,6 +8,30 @@ use sorotte_plex::{PlexServerConnectionKind, discovery::PlexServerConnection};
 mod concurrent_writers;
 mod queued_saves;
 
+#[test]
+fn startup_saved_connect_leaves_an_edited_connection_alone() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let settings = StoredClientSettings {
+        host: Some("127.0.0.1".to_owned()),
+        port: Some(listener.local_addr().unwrap().port()),
+        ..StoredClientSettings::default()
+    };
+    let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
+    let handle = GuiQueuedRuntimeBridgeHandle::default();
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&settings);
+    assert!(state.apply(GuiShellAction::EditConfigurationText {
+        id: SettingId::ConnectionHost,
+        value: "draft.example".to_owned().into(),
+    }));
+    pump_and_apply_runtime_owner_actions(&mut owner, &handle, &mut state);
+    assert!(owner.active_session_settings.is_none());
+    assert!(!owner.session_active());
+    assert_eq!(
+        state.configuration.to_stored_settings().host.as_deref(),
+        Some("draft.example")
+    );
+}
+
 fn stage_unrelated_plex_draft(state: &mut SorotteGuiShellAppState) {
     assert!(state.apply(GuiShellAction::EditConfigurationText {
         id: SettingId::GeneralLanguage,

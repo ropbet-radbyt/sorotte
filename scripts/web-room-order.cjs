@@ -155,6 +155,39 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         await page.close();
     }
 
+    console.log("Losing the Plex browser module cannot stop local playback");
+    for (const transient of [false, true]) {
+        const page = await newPage();
+        page.on("pageerror", error => errors.push(error.message));
+        let requests = 0;
+        await page.route(url => url.pathname === "/plex.js", route => {
+            requests++;
+            return transient && requests > 1 ? route.continue() : route.abort();
+        });
+        await page.goto(url + "/#room=LocalOnly");
+        await page.waitForSelector("#connect:enabled, #retryStartup:visible");
+        assert(await page.isEnabled("#connect"), "local join blocked: " + await page.innerText("#joinError"));
+        assert.equal(requests, 2, "retry a failed import once");
+        await page.click("#manageSources");
+        assert.equal(await page.isDisabled("#configurePlex"), !transient);
+        if (!transient) assert.match(await page.innerText("#serverInfo"), /reload/i);
+        await page.click("#closeSources");
+        const host = transient ? null : await guest("LocalOnly", "Publisher");
+        if (host) await open(host, "Local");
+        await page.click("#connect");
+        await page.waitForSelector("#session");
+        if (host) {
+            await page.waitForSelector("#retryMatch");
+            assert.doesNotMatch(await page.innerText("#sourceHint"), /connect Plex/i);
+        }
+        await open(page, "Local");
+        await page.click("#toggle:enabled");
+        await page.waitForFunction(() => document.querySelector("video").currentTime > 0);
+        assert.equal(await page.isVisible("#addPlex"), transient,
+            "room controls must respect Plex module availability");
+        await host?.close();
+        await page.close();
+    }
     console.log("An older editor cannot switch the active row or overwrite another addition");
     {
         const host = await guest("Edit base", "Host");
@@ -771,7 +804,7 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     console.log("Recover from a correlated quota refusal without reconnecting");
     const tcp = await port();
     const server = start(bin("sorotte-server"), ["--ipv4-only", "--interface-ipv4", "127.0.0.1",
-        "--port", String(tcp), "--disable-ready", "--max-persistent-rooms-per-identity", "1",
+        "--port", String(tcp), "--disable-ready", "--disable-chat", "--max-persistent-rooms-per-identity", "1",
         "--persistent-room-creation-cooldown-seconds", "0"], { SOROTTE_SERVER_PERSISTENT_ROOMS: "1" });
     await until("quota server", () => server.output?.includes("listening"));
     const gateway = start(bin("sorotte-web"), [], {
@@ -780,6 +813,17 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     await until("quota gateway", () => gateway.output?.includes("Sorotte Web at"));
     url = gateway.output.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
     const full = await guest("Full", "First");
+    assert.equal(full.received.find(m => m.Hello).Hello.features.chat, false);
+    assert(await full.isEnabled("#message"), "the command input still works when chat is disabled");
+    for (const draft of ["hello", "//hello", "/chat hello", "/ch hello"]) {
+        await full.fill("#message", draft);
+        await full.press("#message", "Enter");
+        assert.equal(await full.inputValue("#message"), draft);
+        assert.match(await full.innerText("#notice"), /chat is disabled/i);
+    }
+    await command(full, "help");
+    await full.getByText("Commands · only you").waitFor();
+    assert(!full.sent.some(m => m.Chat));
     await open(full, "One", "Two", "Three");
     const observer = await guest("Full", "Observer");
     await observer.locator("#items button").nth(2).waitFor();

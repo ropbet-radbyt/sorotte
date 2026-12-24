@@ -2889,6 +2889,8 @@ fn active_snapshot(
             logical_ownership_revoked: false,
         }),
         current_playlist_entry_id: SnapshotField::Known(10),
+        file_duration_seconds: Default::default(),
+        file_size_bytes: Default::default(),
         current_path: SnapshotField::Known("episode.mkv".to_owned()),
     }
 }
@@ -5979,6 +5981,66 @@ fn ordered_snapshot_preserves_matching_richer_pending_file_announcement() {
     assert_eq!(pending.duration_seconds, Some(120.0));
     assert_eq!(pending.size_bytes, Some(4096));
     assert_eq!(pending.path.as_deref(), Some("C:/media/episode.mkv"));
+}
+
+#[test]
+fn ordered_snapshot_recovers_only_the_public_filename() {
+    let epoch = PlayerAttachmentEpoch::new(1);
+    let generation = PlayerMediaGeneration::new(1);
+    for (path, name) in [
+        (r"C:\private\shows\episode.mkv", "episode.mkv"),
+        ("/private/shows/episode.mkv", "episode.mkv"),
+        (
+            "https://media.example.test/show?id=1",
+            "https://media.example.test/show?id=1",
+        ),
+    ] {
+        let mut runtime = ordered_runtime();
+        let mut snapshot = active_snapshot(
+            epoch,
+            1,
+            LoadAttemptId::new(1),
+            generation,
+            ordered_playing_transport(
+                generation,
+                PlayerObservationTimestamp::from_adapter_start(Duration::from_secs(1)),
+                10.0,
+            ),
+        );
+        snapshot.current_path = SnapshotField::Known(path.to_owned());
+        snapshot.file_duration_seconds = SnapshotField::Known(90.0);
+        snapshot.file_size_bytes = SnapshotField::Known(240686);
+        runtime.player.ordered_batches.push_back(ordered_batch(
+            epoch,
+            1,
+            1,
+            Some(snapshot),
+            Vec::new(),
+            Vec::new(),
+        ));
+        assert!(
+            runtime
+                .publish_pending_local_file_update(PrivacyMode::SendRaw, PrivacyMode::SendRaw)
+                .unwrap()
+        );
+        let file = runtime
+            .control()
+            .outbound_messages()
+            .iter()
+            .find_map(|message| match message {
+                ProtocolMessage::Set(set) => set.set.file.as_ref(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(file.name.as_deref(), Some(name));
+        assert_eq!(file.duration, Some(90.0));
+        assert_eq!(file.size, Some(serde_json::json!(240686)));
+        assert!(file.path.is_none());
+        assert_eq!(
+            runtime.last_local_file_update().unwrap().path.as_deref(),
+            Some(path)
+        );
+    }
 }
 
 #[test]

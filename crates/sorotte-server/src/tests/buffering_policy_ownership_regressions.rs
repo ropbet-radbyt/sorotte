@@ -54,6 +54,62 @@ fn player_intent(server: &mut ServerRuntime, nonce: u64, paused: bool) {
     );
 }
 
+#[test]
+fn controller_can_play_immediately_after_buffering_policy_without_a_periodic_tick() {
+    let room = controlled_room_name_for_test("first-play", "AB-123-456");
+    let mut server = ServerRuntime::with_room_password_salt(DEFAULT_CONTROLLED_ROOM_HASH_SALT);
+    server.set_clock_overrides_seconds(Some(100.0), Some(0.0));
+    let client = "alice";
+    exchange(
+        &mut server,
+        client,
+        &json!({"Hello": {
+            "username": client, "room": {"name": room}, "version": "1.7.5",
+            "features": {"sorottePlaybackBarrierV1": true, "sorotteReadinessV2": true}
+        }})
+        .to_string(),
+    );
+    exchange(
+        &mut server,
+        client,
+        r#"{"Set":{"controllerAuth":{"password":"AB-123-456"}}}"#,
+    );
+    let before = server.transport_authority_revision_for_room(&room).unwrap();
+    let replies = exchange(
+        &mut server,
+        client,
+        r#"{"Set":{"sorottePlaybackBarrierV1":{"bufferingPolicy":{
+        "mediaGeneration":0,"requestNonce":1,"requestId":"first","loadIntent":"newPlayback",
+        "policy":"pauseAnyEligible"
+    }}}}"#,
+    );
+    let current = server.transport_authority_revision_for_room(&room).unwrap();
+    assert!(current > before);
+    let mut known = before;
+    for reply in replies.iter().filter(|line| line.client_id == client) {
+        let message: serde_json::Value = serde_json::from_str(&reply.line).unwrap();
+        let state = &message["State"]["playstate"];
+        if let Some(revision) = state["sorotteTransportRevision"].as_u64() {
+            assert_ne!(state["doSeek"], true);
+            assert!(message["State"]["ignoringOnTheFly"]["server"].is_null());
+            known = revision;
+        }
+    }
+    player_intent(&mut server, 1, false);
+    exchange(
+        &mut server,
+        client,
+        &json!({"State":{"playstate":{
+            "position":0.0, "paused":false, "doSeek":false, "sorotteTransportRevision":known
+        }}})
+        .to_string(),
+    );
+    assert!(
+        !server.room_playback_state(&room).paused,
+        "first Play used revision {known}, server already required {current}"
+    );
+}
+
 fn replace_buffering_policy(user_paused: bool) {
     let room = controlled_room_name_for_test("buffering-owner", "AB-123-456");
     let mut server = ServerRuntime::with_room_password_salt(DEFAULT_CONTROLLED_ROOM_HASH_SALT);

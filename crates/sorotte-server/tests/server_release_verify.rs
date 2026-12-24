@@ -318,6 +318,36 @@ fn failed_room_database_initialization_does_not_announce_readiness() {
 }
 
 #[test]
+fn ephemeral_port_is_shared_by_both_loopback_listeners() {
+    if reserve_ipv6_port_or_skip().is_none() {
+        return;
+    }
+    let mut server = ServerProcess::spawn(&server_args(
+        0,
+        &["--interface-ipv4", "127.0.0.1", "--interface-ipv6", "::1"],
+    ));
+    let announced_port = |prefix: &str| {
+        server.wait_for_stderr_contains(prefix);
+        server
+            .stderr
+            .text()
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap()
+            .parse::<u16>()
+            .unwrap()
+    };
+    let port = announced_port("sorotte-server listening on [::1]:");
+    assert_ne!(port, 0);
+    assert_eq!(
+        port,
+        announced_port("sorotte-server listening on 127.0.0.1:")
+    );
+    let _ipv6 = server.wait_for_ipv6(port);
+    server.connect_ipv4(port).hello("dual", "startup");
+}
+
+#[test]
 fn release_verify_listener_startup_modes_and_partial_bind() {
     let ipv4_server = ServerProcess::spawn(&server_args(
         0,

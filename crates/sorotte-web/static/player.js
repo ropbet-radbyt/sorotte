@@ -27,8 +27,21 @@ export async function createPlayer(video, events) {
     let blocked = false;
     let reportedBlock = false;
     let loaded = false;
-    let waiting = false;
+    let waitingAt = null;
+    let wasBuffering = false;
     let holdingStart = false;
+    let recovery = null;
+
+    function canSeek() {
+        return media.youtube || video.seekable.length > 0;
+    }
+
+    function showRecovery(needed) {
+        const state = !needed ? null : video.seeking ? "seeking" : canSeek() ? "ready" : "unseekable";
+        if (recovery === state) return;
+        recovery = state;
+        events.recovery(state);
+    }
 
     function position() {
         return target ? core.room_position(now()) : 0;
@@ -45,7 +58,12 @@ export async function createPlayer(video, events) {
         sound.stop();
         // Report a held decoder to People even when this shorter copy
         // cannot end the room. Only finishPlayback can request completion.
-        if (!video.seeking) sample(false, 0);
+        if (!video.seeking) {
+            // The boundary is the correct local frame for this room time.
+            // There is nowhere else for a viewer to jump to.
+            showRecovery(false);
+            sample(false, 0);
+        }
         events.update(video, holdingStart ? "Waiting for offset" : "Ended");
         return true;
     }
@@ -83,7 +101,7 @@ export async function createPlayer(video, events) {
                         break;
                     case action.rate: video.playbackRate = value; break;
                     case action.degraded:
-                        events.warn("The player could not catch up. Seek to retry.");
+                        showRecovery(true);
                         break;
                 }
             } catch (error) {
@@ -116,9 +134,20 @@ export async function createPlayer(video, events) {
 
     function sample(buffering, ahead) {
         const flags = Number(video.paused) | (video.seeking ? 2 : 0) | (buffering ? 4 : 0) |
-            (video.ended ? 16 : 0) | (!media.youtube && !video.seekable.length ? 32 : 0) |
+            (video.ended ? 16 : 0) | (canSeek() ? 0 : 32) |
             (holdingStart ? 64 : 0);
         core.sample(now(), video.currentTime, flags, video.playbackRate, restarts, ahead);
+        // A background tab's next poll can be later than the room's pause
+        // debounce. Send both transitions as soon as the core observes them.
+        if (buffering !== wasBuffering) {
+            wasBuffering = buffering;
+            events.bufferingChanged();
+        }
+    }
+
+    function resumedAfterWait() {
+        return waitingAt !== null && !video.paused && !video.seeking && video.readyState >= 3 &&
+            video.currentTime > waitingAt + 0.01;
     }
 
     function observe() {
@@ -127,6 +156,7 @@ export async function createPlayer(video, events) {
         if (holdBoundary()) return;
         if (held) return align(true);
         if (blocked) {
+            showRecovery(false);
             if (!reportedBlock) core.sample(now(), video.currentTime, 9, 1, restarts, 0);
             reportedBlock = true;
             return;
@@ -139,10 +169,19 @@ export async function createPlayer(video, events) {
                 break;
             }
         }
-        const buffering = !video.seeking && !video.ended && (waiting || video.readyState < 3);
+        // A queued waiting event can outlive the stall. The decoder may
+        // already be playing again, with no further canplay event to follow.
+        if (resumedAfterWait()) waitingAt = null;
+        const buffering = !video.seeking && !video.ended && (waitingAt !== null || video.readyState < 3);
         sample(buffering, ahead);
         drain();
-        if (waiting) sound.stop();
+        // A seek can be accepted long before the decoder has caught up.
+        if (recovery) {
+            const aligned = !buffering && !video.seeking && video.paused === target.paused &&
+                Math.abs(position() - video.currentTime) <= 0.35;
+            showRecovery(!aligned);
+        }
+        if (waitingAt !== null) sound.stop();
         else sound.sync();
         events.update(video, video.ended ? "Ended" : video.seeking ? "Seeking" :
             buffering ? "Buffering" : video.paused ? "Paused" : "Playing");
@@ -170,7 +209,9 @@ export async function createPlayer(video, events) {
         core.reset_watch(false);
         restarts = 0;
         holdingStart = blocked = reportedBlock = false;
-        waiting = false;
+        waitingAt = null;
+        wasBuffering = false;
+        showRecovery(false);
         sound.stop();
         // A blocked embed may still be cued. Sending pause before retrying
         // can asynchronously replace the new cue with the old position.
@@ -278,12 +319,18 @@ export async function createPlayer(video, events) {
             events.loaded(selection, next);
             if (target) startSampling();
         });
-        listen("waiting", () => { waiting = true; sound.stop(); });
+        listen("waiting", () => { waitingAt = next.currentTime; sound.stop(); observe(); });
+        // Media events can still arrive while a background poll is throttled.
+        listen("timeupdate", () => { if (resumedAfterWait()) observe(); });
         listen("pause", sound.stop);
         listen("seeking", sound.stop);
         listen("ratechange", sound.sync);
-        listen("canplay", () => { waiting = false; });
-        listen("playing", () => { waiting = false; restarts++; observe(); });
+        listen("canplay", () => {
+            if (waitingAt === null) return;
+            waitingAt = null;
+            observe();
+        });
+        listen("playing", () => { waitingAt = null; restarts++; observe(); });
         listen("seeked", () => { if (!next.paused) restarts++; observe(); });
         listen("ended", () => events.ended(next));
         listen("click", events.toggle);
@@ -295,6 +342,15 @@ export async function createPlayer(video, events) {
 
     return {
         open, unload, suspend, sound, drain,
+        rejoin() {
+            if (!recovery || !loaded || !target || blocked) return;
+            // Refresh seekability before forcing local alignment. The room
+            // clock includes the personal offset. No room command is sent.
+            observe();
+            if (recovery !== "ready") return;
+            core.reset_watch(false);
+            align(true);
+        },
         realign() {
             if (!loaded || !target) return;
             // Positions before a positive offset all project to room zero.

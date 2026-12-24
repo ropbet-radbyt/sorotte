@@ -549,6 +549,8 @@ fn authoritative_rebase_delivers_early_load_failure_and_resolves_pending_context
         attachment_epoch: epoch,
         sequence_boundary: sorotte_player_api::PlayerSequenceBoundary::new(epoch, 10),
         active_load: sorotte_player_api::SnapshotField::KnownAbsent,
+        file_duration_seconds: Default::default(),
+        file_size_bytes: Default::default(),
         current_path: sorotte_player_api::SnapshotField::KnownAbsent,
         transport: sorotte_player_api::PlayerTransportSnapshot::default(),
         current_playlist_entry_id: sorotte_player_api::SnapshotField::KnownAbsent,

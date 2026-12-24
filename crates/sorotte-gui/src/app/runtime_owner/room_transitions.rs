@@ -111,7 +111,8 @@ impl GuiPersistedConfigRuntimeOwner {
                 });
             }
             Err(error) => {
-                self.pending_room_change_request = None;
+                // A refused follow-up never replaced the earlier request.
+                // Keep waiting for the server to confirm the original destination.
                 Self::push_runtime_error_notification(handle, projected_state, error);
             }
         }
@@ -145,7 +146,6 @@ impl GuiPersistedConfigRuntimeOwner {
                     Some(GuiPendingRoomChangeRequest::ReturnToDefault { previous_room });
             }
             Err(error) => {
-                self.pending_room_change_request = None;
                 Self::push_runtime_error_notification(handle, projected_state, error);
             }
         }

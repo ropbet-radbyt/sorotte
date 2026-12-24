@@ -34,6 +34,7 @@ enum Request {
         line: String,
         now: f64,
     },
+    FlushPlayback,
     Publish {
         file: Option<Media>,
     },
@@ -459,6 +460,7 @@ impl Browser {
                 let _ = self.runtime.retire_playback_media();
                 json!(self.runtime.drain_direct_messages())
             }
+            Request::FlushPlayback => json!(self.runtime.drain_direct_messages()),
             Request::Poll { now } => {
                 let mut autoplay = Vec::new();
                 if now - self.last_heartbeat >= sorotte_client_core::AUTOPLAY_TICK_INTERVAL_SECONDS
@@ -608,6 +610,9 @@ impl Browser {
             }
             Request::Shuffle { all } => json!(self.runtime.direct_shuffle(all)),
             Request::Import { text, m3u, next } => {
+                // A browser download can give a streaming manifest a .txt
+                // extension. Recognize the header before sharing any entries.
+                let m3u = m3u || sorotte_client_core::has_extended_m3u_header(&text);
                 let Some(lines) = sorotte_client_core::playlist_import_lines(&text, m3u, m3u)
                 else {
                     return Some(json!({"error":"Streaming manifests cannot be imported."}));
@@ -746,6 +751,19 @@ impl Browser {
                 json!(true)
             }
             Request::Chat { text } => {
+                if !session.server_chat_supported() {
+                    return Some(
+                        json!({"error": "Chat is disabled on this server. Use /help for commands."}),
+                    );
+                }
+                // Check the decoded message for both text and slash commands
+                // before the legacy session truncates it for the wire.
+                let limit = session.chat_config().max_chat_message_length;
+                if text.chars().count() > limit {
+                    return Some(json!({
+                        "error": format!("Use a message of at most {limit} characters.")
+                    }));
+                }
                 let actions = session.runtime_actions_for_outbound_chat_message(text);
                 json!(session.direct_commands(&actions).first())
             }

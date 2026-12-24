@@ -7,7 +7,7 @@ pub(super) fn localize_user_status_message(
     if let Some(rest) = message.strip_prefix("User readiness updated: ")
         && let Some((username, state)) = rest
             .strip_suffix('.')
-            .and_then(|value| value.split_once(" -> "))
+            .and_then(|value| value.rsplit_once(" -> "))
     {
         return Some(with_terminal_period(&format!(
             "{}: {username} -> {}",
@@ -32,7 +32,7 @@ pub(super) fn localize_user_status_message(
     if let Some(rest) = message.strip_prefix("Controller status updated: ")
         && let Some((username, role)) = rest
             .strip_suffix('.')
-            .and_then(|value| value.split_once(" -> "))
+            .and_then(|value| value.rsplit_once(" -> "))
     {
         return Some(with_terminal_period(&format!(
             "{}: {username} -> {}",

@@ -23,8 +23,8 @@ use sorotte_client_app::app_boundary::application::{
     ClientApplication, ClientApplicationSettings, ClientCommand, ClientEvent,
 };
 use sorotte_client_app::app_boundary::state::{
-    AutoplayThresholdOverride, RoomName, StoredClientSettingsRuntimeSnapshot,
-    StreamingQualityDowngradeSuggestion, Username, parse_host_and_optional_port_from_host_arg,
+    AutoplayThresholdOverride, PublicServerConfig, RoomName, StoredClientSettingsRuntimeSnapshot,
+    StreamingQualityDowngradeSuggestion, Username,
 };
 use sorotte_client_core::{
     AUTOPLAY_TICK_INTERVAL_SECONDS, ChatNotification, ClientEffect, ClientMediaMatchPeerFileState,
@@ -52,10 +52,7 @@ use super::shell_state::{
 use super::support::{chat_input_enabled, system_time_seconds};
 
 pub(super) use self::client_session::GuiClientSession;
-pub(super) use self::player::{
-    GuiOwnedPlayer, GuiPlayerLaunchRuntimeState, GuiTestPlayerAdapter,
-    local_file_update_for_player_path,
-};
+pub(super) use self::player::{GuiOwnedPlayer, GuiPlayerLaunchRuntimeState, GuiTestPlayerAdapter};
 pub(super) use self::player_sync_types::{
     GuiAttachedPlayerRuntimeAction, GuiLocalPlayerUnpauseDecision, GuiSessionRoomPlaystate,
 };

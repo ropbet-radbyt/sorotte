@@ -56,6 +56,15 @@ assert-label	main-window:playlist:2	https://example.com/live
 assert-label	main-window:playlist:1:source	Plex Stream
 assert-selected	main-window:playlist:1:source:plex-stream	true
 assert-selected	main-window:playlist:2	true
+# A remote reorder keeps the source choice with the surviving entry.
+apply-main-window-runtime	sync-room	true	false	false	true	true	true	true	smoke-user,true,false,false	episode2.mkv|episode1.mkv|https://example.com/live	system>reordered
+assert-label	main-window:playlist:0	episode2.mkv
+assert-selected	main-window:playlist:0:source:plex-stream	true
+assert-selected	main-window:playlist:1:source:local	true
+apply-main-window-runtime	sync-room	true	false	false	true	true	true	true	smoke-user,true,false,false	episode1.mkv|episode2.mkv|https://example.com/live	system>restored
+assert-selected	main-window:playlist:0:source:local	true
+assert-selected	main-window:playlist:1:source:plex-stream	true
+assert-selected	main-window:playlist:2	true
 assert-enabled	main-window:playlist:add-plex	true
 activate	main-window:playlist:add-plex
 assert-enabled	main-window:playlist-plex-search:query	false

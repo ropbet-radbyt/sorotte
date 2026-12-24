@@ -132,6 +132,72 @@ async fn connected_client_session_drops_local_chat_before_server_hello() {
 }
 
 #[tokio::test]
+async fn queued_seek_does_not_carry_pre_hello_chat_into_the_joined_room() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (sender, mut receiver) = unbounded_channel::<String>();
+    sender.send("seek 42".into()).unwrap();
+    sender.send("chat before confirmation".into()).unwrap();
+    sender.send("ch still before confirmation".into()).unwrap();
+
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = socket.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        let hello = lines.next_line().await.unwrap().unwrap();
+        assert!(matches!(
+            decode_message_line(&hello).unwrap(),
+            ProtocolMessage::Hello(_)
+        ));
+        writer.write_all(
+            b"{\"Hello\":{\"username\":\"cli-user\",\"room\":{\"name\":\"cli-room\"},\"version\":\"1.7.5\",\"features\":{\"chat\":true}}}\n",
+        ).await.unwrap();
+        let mut sought = false;
+        let expected = sorotte_protocol::ChatPayload::Text("after confirmation".into());
+        let mut chats = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            match decode_message_line(&line).unwrap() {
+                ProtocolMessage::State(state)
+                    if !sought
+                        && state.state.playstate.as_ref().is_some_and(|p| {
+                            p.do_seek == Some(true) && p.position == Some(42.0)
+                        }) =>
+                {
+                    sought = true;
+                    sender.send("chat after confirmation".into()).unwrap();
+                }
+                ProtocolMessage::Chat(payload) => {
+                    if payload.chat == expected {
+                        writer.shutdown().await.unwrap();
+                    }
+                    chats.push(payload.chat);
+                }
+                _ => {}
+            }
+        }
+        assert!(sought, "expected the queued seek");
+        assert_eq!(chats, [expected]);
+    });
+
+    let mut config = test_client_loop_config_with_addr(addr);
+    config.max_connected_runtime_seconds = 3.0;
+    let mut runtime = create_client_runtime(&config);
+    let stream = TcpStream::connect(addr).await.unwrap();
+    run_connected_client_session(
+        stream,
+        &mut runtime,
+        &config,
+        None,
+        Some(&mut receiver),
+        &mut ignore_autoplay_notification,
+        &mut ignore_file_difference_notification,
+    )
+    .await
+    .unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn connected_client_session_drops_local_chat_queued_between_disconnect_and_reconnect() {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await

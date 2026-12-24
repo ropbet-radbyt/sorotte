@@ -52,6 +52,39 @@ fn motd_for_client_context_supports_python_template_variables() {
 }
 
 #[test]
+fn hello_motd_keeps_placeholders_in_names_literal() {
+    let mut runtime =
+        ServerRuntime::with_motd_template("Welcome $username / {username} to $room / {room}");
+    let lines = runtime.handle_line(
+        "client-1",
+        r#"{"Hello":{"username":"Fan{room}","room":{"name":"Show{version}"},"version":"1.7.5"}}"#,
+    ).unwrap();
+    let hello = lines
+        .iter()
+        .filter_map(|line| decode_message_line(line).ok())
+        .find_map(|message| extract_hello_from_message(message).ok())
+        .expect("hello response");
+    assert_eq!(
+        hello.extra["motd"],
+        "Welcome Fan{room} / Fan{room} to Show{version} / Show{version}"
+    );
+}
+
+#[test]
+fn motd_keeps_escaped_python_placeholders_literal() {
+    assert_eq!(
+        super::motd_for_client_context(
+            "1.7.5",
+            Some("$${username} $${room} $$5 ${username} {room} {other}"),
+            "",
+            "alice",
+            "cinema",
+        ),
+        "${username} ${room} $5 alice cinema {other}"
+    );
+}
+
+#[test]
 fn motd_for_client_context_reports_python_template_errors() {
     assert_eq!(
         super::motd_for_client_context("1.7.5", Some("Bad $ placeholder"), "", "alice", "room1"),
@@ -383,6 +416,70 @@ fn stats_snapshot_records_connected_client_versions() {
 
     drop(runtime);
     fs::remove_file(&db_path).expect("temporary sqlite db should be removable");
+}
+
+#[test]
+fn stats_snapshot_after_a_gap_does_not_backdate_new_clients() {
+    let db_path = temporary_sqlite_path("stats-gap");
+    let mut runtime = ServerRuntime::new();
+    runtime.set_time_now_override_seconds(Some(0.0));
+    runtime.set_stats_snapshot_start_delay_seconds(0.0);
+    runtime.set_stats_snapshot_interval_seconds(5.0);
+    runtime.set_stats_db_path(Some(db_path.clone())).unwrap();
+
+    // No observations at 5, 10 or 15. The first client joins at 16.
+    runtime.set_time_now_override_seconds(Some(16.0));
+    runtime
+        .handle_line(
+            "late",
+            r#"{"Hello":{"username":"late","room":{"name":"room1"},"version":"1.7.0"}}"#,
+        )
+        .unwrap();
+    for step in [1.0, 1.0, 2.0] {
+        runtime.advance_time_and_collect_fanout(step).unwrap();
+    }
+    runtime.flush_persistence().unwrap();
+    drop(runtime);
+    let rows = load_stats_snapshot_rows(&db_path);
+    fs::remove_file(db_path).unwrap();
+    assert_eq!(
+        rows,
+        vec![(17, "1.7.0".to_owned()), (20, "1.7.0".to_owned())]
+    );
+}
+
+#[test]
+fn failed_stats_database_change_keeps_the_current_store_and_schedule() {
+    let original = temporary_sqlite_path("stats-original");
+    let replacement = temporary_sqlite_path("stats-replacement");
+    let mut runtime = ServerRuntime::new();
+    runtime.set_time_now_override_seconds(Some(0.0));
+    runtime.set_stats_snapshot_start_delay_seconds(0.0);
+    runtime.set_stats_snapshot_interval_seconds(1.0);
+    runtime.set_stats_db_path(Some(original.clone())).unwrap();
+    runtime
+        .handle_line(
+            "client",
+            r#"{"Hello":{"username":"alice","room":{"name":"room1"},"version":"1.7.0"}}"#,
+        )
+        .unwrap();
+    runtime.advance_time_and_collect_fanout(0.5).unwrap();
+    runtime
+        .set_stats_db_path(Some(original.join("invalid.sqlite3")))
+        .expect_err("the original database file cannot be a directory");
+    runtime.advance_time_and_collect_fanout(0.5).unwrap();
+    runtime
+        .set_stats_db_path(Some(replacement.clone()))
+        .unwrap();
+    runtime.advance_time_and_collect_fanout(1.0).unwrap();
+    runtime.flush_persistence().unwrap();
+    drop(runtime);
+    let first = load_stats_snapshot_rows(&original);
+    let second = load_stats_snapshot_rows(&replacement);
+    fs::remove_file(original).unwrap();
+    fs::remove_file(replacement).unwrap();
+    assert_eq!(first, vec![(1, "1.7.0".to_owned())]);
+    assert_eq!(second, vec![(2, "1.7.0".to_owned())]);
 }
 
 #[test]

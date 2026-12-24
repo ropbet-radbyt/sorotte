@@ -28,15 +28,17 @@ where
                 })?;
             }
             ExplicitMpvIpcStartupPlayerCommand::ApplyProfile { profile } => {
-                retry_explicit_mpv_ipc_startup_player_command(|| {
-                    player.apply_profile(profile)
-                })
-                .map_err(|error| {
-                    anyhow!(
-                        "failed applying explicit-mpv-IPC startup profile argument {:?}: {error}",
-                        RedactedCommandArgs::from_count(1)
-                    )
-                })?;
+                // mpv accepts a list at launch, but each apply-profile IPC
+                // request takes one name. Retry only the profile that failed.
+                for name in profile.split(',') {
+                    retry_explicit_mpv_ipc_startup_player_command(|| player.apply_profile(name))
+                        .map_err(|error| {
+                            anyhow!(
+                                "failed applying explicit-mpv-IPC startup profile argument {:?}: {error}",
+                                RedactedCommandArgs::from_count(1)
+                            )
+                        })?;
+                }
             }
         }
         applied_supported_commands += 1;

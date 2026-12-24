@@ -118,6 +118,80 @@ fn decode_single_list_rooms(
 }
 
 #[test]
+fn retained_rooms_pause_after_the_final_viewer_switches_rooms() {
+    check_last_departure(false);
+}
+
+#[test]
+fn retained_rooms_pause_after_the_final_viewer_disconnects() {
+    check_last_departure(true);
+}
+
+fn check_last_departure(permanent: bool) {
+    let mut runtime = ServerRuntime::with_persistent_rooms_enabled(!permanent);
+    runtime.set_time_now_override_seconds(Some(100.0));
+    if permanent {
+        runtime.set_permanent_rooms(["movie"]);
+    }
+    for name in ["alice", "bob"] {
+        let hello = json!({"Hello":{"username":name,"room":{"name":"movie"},"version":"9.9.9"}});
+        let lines = runtime
+            .handle_line_fanout(name, &hello.to_string())
+            .unwrap();
+        acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&lines));
+    }
+    for line in [
+        r#"{"Set":{"playlistChange":{"files":["episode.mkv"]}}}"#,
+        r#"{"Set":{"playlistIndex":{"index":0}}}"#,
+        r#"{"State":{"playstate":{"position":42.0,"paused":false,"doSeek":true}}}"#,
+    ] {
+        let lines = runtime.handle_line_fanout("alice", line).unwrap();
+        acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&lines));
+    }
+    runtime.handle_transport_disconnect_fanout("bob").unwrap();
+    assert!(!runtime.room_playback_state("movie").paused);
+    // A replacement Hello on the same connection does not vacate the room.
+    runtime
+        .handle_line_fanout(
+            "alice",
+            r#"{"Hello":{"username":"alice","room":{"name":"movie"},"version":"9.9.9"}}"#,
+        )
+        .unwrap();
+    assert!(!runtime.room_playback_state("movie").paused);
+    runtime.set_time_now_override_seconds(Some(105.0));
+    if permanent {
+        runtime.handle_transport_disconnect_fanout("alice").unwrap();
+    } else {
+        runtime
+            .handle_line_fanout("alice", r#"{"Set":{"room":{"name":"lobby"}}}"#)
+            .unwrap();
+    }
+    runtime.set_time_now_override_seconds(Some(3705.0));
+    let join = runtime
+        .handle_line_fanout(
+            "returning",
+            r#"{"Hello":{"username":"carol","room":{"name":"movie"},"version":"9.9.9"}}"#,
+        )
+        .unwrap();
+    acknowledge_directed_state_counters(&mut runtime, &decode_directed_lines(&join));
+    let tick = runtime
+        .advance_time_and_collect_fanout(super::SERVER_STATE_INTERVAL_SECONDS)
+        .unwrap();
+    let state = decode_directed_lines(&tick)
+        .into_iter()
+        .find_map(|(recipient, message)| match message {
+            ProtocolMessage::State(payload) if recipient == "returning" => payload.state.playstate,
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        (state.position, state.paused),
+        (Some(47.0), Some(true)),
+        "permanent={permanent}"
+    );
+}
+
+#[test]
 fn persistent_room_retains_playlist_index_and_position_after_empty_transition() {
     let mut runtime = ServerRuntime::with_persistent_rooms_enabled(true);
     runtime.set_time_now_override_seconds(Some(0.0));
@@ -952,10 +1026,20 @@ fn permanent_rooms_file_ignores_comment_lines() {
 }
 
 #[test]
+fn permanent_rooms_file_ignores_utf8_bom_before_a_comment_or_room() {
+    for contents in ["\u{feff}# rooms\r\nroom-a\r\n", "\u{feff}room-a\r\n"] {
+        assert_eq!(
+            crate::parse_permanent_rooms_file(contents),
+            BTreeSet::from(["room-a".to_owned()])
+        );
+    }
+}
+
+#[test]
 fn permanent_rooms_file_works_without_a_rooms_database() {
     let permanent_rooms_file = temporary_text_path("permanent-room-without-database");
     let _ = fs::remove_file(&permanent_rooms_file);
-    fs::write(&permanent_rooms_file, "permanent-room\n")
+    fs::write(&permanent_rooms_file, "\u{feff}permanent-room\r\n")
         .expect("permanent rooms file should be writable");
 
     let mut runtime = ServerRuntime::with_persistent_rooms_enabled(true);
@@ -1641,8 +1725,53 @@ fn persistent_room_owner_quota_survives_restart_without_storing_raw_peer_ip() {
         vec!["c.mkv".to_owned()]
     );
 
+    // The administrator takes over retention of room-a. It should now be
+    // excluded from both the global and individual room limits.
+    restarted.set_permanent_rooms(["room-a"]);
+    restarted.set_max_persistent_rooms(2);
+    restarted
+        .handle_line_fanout("same", r#"{"Set":{"playlistChange":{"files":["b.mkv"]}}}"#)
+        .unwrap();
+    assert_eq!(restarted.room_playlist_state("room-b").files, ["b.mkv"]);
+
+    // Removing it from the permanent list restores the old ownership.
+    restarted.set_permanent_rooms(Vec::<String>::new());
+    restarted.set_max_persistent_rooms(10);
+    restarted
+        .handle_line_fanout("same", r#"{"Set":{"playlistChange":{"files":[]}}}"#)
+        .unwrap();
+    restarted
+        .handle_line_fanout("same", r#"{"Set":{"playlistChange":{"files":["b.mkv"]}}}"#)
+        .unwrap();
+    assert!(restarted.room_playlist_state("room-b").files.is_empty());
+
     drop(restarted);
     fs::remove_file(&db_path).expect("temporary sqlite db should be removable");
+}
+
+#[test]
+fn persistent_room_creation_cooldown_uses_elapsed_time_across_clock_changes() {
+    let mut runtime = ServerRuntime::with_persistent_rooms_enabled(true);
+    runtime.set_max_persistent_rooms_per_identity(10);
+    runtime.set_persistent_room_creation_cooldown_seconds(60.0);
+    let mut create = |room: &str, wall, elapsed| {
+        runtime.set_clock_overrides_seconds(Some(wall), Some(elapsed));
+        runtime
+            .handle_line_fanout_with_transport_actions_for_peer(
+                room,
+                &format!(r#"{{"Hello":{{"username":"{room}","room":{{"name":"{room}"}},"version":"1.7.5"}}}}"#),
+                Some("192.0.2.93"),
+            )
+            .unwrap();
+        runtime
+            .handle_line_fanout(room, r#"{"Set":{"playlistChange":{"files":["a.mkv"]}}}"#)
+            .unwrap();
+        !runtime.room_playlist_state(room).files.is_empty()
+    };
+    let first = create("first", 10_000.0, 10.0);
+    let early = create("early", 13_600.0, 69.0);
+    let due = create("due", 6_400.0, 70.0);
+    assert_eq!([first, early, due], [true, false, true]);
 }
 
 #[test]
@@ -1675,7 +1804,7 @@ fn persistent_room_creation_cooldown_survives_restart() {
     drop(first);
 
     let mut restarted = ServerRuntime::with_persistent_rooms_enabled(true);
-    restarted.set_time_now_override_seconds(Some(101.0));
+    restarted.set_clock_overrides_seconds(Some(101.0), Some(10.0));
     restarted
         .set_persistent_rooms_db_path(Some(db_path.clone()))
         .expect("persisted rooms should reload");
@@ -1700,6 +1829,16 @@ fn persistent_room_creation_cooldown_survives_restart() {
         restarted.room_playlist_state("room-b").files.is_empty(),
         "a restart must not reset a persisted creator's room-creation cooldown"
     );
+
+    // One second had already passed at startup. Only 59 more are due.
+    restarted.set_clock_overrides_seconds(Some(98.0), Some(69.0));
+    restarted
+        .handle_line_fanout(
+            "second",
+            r#"{"Set":{"playlistChange":{"files":["b.mkv"]}}}"#,
+        )
+        .unwrap();
+    assert_eq!(restarted.room_playlist_state("room-b").files, ["b.mkv"]);
 
     drop(restarted);
     fs::remove_file(&db_path).expect("temporary sqlite db should be removable");
@@ -1755,7 +1894,7 @@ fn inactive_persistent_rooms_expire_on_disk_without_affecting_active_rooms() {
     runtime
         .set_persistent_rooms_db_path(Some(db_path.clone()))
         .expect("room persistence should initialize");
-    runtime.set_time_now_override_seconds(Some(0.0));
+    runtime.set_clock_overrides_seconds(Some(600.0), Some(20.0));
     runtime.set_persistent_room_creation_cooldown_seconds(0.0);
     runtime.set_persistent_room_inactivity_expiry_seconds(10.0);
     for (client_id, username, room_name) in [
@@ -1781,12 +1920,22 @@ fn inactive_persistent_rooms_expire_on_disk_without_affecting_active_rooms() {
         .handle_transport_disconnect_fanout("inactive-client")
         .expect("inactive room owner should disconnect cleanly");
 
+    // A wall clock adjustment must neither delete a fresh playlist nor
+    // extend its lifetime when the clock is corrected.
+    runtime.set_clock_overrides_seconds(Some(7_200.0), Some(29.99));
     runtime
-        .collect_dispatch_at(9.99)
+        .collect_dispatch_at(7_200.0)
         .expect("room should remain before expiry");
+    runtime.flush_persistence().unwrap();
+    let before = RoomPersistenceStore::open(&db_path)
+        .unwrap()
+        .load_rooms()
+        .unwrap();
+    assert!(before.contains_key("inactive-room"));
     assert!(runtime.room_playlists.contains_key("inactive-room"));
+    runtime.set_clock_overrides_seconds(Some(100.0), Some(30.0));
     runtime
-        .collect_dispatch_at(10.0)
+        .collect_dispatch_at(100.0)
         .expect("maintenance should expire inactive durable state");
     assert!(!runtime.room_playlists.contains_key("inactive-room"));
     assert!(runtime.room_playlists.contains_key("active-room"));
@@ -1906,7 +2055,7 @@ fn occupied_room_activity_heartbeat_survives_unclean_restart_without_media_mutat
     let _ = fs::remove_file(&db_path);
     {
         let mut runtime = ServerRuntime::with_persistent_rooms_enabled(true);
-        runtime.set_time_now_override_seconds(Some(100.0));
+        runtime.set_clock_overrides_seconds(Some(100.0), Some(10.0));
         runtime.set_persistent_room_creation_cooldown_seconds(0.0);
         runtime.set_persistent_room_inactivity_expiry_seconds(60.0);
         runtime
@@ -1925,6 +2074,11 @@ fn occupied_room_activity_heartbeat_survives_unclean_restart_without_media_mutat
             )
             .expect("persistent playlist should be accepted");
 
+        // Only one second has elapsed despite the clock jumping forward.
+        runtime.set_clock_overrides_seconds(Some(139.0), Some(11.0));
+        runtime.collect_dispatch_at(139.0).unwrap();
+        // The next tick is due even though the wall clock barely moved again.
+        runtime.set_clock_overrides_seconds(Some(140.0), Some(50.0));
         runtime
             .collect_dispatch_at(140.0)
             .expect("periodic maintenance should persist occupied-room activity");

@@ -28,7 +28,7 @@ fn protocol_lines_for_startup_playlist_load_from_file_emits_playlist_change_then
         std::env::temp_dir().join(format!("sorotte-cli-playlist-load-test-{unique_suffix}"));
     std::fs::create_dir_all(&temp_dir).expect("temp dir should be created");
     let playlist_path = temp_dir.join("startup-playlist.txt");
-    std::fs::write(&playlist_path, "episode1.mkv\nepisode2.mkv\n")
+    std::fs::write(&playlist_path, "\u{feff}episode1.mkv\r\nepisode2.mkv\r\n")
         .expect("playlist file should write");
 
     let lines = protocol_lines_for_startup_playlist_load_from_file(playlist_path.as_path())
@@ -67,6 +67,120 @@ fn protocol_lines_for_startup_playlist_load_from_file_emits_playlist_change_then
 
     let _ = std::fs::remove_file(&playlist_path);
     let _ = std::fs::remove_dir(&temp_dir);
+}
+
+#[test]
+fn startup_playlist_skips_blank_and_placeholder_only_input() {
+    let path = std::env::temp_dir().join(format!("sorotte-blank-{}.txt", std::process::id()));
+    std::fs::write(&path, "\u{feff} \r\n(unset)\r\n\t\r\n").unwrap();
+    let lines = protocol_lines_for_startup_playlist_load_from_file(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(lines.is_empty(), "empty input sent {lines:?}");
+}
+
+#[test]
+fn startup_playlist_reads_media_rows_without_m3u_directives() {
+    let path = std::env::temp_dir().join(format!("sorotte-extended-{}.M3U", std::process::id()));
+    std::fs::write(
+        &path,
+        "\u{feff}#EXTM3U\r\n#EXTINF:20,Intro\r\nIntro.mp4\r\n\r\n# comment\r\n./#2.mkv\n",
+    )
+    .unwrap();
+    let lines = protocol_lines_for_startup_playlist_load_from_file(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let ProtocolMessage::Set(change) = decode_message_line(&lines[0]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        change.set.playlist_change.unwrap().files,
+        ["Intro.mp4", "#2.mkv"]
+    );
+}
+
+#[test]
+fn startup_playlist_reads_cr_delimited_extended_text_playlist() {
+    let path = std::env::temp_dir().join(format!("sorotte-cr-{}.txt", std::process::id()));
+    std::fs::write(&path, "#EXTM3U\r#EXTINF:20,Intro\rIntro.mp4\rOutro.mp4\r").unwrap();
+    let lines = protocol_lines_for_startup_playlist_load_from_file(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let ProtocolMessage::Set(change) = decode_message_line(&lines[0]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        change.set.playlist_change.unwrap().files,
+        ["Intro.mp4", "Outro.mp4"]
+    );
+}
+
+#[test]
+fn startup_playlist_never_queues_stream_segments() {
+    let mut sent = Vec::new();
+    for extension in ["m3u8", "m3u", "txt"] {
+        let path =
+            std::env::temp_dir().join(format!("sorotte-stream-{}.{extension}", std::process::id()));
+        std::fs::write(
+            &path,
+            "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nchunk1.ts\n#EXT-X-ENDLIST\n",
+        )
+        .unwrap();
+        let lines = protocol_lines_for_startup_playlist_load_from_file(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        if !lines.is_empty() {
+            sent.push((extension, lines));
+        }
+    }
+    assert!(sent.is_empty(), "stream entries sent: {sent:?}");
+}
+
+#[test]
+fn oversized_startup_playlist_cannot_reset_the_existing_room_selection() {
+    let mut server = sorotte_server::ServerRuntime::new();
+    let join = |name: &str| {
+        serde_json::json!({"Hello":{"username":name,"room":{"name":"room"},"version":"1.7.5",
+            "features":{"sharedPlaylists":true}}})
+        .to_string()
+    };
+    server.handle_line("host", &join("host")).unwrap();
+    server
+        .handle_line(
+            "host",
+            r#"{"Set":{"playlistChange":{"files":["one.mkv","two.mkv"]},"playlistIndex":{"index":1}}}"#,
+        )
+        .unwrap();
+    let selected = |lines: Vec<String>| {
+        lines.iter().find_map(|line| {
+            let ProtocolMessage::Set(set) = decode_message_line(line).unwrap() else {
+                return None;
+            };
+            set.set.playlist_index.map(|index| index.index)
+        })
+    };
+    assert_eq!(
+        selected(server.handle_line("cli", &join("cli")).unwrap()),
+        Some(1)
+    );
+
+    let path = std::env::temp_dir().join(format!(
+        "sorotte-cli-oversized-playlist-{}.txt",
+        std::process::id()
+    ));
+    let count = sorotte_protocol::DEFAULT_PLAYLIST_MAX_ITEMS + 1;
+    std::fs::write(&path, "episode.mkv\n".repeat(count)).unwrap();
+    let lines = protocol_lines_for_startup_playlist_load_from_file(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    for line in &lines {
+        server.handle_line("cli", line).unwrap();
+    }
+    let snapshot = server.handle_line("viewer", &join("viewer")).unwrap();
+    assert_eq!(
+        selected(snapshot),
+        Some(1),
+        "a late joiner should still see episode two"
+    );
+    assert!(
+        lines.is_empty(),
+        "neither the change nor the index is valid"
+    );
 }
 
 #[tokio::test]

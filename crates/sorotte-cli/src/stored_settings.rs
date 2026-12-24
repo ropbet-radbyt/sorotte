@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -34,8 +33,6 @@ mod media_search;
 mod persistence;
 mod player_defaults;
 mod ui_settings;
-
-use self::player_defaults::normalize_player_path_for_stored_per_player_arguments_lookup;
 
 pub(super) use self::config_apply::apply_stored_client_settings;
 pub(super) use self::media_search::apply_stored_media_search_startup_file_fallback_if_missing;

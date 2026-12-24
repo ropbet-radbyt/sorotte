@@ -31,3 +31,7 @@ assert-label	main-window:playlist:1	episode.mkv
 assert-label	main-window:playlist:2	https://media.example.test/third.mp4
 assert-selected	main-window:playlist:1	true
 assert-selected	main-window:playlist:0	false
+# A local HLS manifest is one video, even with the shorter extension.
+drop-media-files	window	fixture-media://live.m3u
+assert-label	main-window:playlist:0	live.m3u
+assert-label	main-window:playlist:0:source	Local

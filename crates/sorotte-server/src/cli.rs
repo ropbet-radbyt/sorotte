@@ -190,12 +190,6 @@ fn env_trimmed(name: &str) -> Option<String> {
     })
 }
 
-fn env_u16(name: &str) -> Option<u16> {
-    env::var(name)
-        .ok()
-        .and_then(|value| value.trim().parse::<u16>().ok())
-}
-
 fn help_text() -> &'static str {
     concat!(
         "sorotte-server\n\n",
@@ -593,10 +587,16 @@ pub(crate) fn resolve_run_config(
     overrides: ServerCliOverrides,
 ) -> Result<ServerRunConfig, anyhow::Error> {
     let bind_endpoints = resolve_bind_endpoints(&overrides)?;
-    let port = overrides
-        .port
-        .resolve_with_env(|| env_u16("SOROTTE_SERVER_PORT"))
-        .unwrap_or(DEFAULT_SERVER_PORT);
+    let port = match overrides.port {
+        OptionalCliValue::Value(port) => port,
+        OptionalCliValue::PresentWithoutValue => DEFAULT_SERVER_PORT,
+        OptionalCliValue::Absent => match env_trimmed("SOROTTE_SERVER_PORT") {
+            Some(value) => value
+                .parse::<u16>()
+                .context("SOROTTE_SERVER_PORT expects an integer in 0..=65535")?,
+            None => DEFAULT_SERVER_PORT,
+        },
+    };
     let room_password_salt = overrides.salt.resolve_with_env(|| {
         env_trimmed("SOROTTE_SALT")
             .or_else(|| env_trimmed("SOROTTE_SERVER_SALT"))
@@ -968,6 +968,7 @@ mod tests {
 
     #[test]
     fn isolate_mode_accepts_persistent_room_configuration() {
+        let _env = EnvGuard::set(&[("SOROTTE_SERVER_PORT", None)]);
         let overrides = ServerCliOverrides {
             isolate_rooms: true,
             rooms_db_file: OptionalCliValue::Value(PathBuf::from("rooms.sqlite3")),
@@ -1059,6 +1060,39 @@ mod tests {
     }
 
     #[test]
+    fn invalid_environment_port_is_an_error_unless_overridden() {
+        for invalid in ["not-a-port", "65536", "-1"] {
+            let _env = EnvGuard::set(&[("SOROTTE_SERVER_PORT", Some(invalid))]);
+            let config = |port| {
+                resolve_run_config(ServerCliOverrides {
+                    port,
+                    ..ServerCliOverrides::default()
+                })
+            };
+            assert_eq!(config(OptionalCliValue::Value(0)).unwrap().port, 0);
+            assert_eq!(
+                config(OptionalCliValue::PresentWithoutValue).unwrap().port,
+                DEFAULT_SERVER_PORT
+            );
+            assert!(
+                config(OptionalCliValue::Absent)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("SOROTTE_SERVER_PORT")
+            );
+        }
+        for (value, expected) in [("", DEFAULT_SERVER_PORT), (" 0 ", 0), ("65535", 65535)] {
+            let _env = EnvGuard::set(&[("SOROTTE_SERVER_PORT", Some(value))]);
+            assert_eq!(
+                resolve_run_config(ServerCliOverrides::default())
+                    .unwrap()
+                    .port,
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn present_without_value_suppresses_environment_defaults() {
         let _env = EnvGuard::set(&[
             ("SOROTTE_SERVER_PORT", Some("9001")),
@@ -1098,6 +1132,7 @@ mod tests {
 
     #[test]
     fn server_cli_configuration_debug_redacts_password_and_salt() {
+        let _env = EnvGuard::set(&[("SOROTTE_SERVER_PORT", None)]);
         let password = "server-cli-password-canary";
         let salt = "server-cli-salt-canary";
         let overrides = ServerCliOverrides {

@@ -34,8 +34,8 @@ PINNED_LEGACY_SYNCPLAY_REPOSITORY = "Syncplay/syncplay"
 SUPPORTED_PYTHON_MINIMUM = (3, 11)
 SUPPORTED_PYTHON_MAXIMUM_EXCLUSIVE = (3, 14)
 PINNED_PACKAGES = {
-    "cryptography": ("cryptography", "50.0.2"),
-    "pyopenssl": ("pyopenssl", "26.4.0"),
+    "cryptography": ("cryptography", "51.0.1"),
+    "pyopenssl": ("pyopenssl", "26.5.1"),
     "service-identity": ("service_identity", "26.1.0"),
     "twisted": ("twisted", "26.10.0"),
 }
