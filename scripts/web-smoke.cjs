@@ -1649,23 +1649,12 @@ async function checkBufferingReports(host) {
     await host.selectOption("#buffering", "pauseAnyEligible");
     await host.click("#preferences .primary");
     const reports = [];
-    // Starting a playlist and applying its buffering policy each advance
-    // the room revision. An earlier Play is rejected as stale by the server.
-    let startRevision, pausedRevision;
-    host.sockets[0].on("framereceived", ({ payload }) => {
-        const message = JSON.parse(payload);
-        const start = message.Set?.playlistIndex?.sorottePlaylistStart;
-        if (start) startRevision = start.transportRevision;
-        const state = message.State?.playstate;
-        if (state?.paused) pausedRevision = state.sorotteTransportRevision;
-    });
     host.sockets[0].on("framesent", ({ payload }) => {
         const report = JSON.parse(payload).State?.sorottePlaybackBarrierV1?.transport;
         if (report) reports.push(report);
     });
     await host.setInputFiles("#file", video);
     await until("active room buffering policy", () => reports.some(r => !r.buffering));
-    await until("paused room after setup", () => pausedRevision > startRevision);
     await host.click("#ready");
     await host.waitForSelector('#ready[aria-pressed="true"]');
     await host.click("#toggle");
@@ -1690,20 +1679,33 @@ async function checkBufferingReports(host) {
         }
     });
     assert.deepEqual(transitions, [true, false], "a recovered viewer must not leave a stale room pause pending");
+
+    // A late waiting notification can arrive after the decoder has
+    // recovered, without another canplay or playing event to clear it.
+    await until("previous buffering report cleared", () =>
+        reports.some(r => r.buffering) && reports.at(-1)?.buffering === false);
+    reports.length = 0;
+    const pauses = [];
+    host.sockets[0].on("framereceived", ({ payload }) => {
+        const state = JSON.parse(payload).State?.playstate;
+        if (state?.paused) pauses.push(state);
+    });
+    const from = await host.evaluate(() => {
+        const v = document.querySelector("video");
+        v.dispatchEvent(new Event("waiting"));
+        return v.currentTime;
+    });
+    await host.waitForFunction(from => {
+        const v = document.querySelector("video");
+        return v.paused || v.currentTime > from + 1.5;
+    }, from);
+    assert.equal(await host.evaluate(() => document.querySelector("video").paused), false);
+    assert.deepEqual(pauses, [], "advancing video must not trigger a room pause");
+    assert(reports.some(r => r.buffering) && reports.at(-1)?.buffering === false,
+        "a fresh advancing sample clears a stale wait");
 }
 
-async function checkGuestRecovery(host, guest) {
-    const controls = [];
-    guest.sockets[0].on("framesent", ({ payload }) => {
-        const state = JSON.parse(payload).State?.playstate;
-        if (state) controls.push(state);
-    });
-    await guest.click("#settingsButton");
-    await guest.selectOption("#recovery", "closest");
-    await guest.fill("#offset", "0.5");
-    await guest.click("#preferences .primary");
-    await guest.setInputFiles("#file", video);
-    await guest.waitForFunction(() => document.querySelector("video").currentTime > 3);
+async function lagGuest(guest) {
     assert(await guest.isDisabled("#position") && await guest.isDisabled("#ahead"));
     // Simulate a lagging decoder whose seekable window hasn't returned
     // when playback resumes. The normal room controls must stay locked.
@@ -1720,6 +1722,21 @@ async function checkGuestRecovery(host, guest) {
     assert(await guest.isHidden("#rejoinPlayback"));
     await guest.evaluate(() => { delete document.querySelector("video").seekable; });
     await guest.waitForSelector("#rejoinPlayback:enabled");
+}
+
+async function checkGuestRecovery(host, guest) {
+    const controls = [];
+    guest.sockets[0].on("framesent", ({ payload }) => {
+        const state = JSON.parse(payload).State?.playstate;
+        if (state) controls.push(state);
+    });
+    await guest.click("#settingsButton");
+    await guest.selectOption("#recovery", "closest");
+    await guest.fill("#offset", "0.5");
+    await guest.click("#preferences .primary");
+    await guest.setInputFiles("#file", video);
+    await guest.waitForFunction(() => document.querySelector("video").currentTime > 3);
+    await lagGuest(guest);
     await guest.screenshot({ path: path.join(output, "viewer-recovery.png") });
     await guest.click("#rejoinPlayback");
     const time = p => p.evaluate(() => document.querySelector("video").currentTime);
@@ -1728,6 +1745,25 @@ async function checkGuestRecovery(host, guest) {
         Math.abs(await time(guest) - await time(host) - (0.5 - 0.125)) < 0.2);
     await guest.waitForSelector("#localRecovery", { state: "hidden" });
     assert(await guest.isDisabled("#position") && await guest.isDisabled("#toggle"));
+
+    // A controller's rewind can put this viewer before their first
+    // frame. Waiting at zero is then correct for their personal offset.
+    await guest.click("#settingsButton");
+    await guest.fill("#offset", "-3");
+    await guest.click("#preferences .primary");
+    await until("viewer playing with a negative offset", async () =>
+        await time(guest) > 2 && Math.abs(await time(host) - await time(guest) - 3.125) < 0.2);
+    await lagGuest(guest);
+    await host.click("#back");
+    await guest.waitForFunction(() => {
+        const v = document.querySelector("video");
+        return v.paused && !v.seeking && v.currentTime === 0 &&
+            document.querySelector("#status").textContent === "Waiting for offset";
+    });
+    assert(await guest.isHidden("#localRecovery"), "a correct first-frame hold clears the old warning");
+    await guest.screenshot({ path: path.join(output, "viewer-offset-hold.png") });
+    await guest.waitForFunction(() => document.querySelector("video").currentTime > 0.25);
+    assert(await guest.isHidden("#localRecovery") && await guest.isDisabled("#position"));
     assert.deepEqual(controls, [], "rejoining must never send room playback commands");
 }
 

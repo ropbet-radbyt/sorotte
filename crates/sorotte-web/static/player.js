@@ -27,7 +27,7 @@ export async function createPlayer(video, events) {
     let blocked = false;
     let reportedBlock = false;
     let loaded = false;
-    let waiting = false;
+    let waitingAt = null;
     let wasBuffering = false;
     let holdingStart = false;
     let recovery = null;
@@ -58,7 +58,12 @@ export async function createPlayer(video, events) {
         sound.stop();
         // Report a held decoder to People even when this shorter copy
         // cannot end the room. Only finishPlayback can request completion.
-        if (!video.seeking) sample(false, 0);
+        if (!video.seeking) {
+            // The boundary is the correct local frame for this room time.
+            // There is nowhere else for a viewer to jump to.
+            showRecovery(false);
+            sample(false, 0);
+        }
         events.update(video, holdingStart ? "Waiting for offset" : "Ended");
         return true;
     }
@@ -140,6 +145,11 @@ export async function createPlayer(video, events) {
         }
     }
 
+    function resumedAfterWait() {
+        return waitingAt !== null && !video.paused && !video.seeking && video.readyState >= 3 &&
+            video.currentTime > waitingAt + 0.01;
+    }
+
     function observe() {
         if (!loaded || !target) return;
         const held = holdingStart;
@@ -159,7 +169,10 @@ export async function createPlayer(video, events) {
                 break;
             }
         }
-        const buffering = !video.seeking && !video.ended && (waiting || video.readyState < 3);
+        // A queued waiting event can outlive the stall. The decoder may
+        // already be playing again, with no further canplay event to follow.
+        if (resumedAfterWait()) waitingAt = null;
+        const buffering = !video.seeking && !video.ended && (waitingAt !== null || video.readyState < 3);
         sample(buffering, ahead);
         drain();
         // A seek can be accepted long before the decoder has caught up.
@@ -168,7 +181,7 @@ export async function createPlayer(video, events) {
                 Math.abs(position() - video.currentTime) <= 0.35;
             showRecovery(!aligned);
         }
-        if (waiting) sound.stop();
+        if (waitingAt !== null) sound.stop();
         else sound.sync();
         events.update(video, video.ended ? "Ended" : video.seeking ? "Seeking" :
             buffering ? "Buffering" : video.paused ? "Paused" : "Playing");
@@ -196,7 +209,8 @@ export async function createPlayer(video, events) {
         core.reset_watch(false);
         restarts = 0;
         holdingStart = blocked = reportedBlock = false;
-        waiting = wasBuffering = false;
+        waitingAt = null;
+        wasBuffering = false;
         showRecovery(false);
         sound.stop();
         // A blocked embed may still be cued. Sending pause before retrying
@@ -305,16 +319,18 @@ export async function createPlayer(video, events) {
             events.loaded(selection, next);
             if (target) startSampling();
         });
-        listen("waiting", () => { waiting = true; sound.stop(); observe(); });
+        listen("waiting", () => { waitingAt = next.currentTime; sound.stop(); observe(); });
+        // Media events can still arrive while a background poll is throttled.
+        listen("timeupdate", () => { if (resumedAfterWait()) observe(); });
         listen("pause", sound.stop);
         listen("seeking", sound.stop);
         listen("ratechange", sound.sync);
         listen("canplay", () => {
-            if (!waiting) return;
-            waiting = false;
+            if (waitingAt === null) return;
+            waitingAt = null;
             observe();
         });
-        listen("playing", () => { waiting = false; restarts++; observe(); });
+        listen("playing", () => { waitingAt = null; restarts++; observe(); });
         listen("seeked", () => { if (!next.paused) restarts++; observe(); });
         listen("ended", () => events.ended(next));
         listen("click", events.toggle);

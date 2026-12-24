@@ -70,7 +70,7 @@ Recovery is one generation-scoped episode:
 4. choose a correction and keep any fallback within the same episode’s seek and time limits;
 5. require continuous observed advancement and convergence for the configured stability interval before closing it.
 
-The player can report a frame twice when a property change coincides with a periodic read. For the stability check, identical positions within 50 ms of the first report count as one sample. A position that stays unchanged beyond that window restarts the check.
+The player can report a frame twice when a room update or property change coincides with a periodic read. Within 50 ms of the first report, an identical position or a forward step of at most 10 ms leaves the stability check unchanged. If these small steps persist for 50 ms without a larger advance, the check restarts.
 
 If playback starts in sync and falls behind before it stabilizes, `balanced` and `stay-closest` can still start recovery. A new room timestamp cannot restart an active correction or replenish its seek budget.
 
@@ -176,9 +176,11 @@ Set `SOROTTE_CLIENT_LOG_PLAYER_TELEMETRY=1` for a CLI support reproduction. In a
 
 Non-independent room buffering is accepted only in a controlled room and only from its authenticated controller. This prevents a public-room participant or an unauthenticated client from turning buffering reports into a hostage mechanism.
 
+When a new buffering policy changes the room’s transport revision, the server sends the current clock with that change. A controller can press Play as soon as setup finishes. This clock update does not request a seek.
+
 Capable clients publish generation/revision-bound transitions between buffering and recovered. The server sends a complete current policy/status snapshot after Hello, a room switch, or a capability upgrade, and that snapshot rearms one report of the client's current transport state. This keeps late joiners and reconnecting clients able to contribute to the same dynamic cohort used by `pause-eligible` and `quorum`. The server uses a 750 ms pause debounce and 1.5 second resume hysteresis by default. It can pause for the controller, any eligible client, or a quorum. A policy-owned pause always fails open at its bounded maximum, disconnects remove participants safely, and legacy clients receive only the canonical compatible pause/resume state.
 
-The browser sends buffering and recovery reports when the player changes state. This matters in a background tab, where the browser can delay the next timer tick beyond the server's 750 ms pause threshold. A brief stall that clears before that threshold should stay local to the affected viewer.
+The browser sends buffering and recovery reports when the player changes state. This matters in a background tab, where the browser can delay the next timer tick beyond the server's 750 ms pause threshold. A brief stall that clears before that threshold should stay local to the affected viewer. If a late `waiting` event arrives after recovery, the browser can clear the report when the unpaused video has more data and advances beyond the recorded position outside a seek.
 
 ### Start synchronization
 
