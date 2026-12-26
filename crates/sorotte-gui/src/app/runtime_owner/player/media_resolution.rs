@@ -312,7 +312,11 @@ impl GuiMediaResolutionCandidate {
     pub(super) fn matches_loaded_target(&self, loaded_target: &str) -> bool {
         match &self.target {
             GuiMediaResolutionTarget::CurrentPlayer => false,
-            GuiMediaResolutionTarget::LocalPath(path) => path == loaded_target,
+            GuiMediaResolutionTarget::LocalPath(path) => {
+                path == loaded_target
+                    || sorotte_client_core::YoutubeVideo::canonical_watch_url(path).as_deref()
+                        == Some(loaded_target)
+            }
             GuiMediaResolutionTarget::PlexStream(stream_target) => {
                 stream_target.playback_url.as_str() == loaded_target
             }

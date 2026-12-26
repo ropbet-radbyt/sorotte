@@ -9,7 +9,7 @@ pub struct YoutubeVideo {
 }
 
 impl YoutubeVideo {
-    fn parse(input: &str) -> Option<Self> {
+    fn web_url(input: &str) -> Option<Url> {
         let input = input.trim();
         if input.contains(['\\', '\r', '\n', '\t']) {
             return None;
@@ -22,6 +22,11 @@ impl YoutubeVideo {
         {
             return None;
         }
+        Some(url)
+    }
+
+    fn parse(input: &str) -> Option<Self> {
+        let url = Self::web_url(input)?;
         let path = url.path().trim_end_matches('/');
         let mut live_link = false;
         let id = match url.host_str()? {
@@ -37,6 +42,7 @@ impl YoutubeVideo {
                 } else {
                     let (kind, id) = path.strip_prefix('/')?.split_once('/')?;
                     match kind {
+                        "embed" if id == "videoseries" => return None,
                         "shorts" | "embed" => {}
                         "live" => live_link = true,
                         _ => return None,
@@ -61,6 +67,42 @@ impl YoutubeVideo {
     pub fn from_playlist_url(value: &str) -> Option<Self> {
         let video = Self::parse(value)?;
         (!video.live_link && video.id.len() == 11).then_some(video)
+    }
+
+    /// Only the selected on-demand video belongs in a shared room or mpv.
+    /// Never pass a radio mix, playlist, time range or tracking token through.
+    pub fn canonical_watch_url(value: &str) -> Option<String> {
+        Self::from_playlist_url(value).map(|video| video.watch_url())
+    }
+
+    /// A collection or an ambiguous watch link cannot safely select the same
+    /// item on every player. Leave other media and live links to their provider.
+    pub fn playback_url(value: &str) -> Result<Option<String>, &'static str> {
+        if let Some(target) = Self::canonical_watch_url(value) {
+            return Ok(Some(target));
+        }
+        if let Some(url) = Self::web_url(value)
+            && matches!(
+                url.host_str(),
+                Some("youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com")
+            )
+        {
+            let path = url.path().trim_end_matches('/');
+            if matches!(path, "/playlist" | "/embed/videoseries")
+                || (path == "/watch"
+                    && (url.query_pairs().any(|(key, _)| key == "list")
+                        || url
+                            .query_pairs()
+                            .filter(|(key, _)| key == "v")
+                            .nth(1)
+                            .is_some()))
+            {
+                return Err(
+                    "Open a single YouTube video and paste its link. A playlist or multiple video IDs cannot be played in sync.",
+                );
+            }
+        }
+        Ok(None)
     }
 
     pub fn id(&self) -> &str {
@@ -115,6 +157,7 @@ mod tests {
             "https://youtube.com/watch?v=abcDEF12_3-&v=abcDEF12_34",
             "https://youtube.com/watch?v=abcDEF12_3%2F",
             "https://youtube.com/playlist?list=abcDEF12_3-",
+            "https://youtube.com/embed/videoseries?list=abcDEF12_3-",
             "https://youtube.com/live/abcDEF12_3-",
             "https://youtube.com/redirect?v=abcDEF12_3-",
             "https://youtu.be/short",

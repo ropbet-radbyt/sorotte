@@ -6,6 +6,66 @@ use sorotte_plex::{
 };
 
 #[test]
+fn youtube_radio_add_publishes_only_the_selected_video() {
+    let dispatch = GuiPersistedConfigRuntimeOwner::shared_playlist_open_dispatch_for_paths(vec![
+        "https://www.youtube.com/watch?v=EoqHORKKzxc&list=RDEoqHORKKzxc&start_radio=1".into(),
+        "https://music.youtube.com/watch?list=PL1&v=EoqHORKKzxC&index=2".into(),
+        "https://youtu.be/abcDEF12_3-?si=private#t=33".into(),
+        "https://media.example/video?list=keep&token=keep".into(),
+    ])
+    .unwrap();
+    assert_eq!(
+        dispatch.playlist_entries(),
+        [
+            "https://www.youtube.com/watch?v=EoqHORKKzxc",
+            "https://www.youtube.com/watch?v=EoqHORKKzxC",
+            "https://www.youtube.com/watch?v=abcDEF12_3-",
+            "https://media.example/video?list=keep&token=keep",
+        ]
+    );
+}
+
+#[test]
+fn youtube_imports_drop_radio_context_and_keep_other_urls_literal() {
+    let root = test_temp_root("youtube-import");
+    for name in ["room.txt", "room.m3u", "room.m3u8"] {
+        let playlist = root.join(name);
+        std::fs::write(&playlist,
+            "https://youtube.com/watch?list=mix&v=EoqHORKKzxc&start_radio=1\nhttps://example.test/a.mp4?list=keep\n"
+        ).unwrap();
+        let dispatch =
+            GuiPersistedConfigRuntimeOwner::shared_playlist_open_dispatch_for_paths(vec![
+                playlist.to_string_lossy().into_owned(),
+            ])
+            .unwrap();
+        assert_eq!(
+            dispatch.playlist_entries(),
+            [
+                "https://www.youtube.com/watch?v=EoqHORKKzxc",
+                "https://example.test/a.mp4?list=keep",
+            ]
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn youtube_collection_without_a_single_video_never_becomes_a_room_row() {
+    for url in [
+        "https://www.youtube.com/playlist?list=PLone",
+        "https://music.youtube.com/watch?list=RDEoqHORKKzxc",
+        "https://www.youtube.com/embed/videoseries?list=PLone",
+        "https://www.youtube.com/watch?v=EoqHORKKzxc&v=abcDEF12_3-",
+    ] {
+        let error = GuiPersistedConfigRuntimeOwner::shared_playlist_open_dispatch_for_paths(vec![
+            url.to_owned(),
+        ])
+        .unwrap_err();
+        assert!(error.contains("single YouTube video"));
+    }
+}
+
+#[test]
 fn gui_persisted_config_runtime_owner_keeps_text_playlist_entries_literal() {
     let root = test_temp_root("shared-playlist-text-format");
     let playlist_path = root.join("room-playlist.txt");

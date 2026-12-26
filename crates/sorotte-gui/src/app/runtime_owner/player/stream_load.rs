@@ -157,6 +157,8 @@ impl GuiPersistedConfigRuntimeOwner {
 
     pub(super) fn prepare_stream_load_tracking(&mut self, target: &str, user_initiated: bool) {
         if browser_is_url(target) {
+            let canonical = sorotte_client_core::YoutubeVideo::canonical_watch_url(target);
+            let target = canonical.as_deref().unwrap_or(target);
             self.pending_stream_load_context = Some(super::super::GuiPendingStreamLoadContext {
                 requested_target: target.to_owned(),
                 user_initiated,
@@ -243,6 +245,10 @@ impl GuiPersistedConfigRuntimeOwner {
                     );
                     return false;
                 }
+                // Match the helper scope to the eventual mpv load after checking
+                // trust against the URL actually supplied by the room.
+                let canonical = sorotte_client_core::YoutubeVideo::canonical_watch_url(target);
+                let target = canonical.as_deref().unwrap_or(target);
                 let snapshot = self.refresh_stream_helper_runtime_snapshot_for_target(Some(target));
                 if snapshot.health == GuiStreamHelperHealth::Healthy {
                     if let Err(error) =
@@ -254,6 +260,11 @@ impl GuiPersistedConfigRuntimeOwner {
                         return false;
                     }
                     true
+                } else if snapshot.health == GuiStreamHelperHealth::Checking {
+                    self.queue_stream_feedback_actions(vec![
+                        GuiShellAction::ApplyGuiStreamHelperRuntimeSnapshot(snapshot),
+                    ]);
+                    false
                 } else {
                     let message = snapshot.message.as_ref().map(|message| {
                         format!("Automatic room URL open is unavailable locally: {message}")
@@ -375,7 +386,14 @@ impl GuiPersistedConfigRuntimeOwner {
             self.refresh_stream_helper_runtime_snapshot_for_target(None);
         }
 
-        let message = if browser_is_url(requested_target) {
+        let message = if sorotte_client_core::YoutubeVideo::from_playlist_url(requested_target)
+            .is_some()
+        {
+            self.pending_stream_retry_target = Some(requested_target.to_owned());
+            format!(
+                "mpv could not load this YouTube video. {failure_message} Open Stream Support and choose Retry URL."
+            )
+        } else if browser_is_url(requested_target) {
             format!("Loading media URL through the attached player failed: {failure_message}")
         } else {
             format!("Loading media through the attached player failed: {failure_message}")
@@ -400,7 +418,8 @@ impl GuiPersistedConfigRuntimeOwner {
         // filesystem spelling at the physical-load boundary so every resolver
         // supplies the same filename to mpv, local metadata and the window title.
         let selected_path = if browser_is_url(&paths[0]) {
-            paths[0].clone()
+            sorotte_client_core::YoutubeVideo::canonical_watch_url(&paths[0])
+                .unwrap_or_else(|| paths[0].clone())
         } else {
             Self::display_path_for_existing_media_file(std::path::Path::new(&paths[0]))
                 .to_string_lossy()

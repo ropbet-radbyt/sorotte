@@ -506,6 +506,39 @@ impl GuiPersistedConfigRuntimeOwner {
         true
     }
 
+    pub(in crate::app::runtime_owner) fn retry_selected_stream(
+        &mut self,
+        state: &GuiRuntimeState,
+        target: &str,
+    ) {
+        let Some((index, selected)) = self.current_shared_playlist_index_and_target(state) else {
+            return;
+        };
+        if Self::normalized_current_player_match_key(&selected)
+            != Self::normalized_current_player_match_key(target)
+            || !self
+                .playlist_resolution_attempt
+                .as_ref()
+                .is_some_and(|attempt| {
+                    attempt.playlist_generation == self.playlist_resolution.generation
+                        && attempt.target == selected
+                        && state
+                            .playlist
+                            .main_window
+                            .playlist
+                            .get(index)
+                            .is_some_and(|row| row.entry_id == attempt.row_id)
+                })
+        {
+            return;
+        }
+        // A fresh health check can produce the same result. Explicit Retry
+        // must still allow this URL after a failed mpv format selection.
+        self.rearm_failed_playlist_candidates_for_explicit_provider(
+            &GuiMediaSourceProviderId::local(),
+        );
+    }
+
     pub(super) fn rearm_failed_playlist_candidates_for_explicit_provider(
         &mut self,
         provider_id: &GuiMediaSourceProviderId,
@@ -2446,6 +2479,47 @@ mod tests {
             initial_epoch.wrapping_add(1),
             "repeated empty detach calls are not new player lifecycles"
         );
+    }
+
+    #[test]
+    fn youtube_retry_url_rearms_only_the_failed_selection() {
+        use crate::app::GuiRuntimeRequest;
+        let row = "https://www.youtube.com/watch?v=EoqHORKKzxc&list=RDEoqHORKKzxc";
+        for (pending, matches) in [
+            ("https://www.youtube.com/watch?v=EoqHORKKzxc", true),
+            ("https://www.youtube.com/watch?v=eoqHORKKzxc", false),
+        ] {
+            let mut shell = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+                shared_playlist_enabled: Some(true),
+                ..StoredClientSettings::default()
+            });
+            shell.apply_shared_playlist_entries(vec![row.to_owned()], Some(0), false);
+            shell.main_window.active_playlist_index = Some(0);
+            let mut state = runtime_state_for_shell(&shell);
+            let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
+            owner.pending_stream_retry_target = Some(pending.to_owned());
+            owner.ensure_playlist_resolution_attempt(
+                shell.main_window.playlist[0].entry_id,
+                owner.playlist_resolution.generation,
+                row,
+                GuiPlaylistSourcePolicy::Automatic,
+            );
+            owner.fail_playlist_resolution_candidate_at(
+                local_candidate(row),
+                CandidateFailureDisposition::Permanent,
+                Instant::now(),
+            );
+            assert!(!owner.failed_playlist_resolution_candidates().is_empty());
+            owner.handle_runtime_request(
+                &GuiQueuedRuntimeBridgeHandle::default(),
+                &mut state,
+                GuiRuntimeRequest::RetryPendingStreamMediaOpen,
+            );
+            assert_eq!(
+                owner.failed_playlist_resolution_candidates().is_empty(),
+                matches
+            );
+        }
     }
 
     #[test]

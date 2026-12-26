@@ -164,13 +164,13 @@ impl MpvAdapter {
             })
     }
 
-    // A video may require a manifest skipped on the first pass. Reopen only
-    // the matching, still-owned attempt and never repeat the fast selection.
-    pub(super) fn retry_fast_youtube_open(&mut self, id: LoadAttemptId) -> bool {
+    // The first format can fail even with full extraction. Retry only the
+    // matching, still-owned attempt with checked formats and full manifests.
+    pub(super) fn retry_youtube_open(&mut self, id: LoadAttemptId) -> bool {
         if !self
             .stream_recovery
             .youtube_startup
-            .is_some_and(|startup| startup.attempt_id == id && startup.fast_extraction)
+            .is_some_and(|startup| startup.attempt_id == id && startup.retries == 0)
         {
             return false;
         }

@@ -912,7 +912,11 @@ impl PlayerAdapter for MpvAdapter {
                 .get_property_string(MPV_PROPERTY_WORKING_DIRECTORY)
                 .ok()?
         });
-        let path = absolute.as_deref().unwrap_or(path);
+        // Older peers may still publish complete watch URLs. Bind the lifecycle,
+        // physical load and any retries to the same single-video target.
+        let youtube = sorotte_player_api::YoutubeVideo::playback_url(path)
+            .map_err(|message| PlayerError::OperationFailed(message.to_owned()))?;
+        let path = youtube.as_deref().or(absolute.as_deref()).unwrap_or(path);
         let baseline_playlist_entry_ids = self.capture_authoritative_playlist_baseline();
         let generation = self.allocate_media_generation();
         self.stream_recovery.interrupted_network_stream_recovery = None;
@@ -925,14 +929,12 @@ impl PlayerAdapter for MpvAdapter {
             baseline_playlist_entry_ids,
         );
         self.stream_recovery.youtube_startup =
-            sorotte_player_api::YoutubeVideo::from_playlist_url(path).map(|_| {
-                stream_recovery::YoutubeStartup {
-                    attempt_id: lifecycle_attempt_id,
-                    fast_extraction: self.can_use_fast_youtube_extraction(),
-                    loaded_at: None,
-                    stall: None,
-                    retries: 0,
-                }
+            youtube.as_ref().map(|_| stream_recovery::YoutubeStartup {
+                attempt_id: lifecycle_attempt_id,
+                fast_extraction: self.can_use_fast_youtube_extraction(),
+                loaded_at: None,
+                stall: None,
+                retries: 0,
             });
         let lifecycle_epoch = self.lifecycle_epoch();
         let previous_phase = self.transport_phase;

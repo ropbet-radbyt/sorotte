@@ -242,18 +242,29 @@ impl GuiPersistedConfigRuntimeOwner {
                     let ready = snapshot.health == GuiStreamHelperHealth::Healthy;
                     self.stream_helper_probe_scope = Some(active.scope);
                     self.stream_helper_runtime_snapshot = snapshot.clone();
-                    Self::push_actions_and_project(
-                        handle,
-                        state,
-                        vec![GuiShellAction::ApplyGuiStreamHelperRuntimeSnapshot(
-                            snapshot.clone(),
-                        )],
-                    );
-                    if ready
-                        && self.pending_stream_retry_target.as_deref() == snapshot.target.as_deref()
+                    let mut actions = vec![GuiShellAction::ApplyGuiStreamHelperRuntimeSnapshot(
+                        snapshot.clone(),
+                    )];
+                    if ready {
+                        // Preflight already recorded this row's resolution trigger. Its
+                        // inputs don't include helper health, so an unchanged row would
+                        // otherwise stay on "No file" after a successful check.
+                        self.last_attached_media_resolution_trigger = None;
+                        if self.pending_stream_retry_target.as_deref() == snapshot.target.as_deref()
+                        {
+                            self.pending_stream_retry_target = None;
+                        }
+                    } else if snapshot.target.is_some()
+                        && let Some(message) = snapshot.message
                     {
-                        self.pending_stream_retry_target = None;
+                        let message = format!("Unable to open the video. {message}");
+                        actions.push(GuiShellAction::PushTransientNotification {
+                            level: GuiTransientNotificationLevel::Warning,
+                            message: message.clone(),
+                        });
+                        actions.push(GuiShellAction::AnnounceSystemChatEvent(message));
                     }
+                    Self::push_actions_and_project(handle, state, actions);
                     // Resume the selected row through its existing resolution and delivery fence.
                     // Reissuing Open Media here would create a second playlist mutation.
                     return ready;
@@ -476,6 +487,7 @@ impl GuiPersistedConfigRuntimeOwner {
             return false;
         };
         Self::push_actions_and_project(handle, projected_state, vec![GuiShellAction::CloseModal]);
+        self.retry_selected_stream(projected_state, &target);
         self.stream_helper_probe_scope = None;
         let snapshot = self.refresh_stream_helper_runtime_snapshot_for_target(Some(&target));
         let ready = snapshot.health == GuiStreamHelperHealth::Healthy;
@@ -501,20 +513,18 @@ mod tests {
     };
     use sorotte_client_app::app_boundary::state::StoredClientSettings;
 
-    #[test]
-    fn successful_probe_resumes_resolution_without_reissuing_open_media() {
-        let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
-        let mut state = runtime_state_for_shell(&SorotteGuiShellAppState::from_stored_settings(
-            &StoredClientSettings::default(),
-        ));
-        let handle = GuiQueuedRuntimeBridgeHandle::default();
-        let target = "https://www.youtube.com/watch?v=selected";
+    fn finish_probe(
+        owner: &mut GuiPersistedConfigRuntimeOwner,
+        target: &'static str,
+        health: GuiStreamHelperHealth,
+    ) {
         let scope = owner.stream_helper_scope(Some(target));
         owner.stream_helper_runtime_snapshot.target = Some(target.to_owned());
-        owner.pending_stream_retry_target = Some(target.to_owned());
         let (sent_tx, sent_rx) = mpsc::channel();
         let worker = HelperWorker::spawn("ready-probe-fixture", None, move |_, tx| {
             tx.send(StreamHelperEvent::Probed(GuiStreamHelperRuntimeSnapshot {
+                health,
+                message: Some("Probe result".to_owned()),
                 target: Some(target.to_owned()),
                 ..GuiStreamHelperRuntimeSnapshot::default()
             }))
@@ -530,6 +540,82 @@ mod tests {
             scope,
             installing: false,
         });
+    }
+
+    #[test]
+    fn youtube_probe_resumes_the_same_selected_row_without_a_second_edit() {
+        use crate::app::runtime_stack::{GuiOwnedPlayer, GuiTestPlayerAdapter};
+        let row = "https://www.youtube.com/watch?v=EoqHORKKzxc&list=RDEoqHORKKzxc&start_radio=1";
+        let stored = StoredClientSettings {
+            username: Some("alice".to_owned()),
+            room: Some("room1".to_owned()),
+            shared_playlist_enabled: Some(true),
+            trusted_domains: Some(vec!["www.youtube.com".to_owned()]),
+            ..Default::default()
+        };
+        let mut shell = SorotteGuiShellAppState::from_stored_settings(&stored);
+        shell.apply_shared_playlist_entries(vec![row.to_owned()], Some(0), false);
+        shell.main_window.active_playlist_index = Some(0);
+        let mut state = runtime_state_for_shell(&shell);
+        let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
+        owner.player = Some(GuiOwnedPlayer::Test(GuiTestPlayerAdapter::default()));
+        owner.active_session_settings = Some(stored_client_settings_runtime_snapshot(&stored));
+        let handle = GuiQueuedRuntimeBridgeHandle::default();
+        owner.sync_selected_shared_playlist_media_to_attached_player_impl(&state);
+        assert!(owner.player_local_file.is_none());
+        assert_eq!(
+            owner.stream_helper_runtime_snapshot.health,
+            GuiStreamHelperHealth::Checking
+        );
+        finish_probe(
+            &mut owner,
+            "https://www.youtube.com/watch?v=EoqHORKKzxc",
+            GuiStreamHelperHealth::Healthy,
+        );
+        assert!(owner.pump_stream_helper_worker(&handle, &mut state));
+        owner.sync_selected_shared_playlist_media_to_attached_player_impl(&state);
+        assert_eq!(
+            owner
+                .player_local_file
+                .as_ref()
+                .and_then(|file| file.path.as_deref()),
+            Some("https://www.youtube.com/watch?v=EoqHORKKzxc")
+        );
+        assert_eq!(state.current_shared_playlist_entries(), [row]);
+        assert!(!owner.pending_stream_feedback.iter().flatten().any(|action| matches!(
+            action, GuiShellAction::AnnounceSystemChatEvent(message) if message.contains("unavailable")
+        )));
+    }
+
+    #[test]
+    fn youtube_probe_failure_reports_the_finished_check_once() {
+        let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
+        let mut state = runtime_state_for_shell(&SorotteGuiShellAppState::from_stored_settings(
+            &StoredClientSettings::default(),
+        ));
+        let handle = GuiQueuedRuntimeBridgeHandle::default();
+        finish_probe(
+            &mut owner,
+            "https://www.youtube.com/watch?v=EoqHORKKzxc",
+            GuiStreamHelperHealth::Broken,
+        );
+        assert!(!owner.pump_stream_helper_worker(&handle, &mut state));
+        assert!(!owner.pump_stream_helper_worker(&handle, &mut state));
+        assert_eq!(handle.drain_actions().iter().filter(|action| matches!(
+            action, GuiShellAction::PushTransientNotification{level:GuiTransientNotificationLevel::Warning,message} if message.contains("Probe result")
+        )).count(), 1);
+    }
+
+    #[test]
+    fn successful_probe_resumes_resolution_without_reissuing_open_media() {
+        let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
+        let mut state = runtime_state_for_shell(&SorotteGuiShellAppState::from_stored_settings(
+            &StoredClientSettings::default(),
+        ));
+        let handle = GuiQueuedRuntimeBridgeHandle::default();
+        let target = "https://www.youtube.com/watch?v=selected";
+        owner.pending_stream_retry_target = Some(target.to_owned());
+        finish_probe(&mut owner, target, GuiStreamHelperHealth::Healthy);
         assert!(owner.pump_stream_helper_worker(&handle, &mut state));
         assert!(owner.pending_stream_retry_target.is_none());
         let actions = handle.drain_actions();

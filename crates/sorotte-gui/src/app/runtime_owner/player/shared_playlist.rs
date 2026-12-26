@@ -328,105 +328,71 @@ impl GuiPersistedConfigRuntimeOwner {
     ) -> Result<GuiSharedPlaylistOpenDispatch, String> {
         #[cfg(test)]
         let _latency_review_span = crate::app::latency_review_probe::span("playlist.prepare");
-        if paths.len() == 1
-            && let Some(playlist_items) = Self::shared_playlist_import_items_from_path(&paths[0])?
-        {
-            return Ok(GuiSharedPlaylistOpenDispatch {
-                items: playlist_items
-                    .into_iter()
-                    .map(|item| match item {
-                        SharedPlaylistImportItem::ExistingLocalFile {
-                            published_entry,
-                            local_origin,
-                        } => GuiSharedPlaylistOpenItem {
-                            published_entry: self
-                                .shared_playlist_plex_publish_target_for_path(state, &local_origin)
-                                .unwrap_or(published_entry),
-                            local_origin: Some(local_origin),
-                        },
-                        item => item.into_dispatch_item(),
-                    })
-                    .collect(),
-                imported_from_file: true,
-            });
-        }
-
-        let items = paths
-            .iter()
-            .filter_map(|path| {
-                let local_file =
-                    Self::shared_playlist_local_file_update_for_path(path, paths.len() == 1);
-                if local_file.is_none()
-                    && (!path.contains("://")
-                        || Self::shared_playlist_import_path_is_absolute(path))
-                {
-                    return None;
-                }
-                let published_entry = self
-                    .shared_playlist_plex_publish_target_for_path(state, path)
-                    .or_else(|| shared_playlist_entry_for_media_path(path))?;
-                let local_origin = local_file.and_then(|file| file.path);
-                Some(GuiSharedPlaylistOpenItem {
-                    published_entry,
-                    local_origin,
-                })
-            })
-            .collect::<Vec<_>>();
-        if items.is_empty() {
-            return Err(
-                "Shared playlist open could not derive any playlist entries from the selected files."
-                    .to_owned(),
-            );
-        }
-        Ok(GuiSharedPlaylistOpenDispatch {
-            items,
-            imported_from_file: false,
+        Self::prepare_shared_playlist_open(paths, |path| {
+            self.shared_playlist_plex_publish_target_for_path(state, path)
         })
     }
 
     pub(in crate::app::runtime_owner) fn shared_playlist_open_dispatch_for_paths_impl(
         paths: Vec<String>,
     ) -> Result<GuiSharedPlaylistOpenDispatch, String> {
-        if paths.len() == 1
-            && let Some(playlist_items) = Self::shared_playlist_import_items_from_path(&paths[0])?
-        {
-            return Ok(GuiSharedPlaylistOpenDispatch {
-                items: playlist_items
-                    .into_iter()
-                    .map(SharedPlaylistImportItem::into_dispatch_item)
-                    .collect(),
-                imported_from_file: true,
-            });
-        }
+        Self::prepare_shared_playlist_open(paths, |_| None)
+    }
 
-        let items = paths
-            .iter()
-            .filter_map(|path| {
-                let local_file =
-                    Self::shared_playlist_local_file_update_for_path(path, paths.len() == 1);
-                if local_file.is_none()
-                    && (!path.contains("://")
-                        || Self::shared_playlist_import_path_is_absolute(path))
-                {
-                    return None;
-                }
-                let published_entry = shared_playlist_entry_for_media_path(path)?;
-                let local_origin = local_file.and_then(|file| file.path);
-                Some(GuiSharedPlaylistOpenItem {
-                    published_entry,
-                    local_origin,
+    fn prepare_shared_playlist_open(
+        paths: Vec<String>,
+        mut plex_target: impl FnMut(&str) -> Option<String>,
+    ) -> Result<GuiSharedPlaylistOpenDispatch, String> {
+        let imported = if paths.len() == 1 {
+            Self::shared_playlist_import_items_from_path(&paths[0])?
+        } else {
+            None
+        };
+        let imported_from_file = imported.is_some();
+        let mut items = if let Some(playlist_items) = imported {
+            playlist_items
+                .into_iter()
+                .map(SharedPlaylistImportItem::into_dispatch_item)
+                .collect::<Vec<_>>()
+        } else {
+            paths
+                .iter()
+                .filter_map(|path| {
+                    let local_file =
+                        Self::shared_playlist_local_file_update_for_path(path, paths.len() == 1);
+                    if local_file.is_none()
+                        && (!path.contains("://")
+                            || Self::shared_playlist_import_path_is_absolute(path))
+                    {
+                        return None;
+                    }
+                    Some(GuiSharedPlaylistOpenItem {
+                        published_entry: shared_playlist_entry_for_media_path(path)?,
+                        local_origin: local_file.and_then(|file| file.path),
+                    })
                 })
-            })
-            .collect::<Vec<_>>();
-        if items.is_empty() {
+                .collect()
+        };
+        if items.is_empty() && !imported_from_file {
             return Err(
                 "Shared playlist open could not derive any playlist entries from the selected files."
                     .to_owned(),
             );
         }
+        for item in &mut items {
+            if let Some(path) = &item.local_origin {
+                if let Some(uri) = plex_target(path) {
+                    item.published_entry = uri;
+                }
+            } else if let Some(url) =
+                sorotte_client_core::YoutubeVideo::playback_url(&item.published_entry)?
+            {
+                item.published_entry = url;
+            }
+        }
         Ok(GuiSharedPlaylistOpenDispatch {
             items,
-            imported_from_file: false,
+            imported_from_file,
         })
     }
 
