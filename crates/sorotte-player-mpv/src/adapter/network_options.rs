@@ -2460,8 +2460,43 @@ impl MpvAdapter {
         }
     }
 
+    // Use the configured adaptive quality selector, leaving compatibility,
+    // custom formats and extractor settings in charge of their own sources.
+    pub(super) fn can_use_fast_youtube_extraction(&mut self) -> bool {
+        let options = &self.network_options.network_media_options;
+        if !options.contains_key("cache-pause-initial")
+            || options.get("ytdl-format").is_some_and(|format| {
+                !format.starts_with("bestvideo*") || format.contains("protocol")
+            })
+        {
+            return false;
+        }
+        self.ipc_client
+            .as_mut()
+            .and_then(|ipc| ipc.get_property("options/ytdl-raw-options").ok().flatten())
+            .is_some_and(|raw| {
+                raw.as_object().is_some_and(|args| {
+                    !args.contains_key("extractor-args") && !args.contains_key("check-formats")
+                })
+            })
+    }
+
     pub(super) fn send_network_media_loadfile(&mut self, path: &str) -> Result<(), PlayerError> {
-        let options = Value::Object(self.network_media_options_map());
+        let mut options = self.network_media_options_map();
+        if let Some(startup) = self.stream_recovery.youtube_startup {
+            // The room owns the play range. Otherwise ytdl_hook imports t,
+            // start and end from the link and exposes a spurious seek to peers.
+            options.insert("start".into(), json!("0"));
+            options.insert("end".into(), json!("none"));
+            if startup.fast_extraction {
+                // Avoid the extra HLS manifest and player configuration requests.
+                // The bounded retry uses the full extractor if direct formats fail.
+                options.insert(
+                    "ytdl-raw-options-append".into(),
+                    json!("extractor-args=youtube:skip=hls;player_skip=configs"),
+                );
+            }
+        }
         self.send_ipc_command_if_attached_without_draining_events(json!([
             MPV_COMMAND_LOADFILE,
             path,

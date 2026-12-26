@@ -928,7 +928,9 @@ impl PlayerAdapter for MpvAdapter {
             sorotte_player_api::YoutubeVideo::from_playlist_url(path).map(|_| {
                 stream_recovery::YoutubeStartup {
                     attempt_id: lifecycle_attempt_id,
+                    fast_extraction: self.can_use_fast_youtube_extraction(),
                     loaded_at: None,
+                    stall: None,
                     retries: 0,
                 }
             });
@@ -939,7 +941,8 @@ impl PlayerAdapter for MpvAdapter {
         self.network_options.network_media_options_embedded_load = None;
 
         let load_result = if uses_network_media_options(path)
-            && !self.network_options.network_media_options.is_empty()
+            && (!self.network_options.network_media_options.is_empty()
+                || self.stream_recovery.youtube_startup.is_some())
         {
             self.network_options.network_media_options_embedded_load =
                 Some(EmbeddedNetworkMediaOptions {

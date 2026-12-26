@@ -58,6 +58,14 @@ The room dashboard keeps four concepts separate: whether the member is still in 
 
 Room offset is derived only by the server and remains informational: positive means ahead of the room and negative means behind. The server emits it only for a fresh VOD report in the exact current non-zero media generation, room-state revision, and transport-authority revision, with an allowed phase and enough current pause/rate/cache evidence to compare the participant and canonical room positions at the same server time. Legacy `ListUserEntry.position` remains a non-live fallback and never becomes a precise offset. Cache-refill percentage is progress toward mpv's cache-pause target, not total download progress. Participant status never drives pause, seek, readiness, start-barrier, or recovery decisions.
 
+## YouTube startup
+
+Sorotte opens individual YouTube videos at zero with no file-local end point. This keeps timestamps in a pasted link from overriding the room. A room seek or recovery supplies its own position.
+
+With adaptive playback settings the first load can omit the HLS manifest and extra player configuration requests. mpv keeps the selected quality format. An explicit extractor configuration or format check takes precedence. If the first extraction cannot open the video, the adapter retries with normal discovery and format checks for that same load. These options expire with the file.
+
+One track can fill the cache while another fails to open. Before the first playback restart, the adapter keeps a spurious jump to the end out of the room clock. If mpv stays paused for cache at the beginning for eight seconds without progress, the adapter can reopen the video. Increasing cache time, bytes, reader position or playback time resets that timer. These retries share the existing limit of two consecutive recovery attempts.
+
 ## Cache-stall and recovery algorithm
 
 A cache pause never changes the user's logical pause state. While empty, loading, prebuffering, rebuffering, seeking, ended, failed, cache-paused, or recovering, the coordinator blocks ordinary position correction. An authoritative pause is still latched immediately; only its seek/alignment and observation-backed revision completion wait for safe transport evidence. Pause-command timeouts exclude cache-paused intervals where mpv masks the logical pause property. An intentionally paused, fully loaded mpv core is normally `ReadyPaused` with `core-idle=true`; that state permits prepare seeks and room play commands. This distinction prevents the old loop in which each new room timestamp caused another seek and discarded the buffer that had just filled without deadlocking normal paused playback.
