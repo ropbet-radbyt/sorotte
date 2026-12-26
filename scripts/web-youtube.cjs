@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 
 function installPlayer(attempt) {
     class Player {
-        constructor(element, { videoId, events }) {
+        constructor(element, { videoId, events, playerVars }) {
+            window.playerVars = playerVars;
             this.id = videoId;
             this.element = document.getElementById(element);
             this.element.title = "Sample " + videoId;
@@ -208,6 +209,10 @@ async function youtubeFixture(page, desktop, command, until, record) {
     await page.locator("#title").getByText("Sample FixtureOne1").waitFor();
     const wrapper = page.frames().find(frame => new URL(frame.url()).hostname === "sorotte-player.localhost");
     assert(wrapper);
+    assert.deepEqual(await wrapper.evaluate(() => {
+        const { controls, hl, cc_lang_pref, cc_load_policy } = window.playerVars;
+        return [controls, hl, cc_lang_pref, cc_load_policy];
+    }), [1, "en", "en", 1]);
     assert.equal(await wrapper.evaluate(() => {
         try { return !!parent.document; } catch { return false; }
     }), false);

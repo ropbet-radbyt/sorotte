@@ -18,7 +18,7 @@ export const formatTime = seconds => {
 export async function createPlayer(video, events) {
     let element = video;
     const core = await loadCore();
-    const sound = createSound(events.sound);
+    const sound = createSound(events.sound, events);
     let media = null;
     let target = null;
     let epoch = 0;
@@ -337,7 +337,7 @@ export async function createPlayer(video, events) {
                     unload();
                     events.error(message, selection);
                 },
-            });
+            }, { language: events.preference("youtubeLanguage"), captions: events.preference("youtubeCaptions") });
             video = embed;
             reset();
             sound.open(embed, selection);

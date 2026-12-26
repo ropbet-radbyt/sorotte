@@ -12,7 +12,7 @@ function explain(code) {
     }
 }
 
-export function createYouTube(videoId, events) {
+export function createYouTube(videoId, events, { language = "en", captions = "en" } = {}) {
     const frame = document.createElement("iframe");
     const origin = document.querySelector('meta[name="sorotte-player"]').content;
     frame.title = "YouTube video";
@@ -54,7 +54,7 @@ export function createYouTube(videoId, events) {
     };
     frame.onload = () => {
         frame.onload = null;
-        frame.contentWindow.postMessage({ id: videoId }, origin, [port2]);
+        frame.contentWindow.postMessage({ id: videoId, language, captions }, origin, [port2]);
     };
     frame.src = origin + "/youtube-player";
     document.getElementById("video").after(frame);
