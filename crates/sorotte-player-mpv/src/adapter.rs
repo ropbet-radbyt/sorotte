@@ -4891,7 +4891,14 @@ impl MpvAdapter {
             PlayerPhysicalLoadOutcome::Failed,
         );
         let recovery_started = (reason == MPV_END_FILE_REASON_ERROR
-            && self.retry_fast_youtube_open(lifecycle_attempt_id))
+            && !matches!(
+                error_kind,
+                Some(
+                    PlayerMediaLoadFailureKind::HelperMissing
+                        | PlayerMediaLoadFailureKind::LoadAborted
+                )
+            )
+            && self.retry_youtube_open(lifecycle_attempt_id))
             || reason == "eof"
                 && self.player_lifecycle.active_load_attempt == Some(lifecycle_attempt_id)
                 && generation.is_some_and(|generation| {
@@ -5110,11 +5117,10 @@ impl MpvAdapter {
     }
 
     fn media_target_matches(left: &str, right: &str) -> bool {
-        if cfg!(windows) {
-            left.eq_ignore_ascii_case(right)
-        } else {
-            left == right
-        }
+        left == right
+            || (cfg!(windows)
+                && !uses_network_media_options(left)
+                && left.eq_ignore_ascii_case(right))
     }
 
     fn media_load_failure_kind_from_message(message: &str) -> PlayerMediaLoadFailureKind {

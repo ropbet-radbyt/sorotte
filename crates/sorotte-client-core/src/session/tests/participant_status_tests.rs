@@ -131,6 +131,51 @@ fn participant_status_with_a_rejected_transport_cannot_authorize_a_followup() {
 }
 
 #[test]
+fn participant_status_keeps_media_wait_notices_tied_to_the_current_paused_clock() {
+    let mut session = status_session();
+    let mut frame: serde_json::Value =
+        serde_json::from_str(&bob_status_state(1, 0, "rebuffering")).unwrap();
+    frame["State"]["playstate"] = serde_json::json!({
+        "position": 10., "paused": true, "sorotteTransportRevision": 4,
+        "sorotteTransportRejected": true
+    });
+
+    session
+        .apply_message_json_at(&frame.to_string(), 0.)
+        .unwrap();
+    assert!(!session.take_media_wait_notice());
+    for flag in [serde_json::json!(false), serde_json::json!("true")] {
+        frame["State"]["playstate"]["sorotteWaitingForMedia"] = flag;
+        session
+            .apply_message_json_at(&frame.to_string(), 1.)
+            .unwrap();
+        assert!(!session.take_media_wait_notice());
+    }
+
+    frame["State"]["playstate"]["sorotteWaitingForMedia"] = serde_json::json!(true);
+    session
+        .apply_message_json_at(&frame.to_string(), 2.)
+        .unwrap();
+    session
+        .apply_message_json_at(&bob_status_state(2, 0, "playing"), 3.)
+        .unwrap();
+    assert!(session.take_media_wait_notice());
+    assert!(!session.take_media_wait_notice());
+
+    session
+        .apply_message_json_at(&frame.to_string(), 4.)
+        .unwrap();
+    session.apply_message_json_at(
+        r#"{"State":{"playstate":{"position":10,"paused":false,"sorotteTransportRevision":5}}}"#, 5.
+    ).unwrap();
+    assert!(!session.take_media_wait_notice());
+    session
+        .apply_message_json_at(&frame.to_string(), 6.)
+        .unwrap();
+    assert!(!session.take_media_wait_notice());
+}
+
+#[test]
 fn participant_status_does_not_grant_or_revoke_room_replay() {
     for ended in [true, false] {
         let mut session = status_session();

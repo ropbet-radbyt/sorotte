@@ -1168,6 +1168,11 @@ where
         &mut self.session
     }
 
+    /// Consume the private reason for a rejected start once per UI update.
+    pub fn take_media_wait_notice(&mut self) -> bool {
+        self.session.take_media_wait_notice()
+    }
+
     pub fn session_mut(&mut self) -> ClientSessionUpdate<'_> {
         ClientSessionUpdate::with_runtime_context(
             &mut self.session,

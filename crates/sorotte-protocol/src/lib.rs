@@ -91,6 +91,8 @@ pub const SOROTTE_ACCEPTED_SEEK: &str = "sorotteAcceptedSeek";
 /// edits that preserved this membership, selection and transport.
 pub const SOROTTE_QUEUED_TRANSPORT: &str = "sorotteQueuedTransport";
 pub const SOROTTE_TRANSPORT_REJECTED: &str = "sorotteTransportRejected";
+/// Private rejection of a start before the room's players have loaded the video.
+pub const SOROTTE_WAITING_FOR_MEDIA: &str = "sorotteWaitingForMedia";
 /// Per-connection correlation for a playlist edit and the resulting snapshot.
 pub const SOROTTE_PLAYLIST_EDIT_ID: &str = "sorottePlaylistEditId";
 /// The editor's canonical snapshot. A replay is part of this transaction,

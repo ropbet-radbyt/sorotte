@@ -35,7 +35,8 @@ impl GuiPersistedConfigRuntimeOwner {
     pub(in crate::app::runtime_owner) fn normalized_current_player_match_key(path: &str) -> String {
         // URL paths, query values and trailing slashes can identify distinct videos.
         if path.contains("://") {
-            return path.trim().to_owned();
+            return sorotte_client_core::YoutubeVideo::canonical_watch_url(path)
+                .unwrap_or_else(|| path.trim().to_owned());
         }
         let mut key = path.trim().replace('\\', "/");
         while key.ends_with('/') && key.len() > 1 {

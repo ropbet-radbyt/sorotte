@@ -7,6 +7,12 @@ Sorotte readiness has two independent inputs:
 
 Loading, seeking, buffering, recovery, EOF, media refreshes, playlist transitions, and synchronization corrections never rewrite user intent. A failed player command also leaves the deliberate intent intact and is reported as a technical blocker.
 
+## Manual starts for shared YouTube videos
+
+A manual Play request for a paused YouTube playlist row requires a file from each connected, participating Sorotte player. If a player shares a YouTube link, the video ID must match, including case. Hidden names and alternate local copies are allowed. A terminal technical failure for the current media generation also blocks Play. Remote controls, excluded participants and clients without playback-barrier support do not count.
+
+The server corrects only the requester and sends `sorotteWaitingForMedia` on the rejected clock. Press Play again after the players load. This check does not require a manual Ready vote, pause an already playing room, or prevent a paused seek.
+
 ## Automatic starts
 
 For peers that negotiate `sorotteReadinessV2` and `sorottePlaybackBarrierV1`, a coordinated-start policy gives the server the start decision. The all-eligible policy waits for every required participant to be Ready and technically playable for the same media generation. Generic playability and barrier-target readiness are independent evidence: a participant must also confirm that the exact prepare revision, target seek, and logical pause were applied. The server binds the commit to the evaluated readiness revision and broadcasts one canonical start; clients do not independently unpause from a local readiness snapshot.

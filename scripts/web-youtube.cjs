@@ -61,18 +61,21 @@ function installPlayer(attempt) {
     window.onYouTubeIframeAPIReady();
 }
 
-async function mockPlayer(page) {
+async function mockPlayer(page, waitForApi) {
     let attempts = 0;
-    await page.route("https://www.youtube.com/iframe_api", route => route.fulfill({
-        contentType: "text/javascript", body: "(" + installPlayer.toString() + ")(" + ++attempts + ");",
-    }));
+    await page.route("https://www.youtube.com/iframe_api", async route => {
+        if (waitForApi) await waitForApi();
+        await route.fulfill({
+            contentType: "text/javascript", body: "(" + installPlayer.toString() + ")(" + ++attempts + ");",
+        });
+    });
     return () => attempts;
 }
 
 async function browserFixture(url, newPage, until) {
-    const join = async (name, room = "Cued") => {
+    const join = async (name, room = "Cued", waitForApi) => {
         const page = await newPage();
-        page.embedLoads = await mockPlayer(page);
+        page.embedLoads = await mockPlayer(page, waitForApi);
         await page.goto(url + "/#room=" + room);
         await page.fill("#name", name);
         await page.click("#connect");
@@ -150,7 +153,18 @@ async function browserFixture(url, newPage, until) {
     await a.click("#youtubeForm button");
     await a.click("#ahead:enabled");
     await until("initial seek", async () => await position(a) === 10);
-    const b = await join("Late");
+    // Hold the second viewer before the embed is ready. The room must
+    // reject a start privately, preserve the seek, and require a fresh Play.
+    let releaseApi;
+    const loading = new Promise(resolve => { releaseApi = resolve; });
+    let waiting = false;
+    const b = await join("Late", "Cued", () => { waiting = true; return loading; });
+    await until("second viewer loading", () => waiting);
+    await a.click("#toggle");
+    await a.locator("#notice").getByText(/Press Play again when everyone has loaded/).waitFor();
+    assert.equal(await a.innerText("#toggle"), "Play");
+    assert.equal(await position(a), 10);
+    releaseApi();
     await until("late paused join", async () => await position(b) === 10 &&
         await b.innerText("#status") === "Paused");
     await a.click("#toggle");
@@ -210,8 +224,13 @@ async function youtubeFixture(page, desktop, command, until, record) {
     };
     await command("set_property", "pause", true);
     await until("paused before YouTube", async () => await page.innerText("#toggle") === "Play");
-    desktop.stdin.write("qas https://youtu.be/FixtureOne1\n");
+    desktop.stdin.write("qas https://www.youtube.com/watch?v=FixtureOne1&list=RDFixtureOne1&start_radio=1\n");
     await page.locator("#title").getByText("Sample FixtureOne1").waitFor();
+    await until("desktop recovers a failed Radio open before file-loaded", async () =>
+        await command("get_property", "path").catch(() => null) === "https://www.youtube.com/watch?v=FixtureOne1" &&
+        await command("get_property", "user-data/sorotte-test-first-opens").catch(() => null) === 2 &&
+        await command("get_property", "duration").catch(() => null) > 0);
+    assert(Object.hasOwn(await command("get_property", "options/ytdl-raw-options"), "check-formats"));
     const wrapper = page.frames().find(frame => new URL(frame.url()).hostname === "sorotte-player.localhost");
     assert(wrapper);
     assert.deepEqual(await wrapper.evaluate(() => {

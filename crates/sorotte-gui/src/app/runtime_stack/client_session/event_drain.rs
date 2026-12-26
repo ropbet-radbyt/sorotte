@@ -11,6 +11,12 @@ impl GuiClientSession {
         // outbox sink APIs instead so failed effects remain retryable.
         let mut actions = Vec::new();
         let mut trailing_actions = Vec::new();
+        if self.runtime.take_media_wait_notice() {
+            actions.push(GuiShellAction::PushTransientNotification {
+                level: GuiTransientNotificationLevel::Warning,
+                message: "The room is paused while a player waits for the YouTube video. Press Play again when everyone has loaded it.".to_owned(),
+            });
+        }
         let language = Some(state.runtime_language_tag());
         if let Err(error) = self.runtime.run_user_change_notifications_if_needed() {
             actions.push(GuiShellAction::PushTransientNotification {

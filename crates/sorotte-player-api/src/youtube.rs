@@ -9,7 +9,7 @@ pub struct YoutubeVideo {
 }
 
 impl YoutubeVideo {
-    fn parse(input: &str) -> Option<Self> {
+    fn web_url(input: &str) -> Option<Url> {
         let input = input.trim();
         if input.contains(['\\', '\r', '\n', '\t']) {
             return None;
@@ -22,6 +22,11 @@ impl YoutubeVideo {
         {
             return None;
         }
+        Some(url)
+    }
+
+    fn parse(input: &str) -> Option<Self> {
+        let url = Self::web_url(input)?;
         let path = url.path().trim_end_matches('/');
         let mut live_link = false;
         let id = match url.host_str()? {
@@ -37,6 +42,7 @@ impl YoutubeVideo {
                 } else {
                     let (kind, id) = path.strip_prefix('/')?.split_once('/')?;
                     match kind {
+                        "embed" if id == "videoseries" => return None,
                         "shorts" | "embed" => {}
                         "live" => live_link = true,
                         _ => return None,
@@ -61,6 +67,52 @@ impl YoutubeVideo {
     pub fn from_playlist_url(value: &str) -> Option<Self> {
         let video = Self::parse(value)?;
         (!video.live_link && video.id.len() == 11).then_some(video)
+    }
+
+    /// Only the selected on-demand video belongs in a shared room or mpv.
+    /// Never pass a radio mix, playlist, time range or tracking token through.
+    pub fn canonical_watch_url(value: &str) -> Option<String> {
+        Self::from_playlist_url(value).map(|video| video.watch_url())
+    }
+
+    fn watch_needs_selection(url: &Url) -> bool {
+        let mut seen_video = false;
+        for (key, _) in url.query_pairs() {
+            if key == "list" {
+                return true;
+            }
+            if key == "v" {
+                if seen_video {
+                    return true;
+                }
+                seen_video = true;
+            }
+        }
+        false
+    }
+
+    /// A collection or an ambiguous watch link cannot safely select the same
+    /// item on every player. Leave other media and live links to their provider.
+    pub fn playback_url(value: &str) -> Result<Option<String>, &'static str> {
+        if let Some(target) = Self::canonical_watch_url(value) {
+            return Ok(Some(target));
+        }
+        if let Some(url) = Self::web_url(value)
+            && matches!(
+                url.host_str(),
+                Some("youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com")
+            )
+        {
+            let path = url.path().trim_end_matches('/');
+            if matches!(path, "/playlist" | "/embed/videoseries")
+                || (path == "/watch" && Self::watch_needs_selection(&url))
+            {
+                return Err(
+                    "Open a single YouTube video and paste its link. A playlist or multiple video IDs cannot be played in sync.",
+                );
+            }
+        }
+        Ok(None)
     }
 
     pub fn id(&self) -> &str {
@@ -106,6 +158,31 @@ mod tests {
     }
 
     #[test]
+    fn watch_links_require_an_unambiguous_selection_before_playback() {
+        for query in [
+            "list=RDabcDEF12_3-",
+            "v=&list=RDabcDEF12_3-",
+            "v=abcDEF12_3-&t=30&v=abcDEF12_3-",
+            "v=abcDEF12_3-&%76=ABCdef12_3-",
+        ] {
+            let link = format!("https://youtube.com/watch?{query}");
+            assert!(YoutubeVideo::playback_url(&link).is_err(), "{query}");
+        }
+        let video = "https://www.youtube.com/watch?v=abcDEF12_3-";
+        let mix = format!("{video}&list=RDabcDEF12_3-&start_radio=1");
+        assert_eq!(
+            YoutubeVideo::playback_url(&mix).unwrap().as_deref(),
+            Some(video)
+        );
+        for other in [
+            "https://youtube.com/watch?t=10&v=bad",
+            "https://example.org/watch?list=1",
+        ] {
+            assert_eq!(YoutubeVideo::playback_url(other), Ok(None));
+        }
+    }
+
+    #[test]
     fn on_demand_selection_requires_one_video_on_a_known_host() {
         for link in [
             "https://youtube.com.evil.invalid/watch?v=abcDEF12_3-",
@@ -115,6 +192,7 @@ mod tests {
             "https://youtube.com/watch?v=abcDEF12_3-&v=abcDEF12_34",
             "https://youtube.com/watch?v=abcDEF12_3%2F",
             "https://youtube.com/playlist?list=abcDEF12_3-",
+            "https://youtube.com/embed/videoseries?list=abcDEF12_3-",
             "https://youtube.com/live/abcDEF12_3-",
             "https://youtube.com/redirect?v=abcDEF12_3-",
             "https://youtu.be/short",

@@ -68,12 +68,21 @@ async function port() {
 async function mpv(endpoint, external = false) {
     // Serve the generated test clip in place of the fixture's external URLs.
     const hook = path.join(output, "youtube-fixture.lua");
-    fs.writeFileSync(hook, `local attempts = 0
+    fs.writeFileSync(hook, `local attempts, first_opens = 0, 0
     mp.add_hook("on_load", 5, function()
         local url = mp.get_property("path", "")
         if string.find(url, "Fixture", 1, true) then
             -- Network playback uses cache observations during seek preparation.
             mp.set_property("file-local-options/cache", "yes")
+            if string.find(url, "FixtureOne1", 1, true) then
+                first_opens = first_opens + 1
+                mp.set_property_number("user-data/sorotte-test-first-opens", first_opens)
+                if first_opens == 1 then
+                    -- Fail before file-loaded, while the default mpv window is still blank.
+                    mp.set_property("stream-open-filename", "missing.webm")
+                    return
+                end
+            end
             if string.find(url, "FixtureTwo2", 1, true) then
                 attempts = attempts + 1
                 mp.set_property_number("user-data/sorotte-test-attempts", attempts)

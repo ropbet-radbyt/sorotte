@@ -2441,6 +2441,43 @@ impl ServerRuntime {
         )
     }
 
+    pub(crate) fn reject_unloaded_start(
+        &mut self,
+        client_id: &str,
+        room: &str,
+        seek: bool,
+    ) -> DirectedProtocolMessage {
+        self.clear_pending_user_transport(client_id);
+        let clock = self.room_playback_state(room);
+        // Correct the optimistic local player without seeking other clients.
+        let mut correction = self.forced_state_sync_message_for_client(
+            client_id,
+            clock.position,
+            true,
+            seek,
+            clock.set_by.as_deref(),
+        );
+        if let ProtocolMessage::State(msg) = &mut correction
+            && let Some(sample) = &mut msg.state.playstate
+        {
+            sample.extra.insert(
+                sorotte_protocol::SOROTTE_TRANSPORT_REJECTED.into(),
+                true.into(),
+            );
+            sample.extra.insert(
+                sorotte_protocol::SOROTTE_WAITING_FOR_MEDIA.into(),
+                true.into(),
+            );
+            if seek {
+                sample.extra.insert(
+                    sorotte_protocol::SOROTTE_ACCEPTED_SEEK.into(),
+                    serde_json::Value::Null,
+                );
+            }
+        }
+        DirectedProtocolMessage::new(client_id, correction)
+    }
+
     pub(crate) fn handle_playstate(
         &mut self,
         client_id: &str,
@@ -2556,6 +2593,18 @@ impl ServerRuntime {
             return Ok(barrier_outbound);
         }
         let can_control_room = self.user_can_control_playlist(&session.username, &session.room);
+        if can_control_room
+            && room_state_before.paused
+            && playstate.paused == Some(false)
+            && self.waiting_for_youtube_media(&session.room)
+        {
+            barrier_outbound.push(self.reject_unloaded_start(
+                client_id,
+                &session.room,
+                playstate.do_seek == Some(true),
+            ));
+            return Ok(barrier_outbound);
+        }
         let do_seek = playstate.do_seek;
         let forward_delay_seconds = self.forward_delay_seconds(client_id);
         let pause_changed = playstate

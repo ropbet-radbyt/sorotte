@@ -306,8 +306,67 @@ fn failed_youtube_startup() -> MpvAdapter {
 }
 
 #[test]
-fn youtube_manifest_fallback_only_replaces_an_unplayed_fast_open_once() {
-    for pending in [true, false] {
+fn youtube_collection_from_an_old_peer_does_not_replace_the_active_video() {
+    use sorotte_player_api::PlayerAdapter;
+    let mut adapter = MpvAdapter::simulated();
+    adapter.open_file("https://youtu.be/EoqHORKKzxc").unwrap();
+    let active = adapter.player_lifecycle.active_attempt().unwrap().id;
+    assert!(
+        adapter
+            .open_file("https://youtube.com/playlist?list=PLone")
+            .is_err()
+    );
+    assert_eq!(
+        adapter.player_lifecycle.active_attempt().unwrap().id,
+        active
+    );
+}
+
+#[test]
+fn youtube_radio_legacy_rows_load_a_single_canonical_target_in_mpv() {
+    use sorotte_player_api::PlayerAdapter;
+    for url in [
+        "https://www.youtube.com/watch?v=EoqHORKKzxc&list=RDEoqHORKKzxc&start_radio=1",
+        "https://youtu.be/EoqHORKKzxc?si=private&list=abc&t=10",
+        "https://m.youtube.com/shorts/EoqHORKKzxc?list=abc",
+    ] {
+        let mut adapter = MpvAdapter::simulated();
+        adapter.open_file(url).unwrap();
+        let target = "https://www.youtube.com/watch?v=EoqHORKKzxc";
+        assert_eq!(
+            adapter
+                .player_lifecycle
+                .active_attempt()
+                .unwrap()
+                .requested_target,
+            target
+        );
+        assert_eq!(adapter.current_path.as_deref(), Some(target));
+    }
+}
+
+#[test]
+fn youtube_open_distinguishes_video_ids_on_windows() {
+    assert!(!MpvAdapter::media_target_matches(
+        "https://www.youtube.com/watch?v=EoqHORKKzxc",
+        "https://www.youtube.com/watch?v=eoqHORKKzxc",
+    ));
+    assert_eq!(
+        MpvAdapter::media_target_matches("C:/Video.mkv", "C:/video.mkv"),
+        cfg!(windows)
+    );
+}
+
+#[test]
+fn youtube_manifest_fallback_only_replaces_an_unplayed_open_once() {
+    for (pending, fast_extraction, error, retry_expected) in [
+        (true, true, "no playable formats", true),
+        (true, false, "no playable formats", true),
+        (false, true, "no playable formats", false),
+        (false, false, "no playable formats", false),
+        (true, false, "yt-dlp not found", false),
+        (true, true, "load aborted", false),
+    ] {
         let mut adapter = MpvAdapter {
             simulation_mode: true,
             ..MpvAdapter::default()
@@ -339,23 +398,24 @@ fn youtube_manifest_fallback_only_replaces_an_unplayed_fast_open_once() {
         adapter.install_physical_projection(id, generation, Some(10), Some(url.into()), !pending);
         adapter.stream_recovery.youtube_startup = Some(stream_recovery::YoutubeStartup {
             attempt_id: id,
-            fast_extraction: true,
+            fast_extraction,
             loaded_at: None,
             retries: 0,
             stall: None,
         });
         adapter.handle_end_file_event(&json!({
-            "reason":"error", "file_error":"no playable formats", "playlist_entry_id":10
+            "reason":"error", "file_error":error, "playlist_entry_id":10
         }));
         assert_eq!(
             adapter.network_stream_recovery_attempt_count(),
-            usize::from(pending)
+            usize::from(retry_expected),
+            "{error}"
         );
-        if pending {
+        if retry_expected {
             let retry = adapter.stream_recovery.youtube_startup.unwrap();
             assert_ne!(retry.attempt_id, id);
             assert!(!retry.fast_extraction);
-            assert!(!adapter.retry_fast_youtube_open(retry.attempt_id));
+            assert!(!adapter.retry_youtube_open(retry.attempt_id));
             assert_eq!(adapter.player_lifecycle.logical_terminal, None);
         }
     }

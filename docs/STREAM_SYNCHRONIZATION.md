@@ -60,9 +60,11 @@ Room offset is derived only by the server and remains informational: positive me
 
 ## YouTube startup
 
-Sorotte opens individual YouTube videos at zero with no file-local end point. This keeps timestamps in a pasted link from overriding the room. A room seek or recovery supplies its own position.
+New YouTube additions carry only the selected video's watch URL. Desktop clients also reduce older watch links to the same video before opening mpv. Radio mixes, playlist indexes, tracking codes and embedded start or end times cannot change the selection or the room clock. Sorotte checks the original room URL against local trust settings before loading it. A successful background tool check resumes the selected row without adding another entry.
 
-With adaptive playback settings the first load can omit the HLS manifest and extra player configuration requests. mpv keeps the selected quality format. An explicit extractor configuration or format check takes precedence. If the first extraction cannot open the video, the adapter retries with normal discovery and format checks for that same load. These options expire with the file.
+Sorotte opens individual YouTube videos at zero with no file-local end point. A room seek or recovery supplies its own position.
+
+With adaptive playback settings the first load can omit the HLS manifest and extra player configuration requests. mpv keeps the selected quality format. An explicit extractor configuration or format check takes precedence. If either ordinary or fast extraction fails before the file loads, the adapter retries once with normal discovery and format checks for that same load. A missing helper or an aborted open skips this retry. These options expire with the file.
 
 One track can fill the cache while another fails to open. Before the first playback restart, the adapter keeps a spurious jump to the end out of the room clock. If mpv stays paused for cache at the beginning for eight seconds without progress, the adapter can reopen the video. Increasing cache time, bytes, reader position or playback time resets that timer. These retries share the existing limit of two consecutive recovery attempts.
 

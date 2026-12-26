@@ -166,7 +166,9 @@ In an empty room, **Open videos** starts the room playlist. After the last row i
 
 Choose **Add YouTube**, paste a link to one video and select **Add to playlist**. If something is already playing, select the new row when you want to switch. You can also add a YouTube link in the desktop client. Everyone follows the selected video without searching their folders or Plex. Use Sorotte’s controls below the video to play, pause and seek for the room. Choose **Enable playback** if the browser requires a click.
 
-Both clients recognize watch, youtu.be, Shorts and embed links using the same Rust parser. The browser shares a standard watch link with just the video ID. The room clock determines where to start. Whole YouTube playlists and live streams are outside this preview.
+Both clients recognize watch, youtu.be, Shorts and embed links. When adding a video from a playlist or Radio mix, paste the link for the individual video. Sorotte shares a watch link with just its video ID. Whole YouTube playlists and live streams are outside this preview.
+
+If a participating player has no file, has a different YouTube video, or reports a playback failure, the server keeps the room paused and tells whoever pressed **Play**. Check the player list. On a desktop that failed to open the video, open **Stream Support** and choose **Retry URL**. Press **Play** again after the players load. Remote controls and legacy clients without playback support do not hold up a manual start.
 
 Desktop mpv follows the room's timing even if a YouTube URL contains its own start or end time. When the desktop player uses adaptive formats, it can skip extra manifest requests on the first attempt. If that attempt cannot open the video, it retries with normal extraction and format checks. It can also retry if the first frame stalls for eight seconds without cache progress or an unopened track immediately reports the end of the video. A failed track's final position stays out of the room clock. Startup recovery allows at most two retries.
 

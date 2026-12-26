@@ -31,6 +31,11 @@ impl ClientSession {
         {
             return;
         }
+        if playstate.paused == Some(false) {
+            self.pending_media_wait_notice = false;
+        } else if playstate.paused == Some(true) && playstate.waiting_for_media {
+            self.pending_media_wait_notice = true;
+        }
         // Like the completion receipt this belongs to one playback
         // occurrence. Only an accepted revision can grant or revoke replay.
         self.model.playlist.confirmed_end_revision = playstate.transport_revision.filter(|_| {
@@ -433,6 +438,7 @@ impl ClientSession {
         // A rapid A -> B -> A can supersede B before its echo is delivered.
         // The second A is still a new membership, with a fresh clock.
         if requested || self.model.room.name.as_deref() != Some(room_name.as_str()) {
+            self.pending_media_wait_notice = false;
             self.model.room.join_generation = self.model.room.join_generation.wrapping_add(1);
             self.model.room.file_hosts.clear();
             self.model.room.file_endpoint_revision = 0;

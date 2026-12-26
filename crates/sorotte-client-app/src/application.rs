@@ -1482,6 +1482,10 @@ where
         self.runtime.drain_autoplay_notifications()
     }
 
+    pub fn take_media_wait_notice(&mut self) -> bool {
+        self.runtime.take_media_wait_notice()
+    }
+
     pub fn drain_chat_notifications(&mut self) -> Vec<ChatNotification> {
         self.runtime.drain_chat_notifications()
     }
