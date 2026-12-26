@@ -202,6 +202,25 @@ async function mobileFixture(url) {
         await page.waitForSelector("#toggle:enabled");
     }
     await fit("phone-player");
+    await phone.tap("#full");
+    await phone.waitForSelector("#stage:fullscreen.idle");
+    const touchTime = await phone.evaluate(() => document.querySelector("#video").currentTime);
+    await phone.touchscreen.tap(195, 330);
+    await phone.waitForSelector("#stage:fullscreen:not(.idle)");
+    assert(await phone.evaluate(t => {
+        const video = document.querySelector("#video");
+        return video.paused && Math.abs(video.currentTime - t) < .3;
+    }, touchTime), "revealing controls must not start the room");
+    await phone.tap("#full");
+    await phone.waitForFunction(() => !document.fullscreenElement);
+    await phone.evaluate(() => { document.querySelector("#stage").requestFullscreen = undefined; });
+    await phone.tap("#full");
+    await phone.waitForSelector("#stage.fullscreen.idle");
+    assert(await phone.locator("#stage").evaluate(stage => stage.clientHeight >= innerHeight - 1));
+    await phone.touchscreen.tap(195, 330);
+    await phone.waitForSelector("#stage.fullscreen:not(.idle)");
+    await phone.tap("#full");
+    await phone.waitForSelector("#stage:not(.fullscreen)");
     await phone.tap("#trackOptions");
     await phone.waitForSelector("#addSubtitle");
     await phone.tap("#trackOptions");
@@ -1785,6 +1804,67 @@ async function checkGuestRecovery(host, guest) {
     assert.deepEqual(controls, [], "rejoining must never send room playback commands");
 }
 
+async function viewingFixture(url) {
+    const page = await newPage({ viewport: { width: 1280, height: 820 } });
+    try {
+        await page.goto(url + "/#room=Film%20night");
+        await page.click("#connect:enabled");
+        await page.waitForSelector("#session");
+        await page.setInputFiles("#file", video);
+        await page.waitForSelector("#toggle:enabled");
+        assert.equal(await page.locator("#transport #ready").count(), 1);
+        const width = async () => (await page.locator("#stage").boundingBox()).width;
+        const normal = await width();
+        await page.click("#theater");
+        assert(await width() > normal && !await page.evaluate(() => !!document.fullscreenElement));
+        await page.screenshot({ path: path.join(output, "theater.png") });
+        await page.click("#full");
+        await page.waitForSelector("#stage:fullscreen.idle");
+        await page.mouse.move(600, 230);
+        assert(await page.locator("#stage").evaluate(stage => stage.classList.contains("idle")));
+        await page.mouse.move(600, 810);
+        await page.waitForSelector("#stage:fullscreen:not(.idle)");
+        await page.click("#ready");
+        await page.waitForSelector('#ready[aria-pressed="true"]');
+        await page.click("#full");
+        await page.waitForFunction(() => !document.fullscreenElement);
+        assert.equal(await page.getAttribute("#theater", "aria-pressed"), "true");
+        await page.click("#theater");
+        assert.equal(await width(), normal);
+        await page.click("#leave");
+        await page.goto(url + "/#room=Invite");
+        await page.reload();
+        await page.waitForSelector("#connect:enabled");
+        assert.equal(await page.inputValue("#room"), "Invite");
+        await page.locator("#recentRooms .roomChoice").filter({ hasText: "Film night" }).click();
+        assert.equal(await page.inputValue("#room"), "Film night");
+        await page.click("#connect");
+        await page.click("#roomsButton:enabled");
+        await page.fill("#switchName", "After show");
+        await page.click("#switchForm button");
+        await page.waitForFunction(() => document.querySelector("#roomTitle").textContent === "After show");
+        await page.click("#roomsButton:enabled");
+        await page.locator("#recentSwitch button").filter({ hasText: "Film night" }).click();
+        await page.waitForFunction(() => document.querySelector("#roomTitle").textContent === "Film night");
+        await page.click("#leave");
+        assert.equal(await page.locator("#recentRooms .roomChoice").count(), 2);
+        await page.click("#recentRooms .clearRooms");
+        await page.reload();
+        await page.waitForSelector("#connect:enabled");
+        assert(await page.isHidden("#recentRooms"));
+        await page.click("#settingsButton");
+        await page.uncheck("#rememberRooms");
+        await page.click("#preferences button.primary");
+        await page.fill("#room", "Private");
+        await page.click("#connect");
+        await page.click("#leave");
+        assert(await page.isHidden("#recentRooms"));
+        assert.equal(await page.evaluate(() => localStorage.getItem("sorotte.recentRooms")), null);
+    } finally {
+        await page.close();
+    }
+}
+
 async function sharedSettingsFixture(url) {
     const context = await browser.newContext({ serviceWorkers: "block" });
     try {
@@ -2093,10 +2173,14 @@ async function desktopServerFixture(tcp) {
         const invite = page.url();
         assert.equal(new URLSearchParams(new URL(invite).hash.slice(1)).get("server"), endpoint);
         await page.click("#leave");
+        assert(await page.isVisible("#recentRooms"));
         await page.goto(url + "/#room=Screening&server=local");
         await page.reload();
         await page.waitForSelector("#roomServer:visible");
         assert.equal(await page.inputValue("#roomServer"), "local");
+        assert(await page.isHidden("#recentRooms"));
+        await page.selectOption("#roomServer", endpoint);
+        assert(await page.isVisible("#recentRooms"));
         // A stale open tab must not silently send a room login to a new target.
         const failure = await page.evaluate(async () => {
             const socket = new WebSocket(new URL("/session?desktop=other.invalid", location.href));
@@ -2188,6 +2272,7 @@ async function run() {
         }),
         auth: authFixture,
         controls: async () => {
+            await viewingFixture(url);
             await sharedSettingsFixture(url);
             async function join(name, room, width) {
                 const page = await newPage({ viewport: { width, height: 850 } });

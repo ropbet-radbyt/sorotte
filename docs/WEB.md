@@ -110,6 +110,14 @@ The gateway supports the following environment variables.
 
 The isolated local preview uses plain TCP. Keep that connection on a trusted test network. Hosted mode uses a single fixed server, requires verified TLS, and refuses the desktop credential option. The proxy forwards the original Host and Origin and upgrades WebSocket requests at `/session`. Origin checks do not authenticate visitors. Use this configuration only for a server that permits guest access.
 
+## Watching in the browser
+
+Once a video opens, **Ready** sits beside **Play** so you can change readiness in fullscreen too. Before choosing a video, look beside **Copy invite link**.
+
+**Theater mode** widens the player to the window and puts the playlist, people and chat below it. Use the same button to return. Going fullscreen and back keeps your previous layout.
+
+Fullscreen controls fade after 2.5 seconds of inactivity. Move the pointer to the bottom edge, tap the picture or use Tab to reveal them. A tap on a local or Plex video changes control visibility without starting or pausing the room. YouTube handles taps inside its own frame. Use the strip beneath it for room controls. If a mobile browser can't put the player into system fullscreen, it fills the tab.
+
 ## Using a phone
 
 Join with a name and room. In portrait, switch between **Playlist**, **People** and **Chat** below the player. Chat shows unread messages when another panel is open. In landscape on wide phones the panels sit beside the video. Track selection and settings can scroll independently of the player. If a mobile browser blocks playback, tap **Enable playback**. You can use Plex without granting access to any folders.
@@ -117,6 +125,8 @@ Join with a name and room. In portrait, switch between **Playlist**, **People** 
 Enter `/help` in chat for local commands. When the server disables chat, the input still accepts commands such as `/list` and `/offset`. The web client uses the desktop command parser. Commands that need desktop features stay local and return an explanation.
 
 ## Rooms and controllers
+
+The join page and **Rooms** show your six most recent confirmed rooms for the selected server. Choose a name to fill the join form or switch rooms. An invite still supplies the initial room. **Clear** removes that server's list. The browser keeps up to 24 entries across servers, with no controller passwords. On a shared device, turn off **Remember recent room names** in Settings to remove all entries and stop saving them. Rejoining on tab reload is a separate setting.
 
 After joining, open **Rooms** to see the rooms and viewer counts your server shares. Select a room or enter a name to switch on the same connection. During a switch Sorotte stops the old player and disables chat and controls until it receives the destination membership, playlist and clock. If the server rejects the switch, Sorotte reconnects to the last confirmed room. Desktop and browser clients apply the destination clock after confirming membership, even if the clock arrives first. Returning after someone changes videos follows the new row and room position. Changing rooms clears the previous chat and manual file choices. Authorized folders and Plex remain available. A network reconnect to the same room keeps your current copy and subtitles. For a video shared without a playlist, the browser waits for the room clock and compares the file details still available from the same host. Hiding or showing the name or size keeps your copy and subtitles open. If another viewer takes over hosting while your player stays connected, Sorotte remembers the new host’s current copy. After a disconnect, at least one detail from that host must still agree and none can conflict. If every host hides the name and size, two videos with the same duration can be indistinguishable. For a controlled room, use a controller password in the desktop format, for example `AB-123-456`. Creating a controlled room gives it a new name. Sorotte reserves 14 characters for the prefix and controller suffix. With the standard 35-character limit, start with a name of up to 21 characters. Existing controlled rooms can use the full 35 characters. Colons in names such as `Film 20:00` are preserved in invites. Share that room name with viewers. Only people who should be able to control playback need the password. Enter it in the controller field, outside the room name. The tab can reuse it during a network reconnect. It is omitted from invites and saved sessions.
 

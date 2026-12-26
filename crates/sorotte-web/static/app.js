@@ -18,7 +18,7 @@ function save(storage, key, value) {
 const preferences = read("localStorage", "sorotte.playback") || {};
 let defaults = {};
 const settings = ["offset", "quorum", "timeout", "timeoutAction", "maxPause", "loopList", "loopOne", "initialReady",
-    "namePrivacy", "sizePrivacy", "minUsers", "countdown", "sameNames", "recovery", "notifyChat","start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "quality", "history"];
+    "namePrivacy", "sizePrivacy", "minUsers", "countdown", "sameNames", "recovery", "notifyChat","start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "rememberRooms", "quality", "history"];
 function savedSetting(field) {
     const value = preferences[field.id] ?? defaults[field.id];
     if (field.type === "checkbox") return Boolean(value ?? field.defaultChecked);
@@ -76,6 +76,8 @@ el("preferences").onsubmit = event => {
 function applyPlaybackPreferences(changes) {
     const previous = { ...preferences };
     savePreferences(changes);
+    if (changes.rememberRooms === false) save("localStorage", recentKey, null);
+    if ("rememberRooms" in changes) showRecentRooms();
     configure();
     // A local EOF stops the reporter. Either settings or /offset can bring
     // this same decoder back into range without a new loaded event.
@@ -234,6 +236,56 @@ function remoteClock() {
 }
 const seekStep = () => Number(preferences.seekStep) || 10;
 
+const recentKey = "sorotte.recentRooms";
+function recentRooms() {
+    const entries = read("localStorage", recentKey);
+    if (!Array.isArray(entries) || preferences.rememberRooms === false) return [];
+    return entries.filter(entry => typeof entry?.server === "string" && typeof entry.room === "string" &&
+        entry.room.trim() && [...entry.room].length <= 35 && !call("inlinePassword", { room: entry.room }));
+}
+
+function rememberRoom(room) {
+    // Only confirmed joins enter history. Respect a shared device's opt-out
+    // even when a different tab changed it during this connection.
+    if (preferences.rememberRooms === false || read("localStorage", "sorotte.playback")?.rememberRooms === false ||
+        call("inlinePassword", { room })) return;
+    const previous = recentRooms().filter(entry => entry.server !== roomServer || entry.room !== room);
+    save("localStorage", recentKey, [{ server: roomServer, room }, ...previous].slice(0, 24));
+}
+
+function showRecentRooms(switching = false) {
+    const server = switching ? roomServer : el("roomServer").value;
+    const box = el(switching ? "recentSwitch" : "recentRooms");
+    const entries = recentRooms().filter(entry => entry.server === server);
+    box.hidden = !entries.length;
+    box.replaceChildren();
+    if (box.hidden) return;
+    const clear = textNode("button", "Clear", "clearRooms quiet");
+    clear.type = "button";
+    clear.setAttribute("aria-label", "Clear recent rooms for this server");
+    clear.onclick = () => {
+        const rest = recentRooms().filter(entry => entry.server !== server);
+        save("localStorage", recentKey, rest.length ? rest : null);
+        showRecentRooms(switching);
+    };
+    const heading = textNode("div", "Recent rooms", "section-title");
+    heading.append(clear);
+    box.append(heading);
+    for (const { room } of entries.slice(0, 6)) {
+        const choice = textNode("button", room, "roomChoice");
+        choice.type = "button";
+        choice.disabled = switching && room === identity.room;
+        choice.onclick = () => {
+            if (switching) return switchRoom(room);
+            el("room").value = room;
+            el("room").dispatchEvent(new Event("input", { bubbles: true }));
+            el("room").focus();
+        };
+        box.append(choice);
+    }
+}
+el("roomServer").addEventListener("change", () => showRecentRooms());
+
 function switchRoom(room) {
     if (!connected() || !room || room === identity.room || call("inlinePassword", { room })) return;
     const reject = reason => {
@@ -274,6 +326,7 @@ el("roomsButton").onclick = () => {
     el("switchResult").textContent = "";
     send(call("list"));
     showRooms();
+    showRecentRooms(true);
     el("roomsDialog").showModal();
 };
 el("closeRooms").onclick = () => el("roomsDialog").close();
@@ -364,7 +417,7 @@ function openMedia(media, { replay = false } = {}) {
     note("");
     cancelScrub();
     el("empty").hidden = true;
-    el("transport").hidden = false;
+    showTransport(true);
     el("sourceBar").hidden = false;
     el("title").textContent = media.youtube ? youtubeTitles.get(media.youtube) || media.title : media.name;
     el("usingSource").textContent = media.youtube ? "YouTube · Use the room controls below the video to play, pause and seek." :
@@ -392,7 +445,7 @@ function clearMedia(warning) {
     resumeCopy = null;
     el("video").hidden = true;
     el("empty").hidden = false;
-    el("transport").hidden = true;
+    showTransport(false);
     el("sourceBar").hidden = true;
     describeSelection();
     el("status").textContent = "";
@@ -830,7 +883,7 @@ function describeSelection() {
         el("waiting").textContent = item?.name || [...members.values()].find(m => m.file)?.file.name || "Waiting for a player";
         el("sourceHint").textContent = canControl ? "Control playback on devices in this room. This tab won’t play media." :
             "Open Rooms to become a controller.";
-        el("transport").hidden = false;
+        showTransport(true);
         remoteClock();
         return;
     }
@@ -1049,6 +1102,7 @@ function handle(message) {
         const hello = message.Hello;
         const resuming = reconnects > 0 && !message.switched && identity?.room === hello.room.name;
         identity = { name: hello.username, room: hello.room.name };
+        rememberRoom(identity.room);
         features = hello.features || {};
         const commandsOnly = features.chat === false;
         el("message").placeholder = commandsOnly ? "Commands only · /help" : "Message or /help";
@@ -1264,6 +1318,9 @@ function connect() {
 }
 
 function leave(error = "") {
+    theater(false);
+    if (document.fullscreenElement === stage) document.exitFullscreen().catch(() => {});
+    showFullscreen(false);
     clearTimeout(retry);
     clearTimeout(joining);
     clearTimeout(refresh);
@@ -1307,6 +1364,7 @@ function leave(error = "") {
     el("lobby").hidden = false;
     el("roomBar").hidden = el("session").hidden = true;
     el("roomServer").disabled = false;
+    showRecentRooms();
     el("joinLabel").textContent = "Join room";
     el("connect").disabled = false;
     el("joinError").textContent = error;
@@ -1552,11 +1610,76 @@ el("volume").oninput = event => {
     player.sound.enable();
     el("mute").textContent = "Mute";
 };
+const stage = el("stage");
+function showTransport(visible) {
+    el("transport").hidden = !visible;
+    const ready = el("ready");
+    if (visible && ready.parentElement === el("roomActions")) el("toggle").after(ready);
+    if (!visible && ready.parentElement !== el("roomActions")) el("invite").before(ready);
+}
+
+function theater(enabled) {
+    el("session").classList.toggle("theater", enabled);
+    el("theater").setAttribute("aria-pressed", String(enabled));
+}
+el("theater").onclick = () => {
+    theater(!el("session").classList.contains("theater"));
+    if (el("session").classList.contains("theater")) stage.scrollIntoView({ block: "center" });
+    else el("session").scrollIntoView({ block: "start" });
+};
+
+let hideTimer, touchedVideo;
+function showFullscreen(active) {
+    stage.classList.toggle("fullscreen", active);
+    el("full").setAttribute("aria-pressed", String(active));
+    revealControls();
+}
+function revealControls() {
+    clearTimeout(hideTimer);
+    stage.classList.remove("idle");
+    if (!stage.classList.contains("fullscreen")) return;
+    hideTimer = setTimeout(() => {
+        if (stage.matches(":has(.controls :active, .controls :focus-visible)") ||
+            !el("localRecovery").hidden || !el("resume").hidden || scrubState === "active") {
+            revealControls();
+        } else {
+            stage.classList.add("idle");
+        }
+    }, 2500);
+}
+document.addEventListener("fullscreenchange", () => showFullscreen(document.fullscreenElement === stage));
+document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !document.fullscreenElement && stage.classList.contains("fullscreen")) {
+        showFullscreen(false);
+    }
+});
+stage.addEventListener("focusin", revealControls);
+stage.addEventListener("keydown", revealControls);
+stage.addEventListener("pointermove", event => {
+    if (!stage.classList.contains("fullscreen") || event.pointerType === "touch") return;
+    if (!stage.classList.contains("idle") || event.clientY >= stage.clientHeight - Math.max(80, stage.clientHeight * .12)) {
+        revealControls();
+    }
+});
+stage.addEventListener("pointerdown", event => {
+    touchedVideo = event.target === el("video") && event.pointerType === "touch";
+    if (stage.classList.contains("fullscreen") && event.target !== el("video")) revealControls();
+});
+// A tap on the picture operates the fullscreen controls, never the room clock.
+// The video element is replaced on every load, so intercept before its handler.
+stage.addEventListener("click", event => {
+    if (!stage.classList.contains("fullscreen") || event.target !== el("video") ||
+        !(touchedVideo || event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents)) return;
+    event.stopPropagation();
+    if (stage.classList.contains("idle")) revealControls();
+    else if (el("localRecovery").hidden && el("resume").hidden) stage.classList.add("idle");
+}, true);
+
 el("full").onclick = async () => {
-    try {
-        if (document.fullscreenElement) await document.exitFullscreen();
-        else await el("stage").requestFullscreen();
-    } catch { note("Fullscreen is unavailable in this browser."); }
+    if (document.fullscreenElement === stage) return document.exitFullscreen();
+    if (stage.classList.contains("fullscreen")) return showFullscreen(false);
+    try { await stage.requestFullscreen(); }
+    catch { showFullscreen(true); }
 };
 // A held key can emit many changes. When the slider disappears during
 // a roster refresh, the same key can even become a page-level shortcut.
@@ -1619,6 +1742,7 @@ export async function startLobby(wasEdited) {
     } catch {
         return "Could not load the Sorotte server. Reload the page and try again.";
     }
+    showRecentRooms();
     if (Number.isFinite(preferences.volume)) player.sound.volume = Math.max(0, Math.min(1, preferences.volume));
     player.sound.muted = preferences.muted === true;
     el("volume").value = player.sound.volume;

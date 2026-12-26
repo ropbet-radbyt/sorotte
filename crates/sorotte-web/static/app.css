@@ -49,8 +49,11 @@ label input{font-weight:400}
 .workspace{display:grid;grid-template-columns:minmax(0,1fr) clamp(295px,26vw,360px);gap:24px;padding-bottom:30px}
 #stage{position:relative;display:flex;flex-direction:column;aspect-ratio:16/9;min-height:280px;overflow:hidden;border-radius:15px;background:#040608}
 #stage:has(#video:not([hidden])){aspect-ratio:auto;min-height:0}
-#stage:fullscreen{border-radius:0;aspect-ratio:auto}
-#stage:not(:fullscreen) #video{aspect-ratio:16/9;flex:auto}
+#stage.fullscreen{border-radius:0;aspect-ratio:auto}
+body:has(#stage.fullscreen:not(:fullscreen)){overflow:hidden}
+#stage.fullscreen:not(:fullscreen){position:fixed;inset:0;z-index:10;width:100%;height:100dvh;max-height:none}
+#full[aria-pressed=true]{background:transparent;color:var(--light)}
+#stage:not(.fullscreen) #video{aspect-ratio:16/9;flex:auto}
 #waiting{overflow-wrap:anywhere;max-width:95%;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #empty{display:flex;gap:12px;flex-direction:column;align-items:center;justify-content:center;text-align:center;height:100%;padding:20px;isolation:isolate}
 #empty::before{content:"";position:absolute;inset:0;background:linear-gradient(#0a102268,#070d1acc);z-index:-1}
@@ -120,7 +123,7 @@ dialog .actions{margin-top:16px}
 #addFolder{margin:4px 0}
 .remember{display:flex;gap:8px;align-items:center;cursor:pointer;color:var(--light);margin:0;font-weight:500}
 .remoteOption{margin:16px 0 0}
-#session.remote :is(#mute,#volume,#full,#ready,#empty .actions,#addFiles,#addPlex){display:none}
+#session.remote :is(#mute,#volume,#full,#theater,#ready,#empty .actions,#addFiles,#addPlex){display:none}
 #session.remote #empty{position:relative;flex:1;min-height:180px}
 #session.remote #stage{aspect-ratio:auto}
 .remember input[type=checkbox]{flex:none;width:16px;height:16px;margin:0;accent-color:var(--mint)}
@@ -167,7 +170,7 @@ header:has(#roomBar:not([hidden])){height:auto;flex-wrap:wrap;padding:12px 0}
 #join{padding:24px}
 .heading{margin:13px 0}
 #stage{min-height:0;aspect-ratio:auto}
-#stage:fullscreen #video{flex:1}
+#stage.fullscreen #video{flex:1}
 #empty{min-height:285px}
 .controls{padding:6px 7px}
 .controls .actions{gap:4px}
@@ -296,8 +299,8 @@ body:has(dialog[open]){overflow:hidden}
   #mute{margin-left:auto}
   #stage .controls button{padding:6px}
   #toggle{min-width:58px}
-  #stage:fullscreen #video{flex:1}
-  #stage:fullscreen .controls{padding-bottom:max(6px,env(safe-area-inset-bottom))}
+  #stage.fullscreen #video{flex:1}
+  #stage.fullscreen .controls{padding-bottom:max(6px,env(safe-area-inset-bottom))}
   #sourceBar:has(#audioStatus:not(:empty)) #audioStatus{width:100%}
 }
 @media(max-width:370px){
@@ -312,11 +315,11 @@ body:has(dialog[open]){overflow:hidden}
   header,header:has(#roomBar:not([hidden])){height:54px;flex-wrap:nowrap}
   #roomBar{width:auto;border:0}
   .workspace{grid-template-columns:minmax(0,1fr) minmax(245px,36%)}
-  #stage:not(:fullscreen) #video{max-height:58dvh}
+  #stage:not(.fullscreen) #video{max-height:58dvh}
   #clock{order:1;text-align:center;width:100%}
   #volume{display:none}
   #mute{margin-left:auto}
-  #stage:fullscreen #youtubePlayer{min-height:0}
+  #stage.fullscreen #youtubePlayer{min-height:0}
 }
 
 #trackOptions{display:none}
@@ -329,6 +332,42 @@ body:has(dialog[open]){overflow:hidden}
   #settings .primary{bottom:-1px;box-shadow:0 16px var(--panel),0 0 0 6px var(--panel)}
 }
 @media(min-width:680px) and (max-width:930px) and (orientation:landscape) and (max-height:560px){
-  #stage:not(:fullscreen) #video{max-height:max(130px,calc(100dvh - 236px))}
+  #stage:not(.fullscreen) #video{max-height:max(130px,calc(100dvh - 236px))}
   #items{max-height:34dvh}
 }
+
+.recent{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 14px}
+.recent .section-title{width:100%;justify-content:space-between;padding:0;font-size:13px;color:var(--soft)}
+.recent button{padding:5px 10px;font-size:14px;max-width:100%;overflow-wrap:anywhere}
+#roomActions{justify-content:flex-end}
+#ready{min-width:82px;color:var(--mint);border-color:#397166;background:#152e32}
+#ready[aria-pressed=true]{background:var(--mint);color:#0a2825}
+#ready:hover{border-color:var(--mint)}
+#theater[aria-pressed=true]{background:#304354;color:var(--mint)}
+main:has(#session.theater:not([hidden])){width:100%}
+#session.theater .workspace{grid-template-columns:minmax(0,1fr)}
+#session.theater :is(.screen> :not(#stage),aside),#session.theater>.heading{margin-inline:max(4%,calc(50% - 720px))}
+#session.theater #stage:not(.fullscreen){border-radius:0;height:min(85dvh,calc(56.25vw + 100px));min-height:260px;aspect-ratio:auto}
+#session.theater #stage:not(.fullscreen) #video{flex:1;max-height:none}
+#stage.fullscreen:not(:has(#youtubePlayer)) .controls{position:absolute;z-index:2;inset:auto 0 0;background:linear-gradient(transparent,#040608db 35%);padding-top:30px}
+#stage.fullscreen .controls{transition:opacity .18s}
+#stage.fullscreen.idle:not(:has(#localRecovery:not([hidden]),#resume:not([hidden]))) .controls{opacity:0;pointer-events:none}
+#stage.fullscreen.idle,#stage.fullscreen.idle #video{cursor:none}
+#stage.fullscreen #theater{display:none}
+/* Keep the provider's own controls uncovered and leave a touch target below the frame. */
+#stage.fullscreen:has(#youtubePlayer).idle #transport:not(:has(#localRecovery:not([hidden]),#resume:not([hidden]))){height:32px;flex:none;overflow:hidden;cursor:pointer}
+@media(max-width:760px),(min-width:931px) and (max-width:1120px){
+  .controls .actions{justify-content:space-between;gap:4px}
+  .controls #volume{display:none}
+  #back,#ahead,#undoSeek,#clock{order:2}
+  .controls .actions::before{content:"";flex-basis:100%;height:0;order:1}
+  #clock{width:auto;margin-left:auto;margin-right:0}
+  #mute{margin-left:auto}
+  #roomActions{flex-shrink:0;max-width:50%}
+}
+@media(max-width:370px){
+  #stage .controls{padding-inline:4px}
+  #stage .controls #ready{min-width:65px}
+  #stage .controls #toggle{min-width:48px}
+}
+@media(prefers-reduced-motion:reduce){#stage.fullscreen .controls{transition:none}}
