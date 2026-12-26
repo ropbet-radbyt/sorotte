@@ -31,12 +31,14 @@ export async function createPlayer(video, events) {
     let wasBuffering = false;
     let holdingStart = false;
     let recovery = null;
+    let stalledAt = null, stableAt = null, retried = false, lastTime = null;
 
     function canSeek() {
         return media.youtube || video.seekable.length > 0;
     }
 
     function showRecovery(needed) {
+        if (needed && recovery === "reload") return;
         const state = !needed ? null : video.seeking ? "seeking" : canSeek() ? "ready" : "unseekable";
         if (recovery === state) return;
         recovery = state;
@@ -110,6 +112,46 @@ export async function createPlayer(video, events) {
         }
     }
 
+    // A seek may never deliver seeked, canplay or even error. This clock
+    // belongs to this decoder, independent of the room's pause policy.
+    function watchMedia() {
+        if (!target || blocked || holdingStart || video.ended || document.hidden) {
+            stalledAt = lastTime = null;
+            return;
+        }
+        const t = now();
+        // A healthy readyState is insufficient if the timeline stops
+        // advancing. A paused room, by contrast, can hold a frame forever.
+        const frozen = !target.paused && !video.paused && lastTime === video.currentTime;
+        lastTime = video.currentTime;
+        const stuck = !loaded || video.seeking || frozen || video.readyState < 2 ||
+            (!target.paused && (waitingAt !== null || video.readyState < 3));
+        if (!stuck) {
+            stalledAt = null;
+            stableAt ??= t;
+            if (t - stableAt >= 2) retried = false;
+            if (recovery === "reload") showRecovery(false);
+            return;
+        }
+        stableAt = null;
+        stalledAt ??= t;
+        const elapsed = t - stalledAt;
+        if (elapsed >= 3 && recovery !== "reload") {
+            recovery = "reload";
+            events.recovery(recovery);
+        }
+        if (elapsed >= 8 && !retried) reloadMedia();
+    }
+
+    function reloadMedia() {
+        const copy = media;
+        // unload revokes a local blob URL. Recreate it, retaining the file,
+        // external subtitles and track choices. HLS gets a new session.
+        const replacement = copy.file ? { ...copy, url: URL.createObjectURL(copy.file) } : copy;
+        open(replacement, true);
+        events.update(video, "Reloading video…");
+    }
+
     function watchYouTube() {
         if (!loaded || !target || blocked) return;
         if (target.paused || document.hidden || video.ended || holdingStart) {
@@ -171,12 +213,12 @@ export async function createPlayer(video, events) {
         }
         // A queued waiting event can outlive the stall. The decoder may
         // already be playing again, with no further canplay event to follow.
-        if (resumedAfterWait()) waitingAt = null;
+        if (resumedAfterWait() || (video.paused && !video.seeking && video.readyState >= 3)) waitingAt = null;
         const buffering = !video.seeking && !video.ended && (waitingAt !== null || video.readyState < 3);
         sample(buffering, ahead);
         drain();
         // A seek can be accepted long before the decoder has caught up.
-        if (recovery) {
+        if (recovery && recovery !== "reload") {
             const aligned = !buffering && !video.seeking && video.paused === target.paused &&
                 Math.abs(position() - video.currentTime) <= 0.35;
             showRecovery(!aligned);
@@ -209,7 +251,7 @@ export async function createPlayer(video, events) {
         core.reset_watch(false);
         restarts = 0;
         holdingStart = blocked = reportedBlock = false;
-        waitingAt = null;
+        lastTime = waitingAt = stalledAt = stableAt = null;
         wasBuffering = false;
         showRecovery(false);
         sound.stop();
@@ -252,13 +294,17 @@ export async function createPlayer(video, events) {
         // The iframe already delivers a sample every 100 ms. Feed that
         // observation straight to the coordinator and UI. Only the stall
         // watchdog needs an independent clock if messages stop entirely.
-        timer = setInterval(media.youtube ? watchYouTube : observe, 100);
+        timer = setInterval(media.youtube ? watchYouTube : () => {
+            observe();
+            watchMedia();
+        }, 100);
         align(Math.abs(position() - video.currentTime) > 0.18);
     }
 
     function open(selection, retrying = false) {
         unload();
         media = selection;
+        retried = retrying;
         if (selection.youtube) {
             core.reset_watch(!retrying);
             const active = () => media === selection && video === embed;
@@ -308,6 +354,10 @@ export async function createPlayer(video, events) {
             if (next === video && media === selection) handler();
         });
         function fail() {
+            if (loaded && target && !retried && (video.seeking || waitingAt !== null)) {
+                reloadMedia();
+                return;
+            }
             unload();
             events.error("This browser could not play that video. Try a different file or a compatible Plex version.", selection);
         }
@@ -331,18 +381,25 @@ export async function createPlayer(video, events) {
             observe();
         });
         listen("playing", () => { waitingAt = null; restarts++; observe(); });
-        listen("seeked", () => { if (!next.paused) restarts++; observe(); });
+        listen("seeked", () => {
+            if (next.readyState >= 3) waitingAt = null;
+            if (!next.paused) restarts++;
+            observe();
+        });
         listen("ended", () => events.ended(next));
         listen("click", events.toggle);
         if (selection.transcoding) {
             stopStream = transcode(next, selection, () => { if (next === video && media === selection) fail(); });
         } else next.src = selection.url;
+        // The replacement can hang even before its first loadeddata.
+        if (retrying && target) timer = setInterval(watchMedia, 250);
         sound.open(next, selection);
     }
 
     return {
         open, unload, suspend, sound, drain,
         rejoin() {
+            if (recovery === "reload" && media && !media.youtube && target) return reloadMedia();
             if (!recovery || !loaded || !target || blocked) return;
             // Refresh seekability before forcing local alignment. The room
             // clock includes the personal offset. No room command is sent.

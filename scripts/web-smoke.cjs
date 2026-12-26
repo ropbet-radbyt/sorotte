@@ -1281,6 +1281,30 @@ async function plexFixture(url, tcp) {
         await page.waitForSelector("#toggle:enabled");
         await page.waitForFunction(() => document.querySelector("#people").textContent.includes("Example.webm"));
         assert(!sent.some(frame => frame.includes("playlistChange")));
+        // A seek outside the buffered range may never emit seeked, canplay
+        // or error. Keep the browser's first Plex decoder wedged until it
+        // is replaced. The paused room must stay at the requested position.
+        await page.evaluate(() => {
+            const v = document.querySelector("#video");
+            window.firstDecoder = v;
+            v.addEventListener("seeking", () => {
+                Object.defineProperties(v, {
+                    seeking: { value: true }, readyState: { value: 1 },
+                    buffered: { value: { length: 0 } },
+                });
+                v.dispatchEvent(new Event("waiting"));
+            }, { once: true });
+        });
+        await page.click("#ahead");
+        await page.waitForFunction(() => window.firstDecoder.currentTime > 9);
+        await page.waitForFunction(() => {
+            const v = document.querySelector("#video");
+            return v !== window.firstDecoder && v.paused && !v.seeking && v.readyState >= 2 &&
+                Math.abs(v.currentTime - 10) < 0.4;
+        }, null, { timeout: 15500 });
+        await page.waitForSelector("#localRecovery", { state: "hidden" });
+        await page.click("#back");
+        await page.waitForFunction(() => document.querySelector("#video").currentTime < 0.4);
         send({ Set: { playlistChange: { files: [] }, playlistIndex: { index: null } } });
         await page.waitForSelector("#playlist", { state: "hidden" });
         await page.waitForSelector("#video", { state: "hidden" });
@@ -1371,6 +1395,47 @@ async function plexFixture(url, tcp) {
         assert(!/playlistChange|playlistIndex|Unrelated|Private folder|account-secret|server-secret|plex\.direct/.test(guestFrames.join("")));
         console.log("A late join matched Plex to a nested local folder at room time, followed a local row, then fell back to Plex.");
         await late.close();
+        // Use a deterministic HLS adapter to exercise Plex's session
+        // lifecycle without a personal server or proprietary video codec.
+        const conversions = [], stops = [];
+        await page.route("**/hls.js", route => route.fulfill({ contentType: "application/javascript", body: `
+            window.Hls = class {
+                static isSupported() { return true; }
+                static Events = { ERROR: "error" };
+                on() {}
+                loadSource(url) { this.url = url; }
+                attachMedia(v) { v.src = window.convertedClip; }
+                destroy() {}
+            };` }));
+        await page.evaluate(b64 => {
+            const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+            window.convertedClip = URL.createObjectURL(new Blob([bytes], {type:"video/webm"}));
+        }, fs.readFileSync(video).toString("base64"));
+        await page.route(server + "/video/:/transcode/universal/**", route => {
+            const address = new URL(route.request().url());
+            const sessions = address.pathname.endsWith("/stop") ? stops : conversions;
+            sessions.push(address.searchParams.get("session"));
+            return route.fulfill({headers:{"Access-Control-Allow-Origin":"*"},json:{MediaContainer:{generalDecisionCode:1000}}});
+        });
+        await page.selectOption("#plexQuality", "720");
+        await page.waitForFunction(() => document.querySelector("#video").src.startsWith("blob:") &&
+            !document.querySelector("#toggle").disabled);
+        await page.click("#toggle");
+        await page.waitForFunction(() => document.querySelector("#video").currentTime > 0.5);
+        await page.evaluate(() => {
+            const v = window.frozenDecoder = document.querySelector("#video");
+            const frozen = v.currentTime;
+            Object.defineProperty(v, "currentTime", { get: () => frozen, set() {} });
+        });
+        await page.waitForFunction(() => {
+            const v = document.querySelector("#video");
+            return v !== window.frozenDecoder && !v.paused && v.currentTime > 6;
+        }, null, {timeout:17000});
+        await page.click("#toggle");
+        await page.waitForFunction(() => document.querySelector("#video").paused);
+        assert.equal(new Set(conversions).size, 2);
+        assert.deepEqual(stops, [conversions[0]]);
+        console.log("Plex conversion recovered at the moving room clock with a fresh session.");
         await page.click("#sourceBar .plex");
         await page.click("#unlink");
         await page.waitForSelector("#video", { state: "hidden" });
@@ -1801,6 +1866,18 @@ async function checkGuestRecovery(host, guest) {
     await guest.screenshot({ path: path.join(output, "viewer-offset-hold.png") });
     await guest.waitForFunction(() => document.querySelector("video").currentTime > 0.25);
     assert(await guest.isHidden("#localRecovery") && await guest.isDisabled("#position"));
+    // A locked viewer must be able to replace a wedged local decoder,
+    // even while seeking is unavailable. Only the local player changes.
+    await guest.evaluate(() => {
+        const v = window.wedged = document.querySelector("#video");
+        Object.defineProperties(v, { seeking: {value:true}, readyState: {value:1} });
+    });
+    await guest.getByRole("button", { name:"Reload video" }).click();
+    await guest.waitForFunction(() => {
+        const v = document.querySelector("#video");
+        return v !== window.wedged && !v.paused && !v.seeking && v.currentTime > 1;
+    });
+    assert(await guest.isDisabled("#position") && await guest.isDisabled("#toggle"));
     assert.deepEqual(controls, [], "rejoining must never send room playback commands");
 }
 

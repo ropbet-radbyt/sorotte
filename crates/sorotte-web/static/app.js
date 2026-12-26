@@ -381,7 +381,8 @@ function setControls() {
     el("openImport").disabled = editing || !connected() || !canControl || !features.sharedPlaylists;
     el("roomsButton").disabled = !connected();
     el("retryYoutube").disabled = !connected();
-    el("rejoinPlayback").disabled = !active || preparing;
+    el("rejoinPlayback").disabled = el("rejoinPlayback").dataset.reload === "true"
+        ? !connected() : !active || preparing;
     for (const button of document.querySelectorAll("#choose, #replace, .plex")) {
         button.disabled = editing || !connected() || (!playlist.length && !haveRoster);
     }
@@ -419,6 +420,8 @@ function openMedia(media, { replay = false } = {}) {
     el("empty").hidden = true;
     showTransport(true);
     el("sourceBar").hidden = false;
+    el("plexQualityLabel").hidden = !media.plex;
+    if (media.plex) el("plexQuality").value = media.quality;
     el("title").textContent = media.youtube ? youtubeTitles.get(media.youtube) || media.title : media.name;
     el("usingSource").textContent = media.youtube ? "YouTube · Use the room controls below the video to play, pause and seek." :
         media.plex ? (media.transcoding ? "Plex · Converting" : "Plex") : media.folder ? "Local · " + media.folder : "Local file";
@@ -550,8 +553,13 @@ function mediaEvents() {
         blocked(value) { el("resume").hidden = !value; },
         recovery(state) {
             el("localRecovery").hidden = !state;
-            el("rejoinPlayback").hidden = state !== "ready";
+            const button = el("rejoinPlayback");
+            button.hidden = state !== "ready" && state !== "reload";
+            button.dataset.reload = String(state === "reload");
+            button.textContent = state === "reload" ? "Reload video" : "Sync my player";
+            button.disabled = state === "reload" ? !connected() : !hasPlaybackSource() || preparing;
             el("recoveryStatus").textContent = {
+                reload: "Still buffering on this device.",
                 ready: "Your player is out of sync.",
                 seeking: "Syncing your player…",
                 unseekable: "Out of sync. Wait for seeking to become available or change your copy.",
@@ -1526,6 +1534,13 @@ for (const [id, action] of [["file", useCopies], ["moreFiles", addToRoom]]) {
     };
 }
 for (const button of document.querySelectorAll(".plex")) button.onclick = openPlex;
+el("plexQuality").replaceChildren(...Array.from(el("quality").options, option => option.cloneNode(true)));
+el("plexQuality").onchange = () => {
+    const media = player.selection;
+    if (!media?.plex || !connected()) return;
+    const quality = el("plexQuality").value;
+    openMedia({ ...media, quality, transcoding: ["720", "1080"].includes(quality) }, { replay: true });
+};
 el("trackOptions").onclick = () => {
     const button = el("trackOptions");
     button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
@@ -1533,7 +1548,7 @@ el("trackOptions").onclick = () => {
 el("enableSound").onclick = () => player.sound.enable();
 el("resume").onclick = () => { player.sound.enable(); player.enable(); };
 el("rejoinPlayback").onclick = () => {
-    if (connected() && !preparing && !resumeCopy) player.rejoin();
+    if (connected() && ((!preparing && !resumeCopy) || el("rejoinPlayback").dataset.reload === "true")) player.rejoin();
 };
 el("toggle").onclick = () => toggle();
 el("stayPaused").onclick = () => toggle(true);
