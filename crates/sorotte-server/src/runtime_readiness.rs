@@ -1206,7 +1206,43 @@ impl ServerRuntime {
         );
     }
 
-    fn clear_pending_user_transport(&mut self, client_id: &str) {
+    // Standard Play is independent of manual Ready. For a YouTube selection,
+    // wait for each participating player to publish media. A disclosed video
+    // ID must match exactly. Hidden names and local copies remain supported.
+    // Never promote advisory participant status to transport authority.
+    pub(crate) fn waiting_for_youtube_media(&self, room: &str) -> bool {
+        let Some(video) = self.room_playlists.get(room).and_then(|list| {
+            let row = list.files.get(usize::try_from(list.index?).ok()?)?;
+            sorotte_player_api::YoutubeVideo::from_playlist_url(row)
+        }) else {
+            return false;
+        };
+        self.sessions.iter().any(|(id, peer)| {
+            if peer.room != room
+                || !peer.capabilities.playback_barrier_v1
+                || self.playback_barrier_fenced_clients.contains(id)
+            {
+                return false;
+            }
+            if let Some(member) = self.readiness_record(room, &peer.username) {
+                if member.participation_role != StartParticipationRole::Required {
+                    return false;
+                }
+                if matches!(member.technical_state, TechnicalPlayability::TerminallyBlocked { media_generation, .. }
+                    if self.room_readiness[room].media_generation == Some(media_generation)) {
+                    return true;
+                }
+            }
+            let Some(file) = &peer.file else {
+                return true;
+            };
+            file.name.as_deref()
+                .and_then(sorotte_player_api::YoutubeVideo::from_playlist_url)
+                .is_some_and(|loaded| loaded.id() != video.id())
+        })
+    }
+
+    pub(crate) fn clear_pending_user_transport(&mut self, client_id: &str) {
         self.pending_user_transport_by_client.remove(client_id);
     }
 
@@ -1592,7 +1628,24 @@ impl ServerRuntime {
             .get(&session.room)
             .is_some_and(|barrier| barrier.phase == PlaybackBarrierPhase::Preparing);
         if let Some(desired_paused) = permitted_transport {
-            let gate_holds_play = !desired_paused && gate_is_preparing;
+            // The State and the gesture can arrive in either order. Don't
+            // retain an intent after rejecting a start, and recheck a staged
+            // transition if a player withdrew its file in between.
+            let waiting = !desired_paused
+                && !gate_is_preparing
+                && self.room_playback_state(&session.room).paused
+                && self.waiting_for_youtube_media(&session.room);
+            let gate_holds_play = !desired_paused && (gate_is_preparing || waiting);
+            if waiting && let Some(staged) = &staged {
+                if let Some(counter) = staged.client_counter {
+                    self.queue_client_ignoring_counter(client_id, counter);
+                }
+                let seek = staged
+                    .control
+                    .as_ref()
+                    .is_some_and(|command| command.do_seek == Some(true));
+                transport_outbound.push(self.reject_unloaded_start(client_id, &session.room, seek));
+            }
             if let Some(staged) = staged
                 && !gate_holds_play
             {

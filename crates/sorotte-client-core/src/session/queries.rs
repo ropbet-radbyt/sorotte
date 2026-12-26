@@ -1,6 +1,9 @@
 use super::*;
 
 impl ClientSession {
+    pub(crate) fn take_media_wait_notice(&mut self) -> bool {
+        std::mem::take(&mut self.pending_media_wait_notice)
+    }
     /// Returns the opaque server-issued token only for a replacement transport
     /// joining the same room. Callers must expose it solely at the Hello I/O
     /// boundary; ordinary model formatting keeps the stored value redacted.

@@ -1153,6 +1153,13 @@ fn remote_decisions_and_rejections_follow_the_accepted_room_clock() {
     let update = receive(json!({"State":{"playstate":{"paused":false,"position":12.,
         "sorotteTransportRevision":8,"sorotteTransportRejected":true}}}));
     assert_eq!(update["transportRejected"], true);
+    assert!(update["waitingForMedia"].is_null());
+    let update = receive(json!({"State":{"playstate":{"paused":true,"position":12.,
+        "sorotteTransportRevision":8,"sorotteTransportRejected":true,"sorotteWaitingForMedia":true}}}));
+    assert_eq!(update["waitingForMedia"], true);
+    let tick = receive(json!({"State":{"playstate":{"paused":true,"position":12.,
+        "sorotteTransportRevision":8}}}));
+    assert!(tick["waitingForMedia"].is_null());
     assert!(gate().is_null());
     receive(json!({"State":{"playstate":{"paused":true,"position":0.,
         "sorotteTransportRevision":7,"sorotteAwaitingDecision":true}}}));

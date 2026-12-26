@@ -1322,7 +1322,8 @@ function handle(message) {
         player.receive(message.playback);
         setControls();
     }
-    if (message.transportRejected) note("The room changed before your control could apply. Check the video and try again.");
+    if (message.waitingForMedia) note("The room is paused while a player waits for the YouTube video. Press Play again when everyone has loaded it.");
+    else if (message.transportRejected) note("The room changed before your control could apply. Check the video and try again.");
     if (message.Chat) chat(message.Chat);
 }
 

@@ -1,4 +1,6 @@
 use super::*;
+
+mod youtube_start;
 use sorotte_protocol::{
     PlayerInteractionSurface, PlayerReadinessAction, ReadinessIntentRequest, ReadinessSetExtension,
     RoomPauseOwner, UserReadinessIntent, UserReadinessMutationSource, encode_message_line,

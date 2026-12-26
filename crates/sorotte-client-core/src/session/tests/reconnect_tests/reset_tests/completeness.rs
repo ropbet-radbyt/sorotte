@@ -347,6 +347,7 @@ struct SessionResetProjection {
     behavior_config: crate::SessionBehaviorConfig,
     chat_config: ChatConfig,
     pending_chat_notifications: Vec<ChatNotification>,
+    pending_media_wait_notice: bool,
     pending_controlled_room_creation_notifications: Vec<ControlledRoomCreationNotification>,
     pending_controller_auth_notifications: Vec<ControllerAuthTransitionNotification>,
     pending_user_change_notifications: Vec<UserChangeNotification>,
@@ -363,6 +364,7 @@ impl SessionResetProjection {
             behavior_config,
             chat_config,
             pending_chat_notifications,
+            pending_media_wait_notice,
             pending_controlled_room_creation_notifications,
             pending_controller_auth_notifications,
             pending_user_change_notifications,
@@ -426,6 +428,7 @@ impl SessionResetProjection {
             behavior_config: behavior_config.clone(),
             chat_config: chat_config.clone(),
             pending_chat_notifications: pending_chat_notifications.clone(),
+            pending_media_wait_notice: *pending_media_wait_notice,
             pending_controlled_room_creation_notifications:
                 pending_controlled_room_creation_notifications.clone(),
             pending_controller_auth_notifications: pending_controller_auth_notifications.clone(),
@@ -945,6 +948,7 @@ fn seed_controller_state(session: &mut ClientSession, seed: u64) {
 }
 
 fn seed_notification_state(session: &mut ClientSession, seed: u64) {
+    session.pending_media_wait_notice = true;
     session
         .pending_chat_notifications
         .push(ChatNotification::Message {
@@ -1134,6 +1138,7 @@ fn assert_dense_seed(session: &ClientSession) {
     assert_ne!(projection.behavior_config, fresh.behavior_config);
     assert_ne!(projection.chat_config, fresh.chat_config);
     assert!(!projection.pending_chat_notifications.is_empty());
+    assert!(projection.pending_media_wait_notice);
     assert!(
         !projection
             .pending_controlled_room_creation_notifications

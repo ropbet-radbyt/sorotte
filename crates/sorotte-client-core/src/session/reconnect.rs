@@ -76,6 +76,7 @@ impl ClientSession {
         self.model.reconnect.connected_intent = false;
         self.clear_reconnect_state_restore_validation_state();
         self.pending_chat_notifications.clear();
+        self.pending_media_wait_notice = false;
         self.pending_controlled_room_creation_notifications.clear();
         self.pending_controller_auth_notifications.clear();
         self.pending_user_change_notifications.clear();

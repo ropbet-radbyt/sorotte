@@ -6,6 +6,7 @@ pub struct ClientSession {
     behavior_config: SessionBehaviorConfig,
     chat_config: ChatConfig,
     pending_chat_notifications: Vec<ChatNotification>,
+    pending_media_wait_notice: bool,
     pending_controlled_room_creation_notifications: Vec<ControlledRoomCreationNotification>,
     pending_controller_auth_notifications: Vec<ControllerAuthTransitionNotification>,
     pending_user_change_notifications: Vec<UserChangeNotification>,

@@ -941,6 +941,9 @@ impl Browser {
                 event["transportRejected"] = json!(true);
             }
             let reply = self.runtime.receive_direct_state(msg.state.clone(), now);
+            if self.runtime.take_media_wait_notice() {
+                event["waitingForMedia"] = json!(true);
+            }
             if !reply.is_empty() {
                 event["reply"] = json!(reply);
             }
