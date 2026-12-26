@@ -598,6 +598,10 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
     guest.on("pageerror", e => errors.push(e.message));
     guest.on("websocket", ws => ws.on("framesent", ({ payload }) => sent.push(payload)));
     const server = "https://library.plex.direct:32400";
+    const unreachable = "https://offline.plex.direct:32400";
+    const slowLocal = !legacy && !crossServer && !history;
+    const staleRequests = [];
+    let fallbackMs;
     const item = (id, file, duration = legacy ? 50000 : 20000) => ({ ratingKey: String(id), type: "episode", title: "Episode " + id,
         duration, Media: [
             { Part: [{ file: "/private/wrong-version.webm", size: bytes.length + 1, key: "/library/parts/1/bad.webm" }] },
@@ -615,9 +619,18 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             if (u.pathname === "/api/v2/pins") return respond({ id: 17, code: "test-code" });
             if (u.pathname === "/api/v2/pins/17") return respond({ authToken: "account-secret" });
             if (u.pathname === "/api/v2/resources") return respond([{ provides: "server", name: "Library",
-                clientIdentifier: "library", accessToken: "server-secret", connections: [{ uri: server }] }]);
+                clientIdentifier: "library", accessToken: "server-secret", connections: [
+                    ...(slowLocal ? [{ uri: unreachable, local: true }] : []), { uri: server, local: false },
+                ] }]);
+        }
+        if (u.origin === unreachable) {
+            // The server advertises a LAN address the remote viewer can't reach.
+            // Keep it pending until the browser cancels the request.
+            staleRequests.push(Date.now());
+            return;
         }
         if (u.origin === server && req.headers()["x-plex-token"] === "server-secret") {
+            if (slowLocal && staleRequests.length) fallbackMs ??= Date.now() - staleRequests[0];
             if (u.pathname === "/hubs/search") return respond({ MediaContainer: { Metadata: [
                 { title: "Manual search result", ratingKey: "42", type: "movie" },
             ] } });
@@ -1102,7 +1115,12 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await guest.getByRole("button", { name: "Find on Plex" }).click();
             await guest.click("#linkPlex");
         }
-        await guest.waitForSelector("#toggle:enabled");
+        await guest.waitForSelector("#toggle:enabled", { timeout: 15000 });
+        if (slowLocal) {
+            console.log("Plex LAN fallback (ms)", fallbackMs);
+            assert(fallbackMs < 3000, "healthy Plex connection waited for the unreachable LAN timeout");
+            assert.equal(staleRequests.length, 1, "retry the working origin first for subsequent requests");
+        }
         assert(lookups.some(q => q.file === name && q.type === "4"));
         if (legacy) {
             assert(lookups.some(q => q.size === String(bytes.length)));

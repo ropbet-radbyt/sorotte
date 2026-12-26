@@ -195,6 +195,8 @@ Brave drops last for this tab only. To remember a folder in desktop Brave, paste
 
 ### Plex
 
+When a server advertises multiple addresses, library searches give the preferred connection 300 ms to respond before trying another network. Sorotte uses the first valid reply, cancels outstanding lookups and prefers the working address until the server list is refreshed. This only affects library reads. It does not start duplicate streams or write watch history twice.
+
 **Browse Plex** opens a sign-in flow using Plex's PIN service. After authorizing in the other tab, choose a server, then search for a movie, show or episode. For lists longer than 100 titles, use **Next page** and **Previous page** to browse the rest of the results returned by Plex. Each viewer needs their own access. Sorotte connects directly to the viewer’s Plex server over HTTPS using `*.plex.direct`. Single-part videos are supported. Server reachability, local-network permission, cross-origin access and Plex remote access policy can affect playback. Plex Relay is unsupported.
 
 Under **Settings → Quality**, the default tries the original first and requests conversion from your Plex server if playback fails. Choose **Original only** to avoid conversion or request up to 720p at 4 Mbps or 1080p at 10 Mbps. The new preference applies the next time a video opens. Conversion requires a server that permits transcoding. When converting, Sorotte uses the tracks supplied by Plex and still accepts external subtitles. It skips direct reads of the original Matroska file because those requests can stop a conversion.
