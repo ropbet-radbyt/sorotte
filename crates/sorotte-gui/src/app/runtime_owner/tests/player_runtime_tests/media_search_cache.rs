@@ -3681,6 +3681,23 @@ fn gui_persisted_config_runtime_owner_retries_plex_miss_and_activates_later_matc
         .playlist_resolution_source_state_for_projection(&runtime_state_for_shell(&state))
         .expect("the confirmed Plex candidate should project as active");
     assert_eq!(active_source.status, GuiPlaylistSourceStatus::Active);
+
+    // A replacement player has not observed a title for this load yet.
+    // Keep the active source, but never reuse the previous player's title.
+    state.main_window.playlist[0].source_state.media_title = Some("Previous episode".into());
+    owner.player = Some(GuiOwnedPlayer::Mpv(Box::new(
+        sorotte_player_mpv::MpvAdapter::simulated(),
+    )));
+    owner
+        .playlist_resolution_attempt
+        .as_mut()
+        .unwrap()
+        .player_media_generation = Some(sorotte_player_api::PlayerMediaGeneration::new(2));
+    let (_, replacement) = owner
+        .playlist_resolution_source_state_for_projection(&runtime_state_for_shell(&state))
+        .expect("the active row still exists");
+    assert_eq!(replacement.status, GuiPlaylistSourceStatus::Active);
+    assert_eq!(replacement.media_title, None);
 }
 
 #[test]

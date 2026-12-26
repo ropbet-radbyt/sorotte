@@ -79,6 +79,7 @@
                   <span id="clock"></span>
                   <button id="mute" class="quiet">Mute</button>
                   <input type="range" id="volume" aria-label="Volume" min="0" max="1" step="0.05" value="1">
+                  <button id="sideView" class="quiet" aria-pressed="false" title="Keep sidebar beside the video" aria-label="Keep sidebar beside the video"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
                   <button id="theater" class="quiet" aria-pressed="false" title="Theater mode" aria-label="Theater mode"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="1"/></svg></button>
                   <button id="full" class="quiet" aria-label="Toggle fullscreen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15"/></svg></button>
                 </div>
@@ -101,6 +102,7 @@
           <input id="file" type="file" multiple accept="video/*,.mp4,.mkv,.m4v,.webm,.mov,.ogv" hidden>
           <input id="moreFiles" type="file" multiple accept="video/*,.mp4,.mkv,.m4v,.webm,.mov,.ogv" hidden>
           <div class="actions" id="tracks" hidden>
+            <label id="plexQualityLabel" hidden>Plex quality<select id="plexQuality"></select></label>
             <label>Audio<select id="audioTrack"></select></label>
             <label>Subtitles<select id="subtitleTrack"></select></label>
             <button id="addSubtitle">Open subtitles</button>
@@ -114,10 +116,18 @@
         </div>
         <aside data-panel="queue">
           <nav id="panels" aria-label="Room panels">
-            <button data-panel="queue" aria-pressed="true" aria-controls="playlist">Playlist <span id="queueCount"></span></button>
-            <button data-panel="members" aria-pressed="false" aria-controls="people">People <span id="memberCount"></span></button>
             <button data-panel="messages" aria-pressed="false" aria-controls="log chat">Chat <span id="unread" aria-live="polite"></span></button>
+            <button data-panel="members" aria-pressed="false" aria-controls="people">People <span id="memberCount"></span></button>
+            <button data-panel="queue" aria-pressed="true" aria-controls="playlist">Playlist <span id="queueCount"></span></button>
           </nav>
+          <h2 class="section-title">Chat</h2>
+          <div id="log" role="log" aria-label="Room chat"><p id="hint">Messages appear here while you're in the room.</p></div>
+          <form id="chat">
+            <input id="message" aria-label="Chat message" placeholder="Message or /help" autocomplete="off">
+            <button aria-label="Send message" class="quiet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4M4 12L12 4L20 12"/></svg></button>
+          </form>
+          <div class="section-title" id="membersHeading"><h2>In the room</h2><span id="count"></span></div>
+          <ul id="people"></ul>
           <p id="emptyQueue">Add videos or <button class="quiet" id="openImport">import a playlist</button></p>
           <div id="playlist" hidden>
             <div class="section-title"><h2>Room playlist</h2><span id="itemCount"></span></div>
@@ -129,14 +139,6 @@
               <button class="youtube">Add YouTube</button>
             </div>
           </div>
-          <div class="section-title" id="membersHeading"><h2>In the room</h2><span id="count"></span></div>
-          <ul id="people"></ul>
-          <h2 class="section-title">Chat</h2>
-          <div id="log" role="log" aria-label="Room chat"><p id="hint">Messages appear here while you're in the room.</p></div>
-          <form id="chat">
-            <input id="message" aria-label="Chat message" placeholder="Message or /help" autocomplete="off">
-            <button aria-label="Send message" class="quiet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4M4 12L12 4L20 12"/></svg></button>
-          </form>
         </aside>
       </div>
     </section>
@@ -176,60 +178,83 @@
     <form id="preferences">
       <div class="heading"><h2 id="settingsTitle">Playback settings</h2><button type="button" class="quiet" id="closeSettings">Cancel</button></div>
       <p>Saved in this browser. Room policies apply to videos you start.</p>
-      <fieldset><legend>Room playback</legend>
-      <label>Coordinated start<select id="start">
-        <option value="">Manual playback</option><option value="allEligible">Wait for everyone eligible</option>
-        <option value="quorum">Wait for a quorum</option><option value="controller">Wait for the controller</option>
-      </select></label>
-      <label>When someone buffers<select id="buffering">
-        <option value="independent">Keep the room playing</option><option value="pauseAnyEligible">Pause for any eligible viewer</option>
-        <option value="pauseController">Pause for the controller</option><option value="quorum">Require a quorum</option>
-      </select></label>
-      <div class="pairs">
-        <label>Quorum (%)<input type="number" id="quorum" min="1" max="100" required></label>
-        <label>Start timeout (s)<input type="number" id="timeout" min="1" max="600" required></label>
-        <label>Max buffer pause (s)<input type="number" id="maxPause" min="1" max="600" required></label>
-        <label>At timeout<select id="timeoutAction"><option value="continue">Continue</option><option value="remainPaused">Stay paused</option><option value="askController">Ask controller</option></select></label>
+      <div class="settingColumns">
+        <div>
+          <fieldset><legend>Languages</legend>
+            <h3>Files and Plex originals</h3>
+            <div class="pairs">
+              <label>Audio<select id="audioLanguage"></select></label>
+              <label>Subtitles<select id="subtitleLanguage"></select></label>
+            </div>
+            <h3>YouTube</h3>
+            <div class="pairs">
+              <label>Player language<select id="youtubeLanguage"></select></label>
+              <label>Captions<select id="youtubeCaptions"></select></label>
+            </div>
+            <p>Applies to the next video. Use YouTube’s gear for available audio tracks and quality.</p>
+          </fieldset>
+          <fieldset><legend>Plex playback</legend>
+            <label>Quality<select id="quality">
+              <option value="auto">Original, convert if unsupported</option>
+              <option value="direct">Original only</option>
+              <option value="1080">Convert up to 1080p · 10 Mbps</option>
+              <option value="720">Convert up to 720p · 4 Mbps</option>
+            </select></label>
+            <p>Changes apply when a video opens. Conversion uses your Plex server and limits track selection to the converted stream and external subtitles.</p>
+            <label><input type="checkbox" id="history"> Save watch progress to Plex</label>
+            <p>Reports playback for your Plex videos and looks up local copies by filename and size on your selected server.</p>
+          </fieldset>
+        </div>
+        <div>
+          <fieldset><legend>Room playback</legend>
+          <label>Coordinated start<select id="start">
+            <option value="">Manual playback</option><option value="allEligible">Wait for everyone eligible</option>
+            <option value="quorum">Wait for a quorum</option><option value="controller">Wait for the controller</option>
+          </select></label>
+          <label>When someone buffers<select id="buffering">
+            <option value="independent">Keep the room playing</option><option value="pauseAnyEligible">Pause for any eligible viewer</option>
+            <option value="pauseController">Pause for the controller</option><option value="quorum">Require a quorum</option>
+          </select></label>
+          <div class="pairs">
+            <label>Quorum (%)<input type="number" id="quorum" min="1" max="100" required></label>
+            <label>Start timeout (s)<input type="number" id="timeout" min="1" max="600" required></label>
+            <label>Max buffer pause (s)<input type="number" id="maxPause" min="1" max="600" required></label>
+            <label>At timeout<select id="timeoutAction"><option value="continue">Continue</option><option value="remainPaused">Stay paused</option><option value="askController">Ask controller</option></select></label>
+          </div>
+          <label><input type="checkbox" id="initialReady"> Join as ready</label>
+          <label><input type="checkbox" id="loopList"> Repeat the playlist</label>
+          <label><input type="checkbox" id="loopOne"> Repeat a single video</label>
+          <details><summary>Older servers without coordinated readiness</summary>
+            <label>Start when all are ready, minimum viewers (0 disables)<input id="minUsers" type="number" min="0" max="100" value="0" required></label>
+            <label>Countdown (s)<input type="number" id="countdown" min="1" max="60" required></label>
+            <label><input type="checkbox" id="sameNames"> Require the same filenames</label>
+          </details>
+          </fieldset>
+          <fieldset><legend>Browser</legend>
+            <label>Seek step (seconds)<input type="number" id="seekStep" min="1" max="600" value="10" required></label>
+            <label class="check"><input type="checkbox" id="notifyChat" checked> Show unread chat count</label>
+            <label class="check"><input type="checkbox" id="rememberRooms" checked> Remember recent room names in this browser</label>
+            <label class="check"><input type="checkbox" id="restore" checked> Rejoin this room when I reload the tab</label>
+          </fieldset>
+        </div>
+        <div>
+          <fieldset><legend>Keep my player in sync</legend>
+            <label>My time offset (seconds)<input id="offset" type="number" min="-600" max="600" step="any" value="0" required></label>
+            <p>Positive values play ahead on this device. The room clock stays the same.</p>
+            <label>After buffering on the next video<select id="recovery"><option value="">Player default</option><option value="balanced">Balanced</option><option value="preserve">Preserve content</option><option value="closest">Catch up quickly</option></select></label>
+            <label><input type="checkbox" id="rewind"> Rewind when too far ahead</label>
+            <label>Rewind when ahead by (seconds)<input type="number" id="rewindAt" min="0.5" max="60" step="0.1" required></label>
+            <label><input type="checkbox" id="forward"> Skip ahead when too far behind</label>
+            <label>Skip when behind by (seconds)<input type="number" id="forwardAt" min="0.5" max="60" step="0.1" required></label>
+            <label><input type="checkbox" id="slow"> Slow down to correct small differences</label>
+            <label>Slow down when ahead by (seconds)<input type="number" min="0.2" max="5" step="0.05" id="threshold" required></label>
+          </fieldset>
+          <fieldset><legend>Shared file details</legend>
+            <p>Applies to the participant list. Playlist entries still share names or links with everyone. Duration remains visible.</p>
+            <div class="pairs"><label>File name<select id="namePrivacy"><option value="SendRaw">Show</option><option value="SendHashed">Hash</option><option value="DoNotSend">Hide</option></select></label><label>File size<select id="sizePrivacy"><option value="SendRaw">Show</option><option value="SendHashed">Hash</option><option value="DoNotSend">Hide</option></select></label></div>
+          </fieldset>
+        </div>
       </div>
-      <label><input type="checkbox" id="initialReady"> Join as ready</label>
-      <label><input type="checkbox" id="loopList"> Repeat the playlist</label>
-      <label><input type="checkbox" id="loopOne"> Repeat a single video</label>
-      <details><summary>Older servers without coordinated readiness</summary>
-        <label>Start when all are ready, minimum viewers (0 disables)<input id="minUsers" type="number" min="0" max="100" value="0" required></label>
-        <label>Countdown (s)<input type="number" id="countdown" min="1" max="60" required></label>
-        <label><input type="checkbox" id="sameNames"> Require the same filenames</label>
-      </details>
-      </fieldset>
-      <fieldset><legend>Keep my player in sync</legend>
-        <label>My time offset (seconds)<input id="offset" type="number" min="-600" max="600" step="any" value="0" required></label>
-        <p>Positive values play ahead on this device. The room clock stays the same.</p>
-        <label>After buffering on the next video<select id="recovery"><option value="">Player default</option><option value="balanced">Balanced</option><option value="preserve">Preserve content</option><option value="closest">Catch up quickly</option></select></label>
-        <label><input type="checkbox" id="rewind"> Rewind when too far ahead</label>
-        <label>Rewind when ahead by (seconds)<input type="number" id="rewindAt" min="0.5" max="60" step="0.1" required></label>
-        <label><input type="checkbox" id="forward"> Skip ahead when too far behind</label>
-        <label>Skip when behind by (seconds)<input type="number" id="forwardAt" min="0.5" max="60" step="0.1" required></label>
-        <label><input type="checkbox" id="slow"> Slow down to correct small differences</label>
-        <label>Slow down when ahead by (seconds)<input type="number" min="0.2" max="5" step="0.05" id="threshold" required></label>
-      </fieldset>
-      <fieldset><legend>Shared file details</legend>
-        <p>Applies to the participant list. Playlist entries still share names or links with everyone. Duration remains visible.</p>
-        <div class="pairs"><label>File name<select id="namePrivacy"><option value="SendRaw">Show</option><option value="SendHashed">Hash</option><option value="DoNotSend">Hide</option></select></label><label>File size<select id="sizePrivacy"><option value="SendRaw">Show</option><option value="SendHashed">Hash</option><option value="DoNotSend">Hide</option></select></label></div>
-      </fieldset>
-      <fieldset><legend>Plex playback</legend>
-        <label>Quality<select id="quality">
-          <option value="auto">Original, convert if unsupported</option>
-          <option value="direct">Original only</option>
-          <option value="1080">Convert up to 1080p · 10 Mbps</option>
-          <option value="720">Convert up to 720p · 4 Mbps</option>
-        </select></label>
-        <p>Changes apply when a video opens. Conversion uses your Plex server and limits track selection to the converted stream and external subtitles.</p>
-        <label><input type="checkbox" id="history"> Save watch progress to Plex</label>
-        <p>Reports playback for your Plex videos and looks up local copies by filename and size on your selected server.</p>
-      </fieldset>
-      <label>Seek step (seconds)<input type="number" id="seekStep" min="1" max="600" value="10" required></label>
-      <label class="check"><input type="checkbox" id="notifyChat" checked> Show unread chat count</label>
-      <label class="check"><input type="checkbox" id="rememberRooms" checked> Remember recent room names in this browser</label>
-      <label class="check"><input type="checkbox" id="restore" checked> Rejoin this room when I reload the tab</label>
       <button class="primary">Save settings</button>
     </form>
   </dialog>

@@ -6,6 +6,8 @@ window.addEventListener("message", function initialize(event) {
     window.removeEventListener("message", initialize);
     const port = event.ports[0];
     const videoId = event.data.id;
+    const language = code => typeof code === "string" && /^[a-z]{2,3}$/.test(code) ? code : "";
+    const captions = language(event.data.captions);
     let player, timer;
     const fail = code => {
         clearInterval(timer);
@@ -55,7 +57,11 @@ window.addEventListener("message", function initialize(event) {
             width: "100%", height: "100%", videoId,
             playerVars: {
                 origin: location.origin, widget_referrer: event.origin,
-                playsinline: 1, controls: 0, disablekb: 1, fs: 0, rel: 0,
+                // YouTube owns quality and alternate audio selection.
+                // Leave its settings menu accessible inside the iframe.
+                playsinline: 1, controls: 1, disablekb: 1, fs: 0, rel: 0,
+                hl: language(event.data.language) || "en",
+                ...(captions && { cc_lang_pref: captions, cc_load_policy: 1 }),
             },
             events: {
                 onReady: ready,

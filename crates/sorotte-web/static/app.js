@@ -3,6 +3,7 @@ import { createPlayer, formatTime } from "./player.js";
 import { progress, forgetProgress } from "./plex-playback.js";
 import { roomVideo } from "./plex-match.js";
 import { createFolders } from "./folders.js";
+import { languageCode } from "./tracks.js";
 
 const el = id => document.getElementById(id);
 const note = text => { el("notice").textContent = text; };
@@ -16,8 +17,31 @@ function save(storage, key, value) {
     } catch { note("Browser storage unavailable. Changes apply until this page closes."); }
 }
 const preferences = read("localStorage", "sorotte.playback") || {};
+// Keep source preferences separate. Migrate previous per-track choices,
+// including a deliberately disabled subtitle language.
+const languageDefaults = { audioLanguage: "ja", subtitleLanguage: "en", youtubeLanguage: "en", youtubeCaptions: "en" };
+const languages = "ar bg ca cs da de el en es et fa fi fil fr he hi hr hu id it ja ko lt lv ms nl no pl pt ro ru sk sl sr sv ta th tr uk ur vi zh".split(" ");
+const names = new Intl.DisplayNames(["en"], { type: "language" });
+for (const [key, fallback] of Object.entries(languageDefaults)) {
+    let legacy;
+    if (key === "audioLanguage" || key === "subtitleLanguage") {
+        try { legacy = localStorage.getItem("sorotte." + key); } catch { /* private tab */ }
+    }
+    const code = languageCode(preferences[key] ?? legacy ?? fallback);
+    const select = el(key);
+    if (key !== "youtubeLanguage") {
+        const label = key === "subtitleLanguage" ? "Off" : key === "youtubeCaptions" ? "YouTube default" : "File default";
+        select.add(new Option(label, ""));
+    }
+    const choices = new Set(languages);
+    if (code) choices.add(code);
+    for (const id of [...choices].sort((a, b) => names.of(a).localeCompare(names.of(b)))) {
+        select.add(new Option(names.of(id), id));
+    }
+    preferences[key] = code || (key === "youtubeLanguage" ? fallback : "");
+}
 let defaults = {};
-const settings = ["offset", "quorum", "timeout", "timeoutAction", "maxPause", "loopList", "loopOne", "initialReady",
+const settings = [...Object.keys(languageDefaults), "offset", "quorum", "timeout", "timeoutAction", "maxPause", "loopList", "loopOne", "initialReady",
     "namePrivacy", "sizePrivacy", "minUsers", "countdown", "sameNames", "recovery", "notifyChat","start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "rememberRooms", "quality", "history"];
 function savedSetting(field) {
     const value = preferences[field.id] ?? defaults[field.id];
@@ -101,6 +125,19 @@ let members = new Map(), playlist = [], selected = null, dragging = false;
 const copies = new Map();
 const roomLogs = new Map();
 const youtubeTitles = new Map();
+// Titles are local display metadata. Matching, editing and publishing
+// always use the original room key, filename and privacy policy.
+function displayTitle(value) {
+    if (typeof value !== "string" || /:\/\/|X-Plex-Token|^[a-z]:[\\/]|^[/\\]/i.test(value)) return "";
+    return value.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 256);
+}
+function itemTitle(item) {
+    if (item.youtube) return youtubeTitles.get(item.youtube);
+    const local = displayTitle(copies.get(item.key)?.title);
+    if (local || !item.plex) return local;
+    try { return displayTitle(new URL(item.plex).searchParams.get("title")); }
+    catch { return ""; }
+}
 let reconnects = 0;
 let lookup, tracking, haveRoster = false, preparing = false;
 // A failed module fetch is cached for this document. Retry once with
@@ -381,7 +418,8 @@ function setControls() {
     el("openImport").disabled = editing || !connected() || !canControl || !features.sharedPlaylists;
     el("roomsButton").disabled = !connected();
     el("retryYoutube").disabled = !connected();
-    el("rejoinPlayback").disabled = !active || preparing;
+    el("rejoinPlayback").disabled = el("rejoinPlayback").dataset.reload === "true"
+        ? !connected() : !active || preparing;
     for (const button of document.querySelectorAll("#choose, #replace, .plex")) {
         button.disabled = editing || !connected() || (!playlist.length && !haveRoster);
     }
@@ -419,8 +457,12 @@ function openMedia(media, { replay = false } = {}) {
     el("empty").hidden = true;
     showTransport(true);
     el("sourceBar").hidden = false;
-    el("title").textContent = media.youtube ? youtubeTitles.get(media.youtube) || media.title : media.name;
-    el("usingSource").textContent = media.youtube ? "YouTube · Use the room controls below the video to play, pause and seek." :
+    el("plexQualityLabel").hidden = !media.plex;
+    if (media.plex) el("plexQuality").value = media.quality;
+    const item = playlist[selected];
+    el("title").textContent = (item && item.key === media.roomKey && itemTitle(item)) || displayTitle(media.title) || media.name;
+    el("title").title = media.name;
+    el("usingSource").textContent = media.youtube ? "YouTube · Use the gear for quality and audio. Use Sorotte for room playback." :
         media.plex ? (media.transcoding ? "Plex · Converting" : "Plex") : media.folder ? "Local · " + media.folder : "Local file";
     el("status").textContent = "Opening video…";
     // Reopening the same decoder after EOF does not withdraw its file.
@@ -430,6 +472,7 @@ function openMedia(media, { replay = false } = {}) {
         send(call("publish"));
     }
     player.open(media);
+    if (media.title && !media.youtube) showPlaylist();
     el("mute").textContent = player.sound.muted ? "Unmute" : "Mute";
     setControls();
 }
@@ -447,6 +490,7 @@ function clearMedia(warning) {
     el("empty").hidden = false;
     showTransport(false);
     el("sourceBar").hidden = true;
+    el("title").removeAttribute("title");
     describeSelection();
     el("status").textContent = "";
     setControls();
@@ -522,9 +566,18 @@ function mediaEvents() {
             el("tracks").hidden = true;
             el("seekOptions").hidden = true;
         },
+        preference: key => preferences[key],
+        remember: (key, code) => savePreferences({ [key]: code }),
         title(media, text) {
-            youtubeTitles.set(media.youtube, text);
-            el("title").textContent = text;
+            const title = displayTitle(text);
+            if (!title || player.selection !== media) return;
+            if (media.youtube) youtubeTitles.set(media.youtube, title);
+            else {
+                media.title = title;
+                const copy = copies.get(media.roomKey);
+                if (copy && (media.file ? copy.file === media.file : copy.url === media.url)) copy.title = title;
+            }
+            el("title").textContent = title;
             showPlaylist();
         },
         loaded(media, video) {
@@ -550,8 +603,13 @@ function mediaEvents() {
         blocked(value) { el("resume").hidden = !value; },
         recovery(state) {
             el("localRecovery").hidden = !state;
-            el("rejoinPlayback").hidden = state !== "ready";
+            const button = el("rejoinPlayback");
+            button.hidden = state !== "ready" && state !== "reload";
+            button.dataset.reload = String(state === "reload");
+            button.textContent = state === "reload" ? "Reload video" : "Sync my player";
+            button.disabled = state === "reload" ? !connected() : !hasPlaybackSource() || preparing;
             el("recoveryStatus").textContent = {
+                reload: "Still buffering on this device.",
                 ready: "Your player is out of sync.",
                 seeking: "Syncing your player…",
                 unseekable: "Out of sync. Wait for seeking to become available or change your copy.",
@@ -880,7 +938,7 @@ function describeSelection() {
     const item = playlist[selected];
     if (remote) {
         el("title").textContent = "Room remote";
-        el("waiting").textContent = item?.name || [...members.values()].find(m => m.file)?.file.name || "Waiting for a player";
+        el("waiting").textContent = (item && itemTitle(item)) || item?.name || [...members.values()].find(m => m.file)?.file.name || "Waiting for a player";
         el("sourceHint").textContent = canControl ? "Control playback on devices in this room. This tab won’t play media." :
             "Open Rooms to become a controller.";
         showTransport(true);
@@ -921,10 +979,11 @@ function showPlaylist() {
     describeSelection();
     for (const [index, item] of playlist.entries()) {
         const row = document.createElement("li");
-        const title = youtubeTitles.get(item.youtube);
-        const label = title ? title + " · YouTube" : item.name + (item.plex ? " · Plex" : "");
+        const title = itemTitle(item);
+        const label = (title || item.name) + (title && item.youtube ? " · YouTube" : item.plex ? " · Plex" : "");
         const button = textNode("button", (index + 1) + ". " + label);
         button.setAttribute("aria-current", String(index === selected));
+        if (title) button.title = item.name;
         button.onclick = () => {
             if (index !== selected) selectItem(index);
             else if (remote) return;
@@ -954,7 +1013,7 @@ function showEditor() {
     for (const [index, item] of playlist.entries()) {
         const row = document.createElement("li");
         row.setAttribute("aria-current", String(index === selected));
-        const name = youtubeTitles.get(item.youtube) || item.name;
+        const name = itemTitle(item) || item.name;
         row.append(textNode("span", (index + 1) + ". " + name));
         for (const [label, direction] of [["↑", -1], ["↓", 1], ["Remove", 0]]) {
             const button = textNode("button", label);
@@ -1526,6 +1585,13 @@ for (const [id, action] of [["file", useCopies], ["moreFiles", addToRoom]]) {
     };
 }
 for (const button of document.querySelectorAll(".plex")) button.onclick = openPlex;
+el("plexQuality").replaceChildren(...Array.from(el("quality").options, option => option.cloneNode(true)));
+el("plexQuality").onchange = () => {
+    const media = player.selection;
+    if (!media?.plex || !connected()) return;
+    const quality = el("plexQuality").value;
+    openMedia({ ...media, quality, transcoding: ["720", "1080"].includes(quality) }, { replay: true });
+};
 el("trackOptions").onclick = () => {
     const button = el("trackOptions");
     button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
@@ -1533,7 +1599,7 @@ el("trackOptions").onclick = () => {
 el("enableSound").onclick = () => player.sound.enable();
 el("resume").onclick = () => { player.sound.enable(); player.enable(); };
 el("rejoinPlayback").onclick = () => {
-    if (connected() && !preparing && !resumeCopy) player.rejoin();
+    if (connected() && ((!preparing && !resumeCopy) || el("rejoinPlayback").dataset.reload === "true")) player.rejoin();
 };
 el("toggle").onclick = () => toggle();
 el("stayPaused").onclick = () => toggle(true);
@@ -1613,6 +1679,7 @@ el("volume").oninput = event => {
 const stage = el("stage");
 function showTransport(visible) {
     el("transport").hidden = !visible;
+    if (!visible) theater(false);
     const ready = el("ready");
     if (visible && ready.parentElement === el("roomActions")) el("toggle").after(ready);
     if (!visible && ready.parentElement !== el("roomActions")) el("invite").before(ready);
@@ -1621,10 +1688,21 @@ function showTransport(visible) {
 function theater(enabled) {
     el("session").classList.toggle("theater", enabled);
     el("theater").setAttribute("aria-pressed", String(enabled));
+    const pinned = enabled && preferences.theaterSidebar === true;
+    el("session").classList.toggle("pinned", pinned);
+    el("sideView").setAttribute("aria-pressed", String(pinned));
+    const label = pinned ? "Move sidebar below the video" : "Keep sidebar beside the video";
+    el("sideView").setAttribute("aria-label", label);
+    el("sideView").title = label;
 }
+el("sideView").onclick = () => {
+    savePreferences({ theaterSidebar: !el("session").classList.contains("pinned") });
+    theater(true);
+    stage.scrollIntoView({ block: "start" });
+};
 el("theater").onclick = () => {
     theater(!el("session").classList.contains("theater"));
-    if (el("session").classList.contains("theater")) stage.scrollIntoView({ block: "center" });
+    if (el("session").classList.contains("theater")) stage.scrollIntoView({ block: "start" });
     else el("session").scrollIntoView({ block: "start" });
 };
 

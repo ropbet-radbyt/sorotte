@@ -304,7 +304,7 @@ export function createLibrary(changed, stop) {
         const url = new URL(part.path, origin);
         if (url.origin !== origin || !url.pathname.startsWith("/library/parts/")) throw Error("Invalid part");
         url.searchParams.set("X-Plex-Token", server.token);
-        return { name: part.name || name || "Video", size: part.size, duration: part.duration,
+        return { name: part.name || name || "Video", title: part.title, size: part.size, duration: part.duration,
             url: url.href, client, mediaIndex: part.mediaIndex, plex: { machine: server.machine, key: String(key) } };
     }
 

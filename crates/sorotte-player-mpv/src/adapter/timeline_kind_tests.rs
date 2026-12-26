@@ -49,6 +49,40 @@ fn observe_ytdl_is_live(adapter: &mut MpvAdapter, data: Value) {
     }));
 }
 
+#[test]
+fn media_title_is_local_bounded_and_bound_to_the_observed_load() {
+    let mut player = loaded_adapter("https://www.youtube.com/watch?v=abcDEF12_3-", Some(80.0));
+    let generation = PlayerMediaGeneration::new(41);
+    let observe = |player: &mut MpvAdapter, title: Value| {
+        player.handle_ipc_event(&json!({
+            "event": MPV_EVENT_PROPERTY_CHANGE, "name": MPV_PROPERTY_MEDIA_TITLE, "data": title
+        }));
+    };
+    for raw in [
+        "",
+        "/private/movie",
+        "C:/video.mkv",
+        r"C:\video.mkv",
+        r"\\server\movie",
+        "movie?X-Plex-Token=hidden",
+        "https://cdn.example/private",
+    ] {
+        observe(&mut player, json!(raw));
+        assert_eq!(player.media_title(generation), None);
+    }
+    observe(&mut player, json!("  Episode\nOne  "));
+    assert_eq!(player.media_title(generation), Some("Episode One"));
+    assert_eq!(player.media_title(PlayerMediaGeneration::new(42)), None);
+    assert_eq!(
+        player.current_path(),
+        Some("https://www.youtube.com/watch?v=abcDEF12_3-")
+    );
+    observe(&mut player, json!("あ".repeat(400)));
+    assert_eq!(player.media_title(generation).unwrap().chars().count(), 256);
+    player.reset_timeline_metadata();
+    assert_eq!(player.media_title(generation), None);
+}
+
 fn observe_full_metadata(adapter: &mut MpvAdapter, data: Value) {
     adapter.handle_ipc_event(&json!({
         "event": MPV_EVENT_PROPERTY_CHANGE,

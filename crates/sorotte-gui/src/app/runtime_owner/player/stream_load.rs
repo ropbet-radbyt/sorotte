@@ -33,6 +33,13 @@ impl GuiPersistedConfigRuntimeOwner {
     }
 
     fn media_title_for_opened_path(path: &str) -> String {
+        // Clear the previous override so mpv can use container or YouTube
+        // metadata. Other URLs still need a credential-free window title.
+        if !browser_is_url(path)
+            || sorotte_client_core::YoutubeVideo::from_playlist_url(path).is_some()
+        {
+            return String::new();
+        }
         let placeholder = Self::placeholder_local_file_for_path(path);
         Self::normalized_forced_media_title(&redact_plex_token(&placeholder.name))
             .unwrap_or_else(|| "Media".to_owned())
@@ -76,9 +83,7 @@ impl GuiPersistedConfigRuntimeOwner {
     }
 
     fn set_attached_player_forced_media_title(&mut self, title: &str) {
-        let Some(title) = Self::normalized_forced_media_title(title) else {
-            return;
-        };
+        let title = Self::normalized_forced_media_title(title).unwrap_or_default();
         let Some(player) = self.player.as_mut() else {
             return;
         };

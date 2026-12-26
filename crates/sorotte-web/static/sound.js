@@ -9,10 +9,10 @@ function native(video, codec) {
     return video.canPlayType('audio/mp4; codecs="' + codec + '"') !== "";
 }
 
-export function createSound(report) {
+export function createSound(report, events) {
     let video, input, context, gain, sink, clock, label;
     let muted = false, volume = 1, selection = 0;
-    const tracks = createTracks();
+    const tracks = createTracks(events);
     const queued = new Set();
 
     function levels() {
@@ -110,6 +110,11 @@ export function createSound(report) {
         });
         input = new mb.Input({ source, formats: [mb.MATROSKA, mb.MP4] });
         const active = input;
+        // Read from the existing demuxer, independently of audio selection.
+        // Never let a delayed response relabel another playlist entry.
+        if (!copy.title) active.getMetadataTags().then(tags => {
+            if (video === current && active === input) events.title(copy, tags.title);
+        }).catch(() => {});
         const primary = await active.getPrimaryAudioTrack();
         const audio = await active.getAudioTracks();
         const entries = await Promise.all(audio.map(async track => {

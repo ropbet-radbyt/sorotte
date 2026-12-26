@@ -2,11 +2,11 @@ import { matroska } from "./matroska.js";
 import { mediaScript } from "./core.js";
 
 const el = id => document.getElementById(id);
-function remember(key, value) {
-    try { localStorage.setItem("sorotte." + key, value); } catch { /* Tab only. */ }
-}
-function preference(key) {
-    try { return localStorage.getItem("sorotte." + key); } catch { return null; }
+// MKV and Plex often use ISO 639-2 codes while the browser uses BCP 47.
+export function languageCode(tag) {
+    if (!tag || tag === "und") return "";
+    try { return new Intl.Locale(tag.replaceAll("_", "-")).language; }
+    catch { return ""; }
 }
 function seconds(text) {
     return text.trim().replace(",", ".").split(":").reduce((n, p) => n * 60 + Number(p), 0);
@@ -181,7 +181,7 @@ function styled(video, entry) {
     };
 }
 
-export function createTracks() {
+export function createTracks({ preference, remember }) {
     const audio = el("audioTrack"), subtitles = el("subtitleTrack");
     let video, controller, selected, defaultAudio, style, picker;
     function close() {
@@ -252,7 +252,7 @@ export function createTracks() {
             select();
             captions.active = selected?.source;
             captions.off = !selected;
-            if (!selected || selected.language) remember("subtitleLanguage", selected?.language || "");
+            if (!selected || languageCode(selected.language)) remember("subtitleLanguage", languageCode(selected?.language));
         };
         function attachExternal(source) {
             const { label, sup, text, ass } = source;
@@ -284,7 +284,7 @@ export function createTracks() {
             append(entry);
             if (selected || captions.off) return;
             const matches = captions.active ? captions.active === source :
-                entry.language && entry.language === preference("subtitleLanguage");
+                languageCode(entry.language) && languageCode(entry.language) === preference("subtitleLanguage");
             if (matches) {
                 subtitles.value = String(options.length);
                 select();
@@ -358,13 +358,14 @@ export function createTracks() {
             audio.replaceChildren(...entries.map((entry, index) =>
                 new Option(entry.label || "Track " + (index + 1), String(index))));
             const language = preference("audioLanguage");
-            const preferred = entries.findIndex(entry => language && entry.language === language);
+            const preferred = entries.findIndex(entry => language && languageCode(entry.language) === language);
             const fallback = preferred >= 0 ? preferred : initial;
             audio.selectedIndex = entries[copy.audioIndex] ? copy.audioIndex : fallback;
             audio.disabled = entries.length < 2;
             audio.onchange = () => {
                 copy.audioIndex = audio.selectedIndex;
-                remember("audioLanguage", entries[audio.selectedIndex].language || "");
+                const language = languageCode(entries[audio.selectedIndex].language);
+                if (language) remember("audioLanguage", language);
                 choose(audio.selectedIndex);
             };
             choose(audio.selectedIndex);

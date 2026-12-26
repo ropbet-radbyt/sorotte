@@ -29,7 +29,11 @@ impl SorotteGuiShellAppState {
                 .iter()
                 .enumerate()
                 .map(|(index, row)| {
-                    let display_label = shared_playlist_display_label(&row.label);
+                    let display_label = row
+                        .source_state
+                        .media_title
+                        .clone()
+                        .unwrap_or_else(|| shared_playlist_display_label(&row.label));
                     let remove_button = GuiWidgetNode::leaf(
                         format!("main-window:playlist:{index}:remove"),
                         "Remove",
@@ -569,10 +573,11 @@ fn shared_playlist_display_label(entry: &str) -> String {
     let Ok(uri) = sorotte_plex::parse_plex_playlist_uri(trimmed) else {
         return sorotte_plex::redact_plex_token(entry);
     };
-    uri.file_name
+    uri.title
         .as_deref()
         .and_then(non_empty_display_text)
-        .or_else(|| uri.title.as_deref().and_then(non_empty_display_text))
+        .or_else(|| uri.file_name.as_deref().and_then(non_empty_display_text))
+        .map(|label| sorotte_plex::redact_plex_token(&label))
         .unwrap_or_else(|| sorotte_plex::redact_plex_token(trimmed))
 }
 

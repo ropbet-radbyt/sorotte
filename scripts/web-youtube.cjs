@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 
 function installPlayer(attempt) {
     class Player {
-        constructor(element, { videoId, events }) {
+        constructor(element, { videoId, events, playerVars }) {
+            window.playerVars = playerVars;
             this.id = videoId;
             this.element = document.getElementById(element);
             this.element.title = "Sample " + videoId;
@@ -127,13 +128,18 @@ async function browserFixture(url, newPage, until) {
     await rewind.locator("#position").fill("0");
     await until("rewind a blocked YouTube cue to zero", async () =>
         (await rewind.innerText("#clock")).startsWith("00:00") && await rewind.innerText("#status") === "Paused", 3000);
-    // The room can advance between the play request and the iframe command.
-    const requested = performance.now();
+    // The playing clock includes network delay compensation. Its position
+    // can exceed the wall time since Play, even after an exact rewind.
+    const roomPosition = () => rewind.evaluate(async () => {
+        const core = await (await import("/core.js")).loadCore();
+        return core.room_position(performance.now() / 1000);
+    });
+    assert.equal(await roomPosition(), 0, "the paused room must rewind to zero");
     await rewind.click("#toggle");
     await wrapper.waitForFunction(() => window.startPositions.length > 1);
     const start = await wrapper.evaluate(() => window.startPositions[1]);
-    const elapsed = (performance.now() - requested) / 1000;
-    assert(start >= 0 && start <= elapsed && start < 3, `retry started at ${start}s after ${elapsed}s`);
+    const room = await roomPosition();
+    assert(start >= 0 && start <= room && start < 3, `retry started at ${start}s with room at ${room}s`);
     await until("play from the start after a blocked cue", async () =>
         await rewind.innerText("#status") === "Playing" && await position(rewind) < 3, 4000);
     await rewind.close();
@@ -208,6 +214,10 @@ async function youtubeFixture(page, desktop, command, until, record) {
     await page.locator("#title").getByText("Sample FixtureOne1").waitFor();
     const wrapper = page.frames().find(frame => new URL(frame.url()).hostname === "sorotte-player.localhost");
     assert(wrapper);
+    assert.deepEqual(await wrapper.evaluate(() => {
+        const { controls, hl, cc_lang_pref, cc_load_policy } = window.playerVars;
+        return [controls, hl, cc_lang_pref, cc_load_policy];
+    }), [1, "en", "en", 1]);
     assert.equal(await wrapper.evaluate(() => {
         try { return !!parent.document; } catch { return false; }
     }), false);

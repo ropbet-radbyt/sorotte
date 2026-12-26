@@ -1141,11 +1141,13 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             assert.equal(staleRequests.length, 1, "retry the working origin first for subsequent requests");
         }
         assert(lookups.some(q => q.file === name && q.type === "4"));
+        assert.equal(await guest.innerText("#title"), "Episode 22");
+        assert(!sent.some(frame => frame.includes("Episode 22")));
         if (legacy) {
             assert(lookups.some(q => q.size === String(bytes.length)));
-            assert.equal(await guest.innerText("#title"), "S01E02 [987].webm");
+            assert.equal(await guest.getAttribute("#title", "title"), "S01E02 [987].webm");
         } else {
-            assert.equal(await guest.innerText("#title"), name);
+            assert.equal(await guest.getAttribute("#title", "title"), name);
             await until("Plex joined at room time", () => guest.evaluate(() => document.querySelector("video").currentTime > 9));
             assert.equal(await host.locator("#items button").count(), 1);
             await guest.click("#toggle");
@@ -1263,7 +1265,7 @@ async function plexFixture(url, tcp) {
                         })),
                     } });
                     if (u.pathname === "/library/metadata/321") return respond({ MediaContainer: { Metadata: [
-                        { Media: [{ Part: [{ file: "/private/Example.webm", key: "/library/parts/2/stream.webm", size }] }] }] } });
+                        { title: "Named movie", Media: [{ Part: [{ file: "/private/Example.webm", key: "/library/parts/2/stream.webm", size }] }] }] } });
                     if (u.pathname === "/library/metadata/456") return respond({ MediaContainer: { Metadata: [
                         { Media: [{ Part: [{ file: "/private/Sequel.webm", key: "/library/parts/3/stream.webm", size }] }] }] } });
                 }
@@ -1281,6 +1283,30 @@ async function plexFixture(url, tcp) {
         await page.waitForSelector("#toggle:enabled");
         await page.waitForFunction(() => document.querySelector("#people").textContent.includes("Example.webm"));
         assert(!sent.some(frame => frame.includes("playlistChange")));
+        // A seek outside the buffered range may never emit seeked, canplay
+        // or error. Keep the browser's first Plex decoder wedged until it
+        // is replaced. The paused room must stay at the requested position.
+        await page.evaluate(() => {
+            const v = document.querySelector("#video");
+            window.firstDecoder = v;
+            v.addEventListener("seeking", () => {
+                Object.defineProperties(v, {
+                    seeking: { value: true }, readyState: { value: 1 },
+                    buffered: { value: { length: 0 } },
+                });
+                v.dispatchEvent(new Event("waiting"));
+            }, { once: true });
+        });
+        await page.click("#ahead");
+        await page.waitForFunction(() => window.firstDecoder.currentTime > 9);
+        await page.waitForFunction(() => {
+            const v = document.querySelector("#video");
+            return v !== window.firstDecoder && v.paused && !v.seeking && v.readyState >= 2 &&
+                Math.abs(v.currentTime - 10) < 0.4;
+        }, null, { timeout: 15500 });
+        await page.waitForSelector("#localRecovery", { state: "hidden" });
+        await page.click("#back");
+        await page.waitForFunction(() => document.querySelector("#video").currentTime < 0.4);
         send({ Set: { playlistChange: { files: [] }, playlistIndex: { index: null } } });
         await page.waitForSelector("#playlist", { state: "hidden" });
         await page.waitForSelector("#video", { state: "hidden" });
@@ -1317,7 +1343,9 @@ async function plexFixture(url, tcp) {
         await until("append Plex to mixed playlist", () => shared.files.length === 3);
         assert.equal(shared.sorottePlexPlaylistUris[0], reference);
         assert.match(shared.sorottePlexPlaylistUris[2], /^plex:\/\/unitserver\/metadata\/456\?/);
-        assert.equal(await page.innerText("#title"), "Example.webm");
+        assert.equal(await page.innerText("#title"), "Named movie");
+        assert.equal(await page.getAttribute("#title", "title"), "Example.webm");
+        assert(!sent.some(frame => frame.includes("Named movie")));
         const late = await newPage();
         late.setDefaultTimeout(8500);
         const guestFrames = [], guestRequests = [];
@@ -1371,6 +1399,47 @@ async function plexFixture(url, tcp) {
         assert(!/playlistChange|playlistIndex|Unrelated|Private folder|account-secret|server-secret|plex\.direct/.test(guestFrames.join("")));
         console.log("A late join matched Plex to a nested local folder at room time, followed a local row, then fell back to Plex.");
         await late.close();
+        // Use a deterministic HLS adapter to exercise Plex's session
+        // lifecycle without a personal server or proprietary video codec.
+        const conversions = [], stops = [];
+        await page.route("**/hls.js", route => route.fulfill({ contentType: "application/javascript", body: `
+            window.Hls = class {
+                static isSupported() { return true; }
+                static Events = { ERROR: "error" };
+                on() {}
+                loadSource(url) { this.url = url; }
+                attachMedia(v) { v.src = window.convertedClip; }
+                destroy() {}
+            };` }));
+        await page.evaluate(b64 => {
+            const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+            window.convertedClip = URL.createObjectURL(new Blob([bytes], {type:"video/webm"}));
+        }, fs.readFileSync(video).toString("base64"));
+        await page.route(server + "/video/:/transcode/universal/**", route => {
+            const address = new URL(route.request().url());
+            const sessions = address.pathname.endsWith("/stop") ? stops : conversions;
+            sessions.push(address.searchParams.get("session"));
+            return route.fulfill({headers:{"Access-Control-Allow-Origin":"*"},json:{MediaContainer:{generalDecisionCode:1000}}});
+        });
+        await page.selectOption("#plexQuality", "720");
+        await page.waitForFunction(() => document.querySelector("#video").src.startsWith("blob:") &&
+            !document.querySelector("#toggle").disabled);
+        await page.click("#toggle");
+        await page.waitForFunction(() => document.querySelector("#video").currentTime > 0.5);
+        await page.evaluate(() => {
+            const v = window.frozenDecoder = document.querySelector("#video");
+            const frozen = v.currentTime;
+            Object.defineProperty(v, "currentTime", { get: () => frozen, set() {} });
+        });
+        await page.waitForFunction(() => {
+            const v = document.querySelector("#video");
+            return v !== window.frozenDecoder && !v.paused && v.currentTime > 6;
+        }, null, {timeout:17000});
+        await page.click("#toggle");
+        await page.waitForFunction(() => document.querySelector("#video").paused);
+        assert.equal(new Set(conversions).size, 2);
+        assert.deepEqual(stops, [conversions[0]]);
+        console.log("Plex conversion recovered at the moving room clock with a fresh session.");
         await page.click("#sourceBar .plex");
         await page.click("#unlink");
         await page.waitForSelector("#video", { state: "hidden" });
@@ -1451,7 +1520,8 @@ async function trackFixture(url) {
         "-c:v","copy","-c:a","eac3","-ac","2","-metadata:s:a:0","language=jpn","-metadata:s:a:1","language=eng",
         "-metadata:s:a:2","language=eng","-metadata:s:a:2","title=Commentary",
         "-metadata:s:s:0","language=eng","-metadata:s:s:1","language=eng","-metadata:s:s:1","title=SDH",
-        "-c:s","srt",file], { windowsHide: true });
+        "-disposition:a:0","0","-disposition:a:1","default",
+        "-metadata","title=The Clockmaker","-c:s","srt",file], { windowsHide: true });
     const page = await newPage(), sent = [];
     await watchAudio(page);
     page.setDefaultTimeout(7000);
@@ -1461,8 +1531,13 @@ async function trackFixture(url) {
     await page.waitForSelector("#session");
     await page.setInputFiles("#file", file);
     await page.waitForSelector("#audioTrack:enabled");
-    await page.selectOption("#audioTrack", "1");
     await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length > 1);
+    assert.equal(await page.inputValue("#subtitleTrack"), "1", "English subtitles are on by default");
+    assert.equal(await page.inputValue("#audioTrack"), "0");
+    await page.locator("#title").getByText("The Clockmaker").waitFor();
+    assert.equal(await page.getAttribute("#title", "title"), "tracks.mkv");
+    assert(!sent.some(frame => frame.includes("The Clockmaker")));
+    await page.selectOption("#audioTrack", "1");
     await page.selectOption("#subtitleTrack", "1");
     const showing = () => page.evaluate(() => Array.from(document.querySelector("video").textTracks)
         .filter(t => t.mode === "showing" && t.cues?.[0]?.text === "Private subtitles").length);
@@ -1549,7 +1624,7 @@ async function trackFixture(url) {
     await page.selectOption("#audioTrack", "2");
     await page.waitForFunction(() => /couldn.t decode/i.test(document.querySelector("#audioStatus").textContent));
     assert.deepEqual([audioErrors, await page.inputValue("#audioTrack"), await page.locator("video").evaluate(v => v.muted)],
-        [[], "0", false], "audio fallback should release the decoder and show the actual track");
+        [[], "1", false], "audio fallback should release the decoder and show the file's default English track");
     await page.selectOption("#audioTrack", "1");
     await page.waitForFunction(() => Math.abs(window.tone() - 880) < 25);
     // A one-object PGS display set followed by a clear frame.
@@ -1801,6 +1876,18 @@ async function checkGuestRecovery(host, guest) {
     await guest.screenshot({ path: path.join(output, "viewer-offset-hold.png") });
     await guest.waitForFunction(() => document.querySelector("video").currentTime > 0.25);
     assert(await guest.isHidden("#localRecovery") && await guest.isDisabled("#position"));
+    // A locked viewer must be able to replace a wedged local decoder,
+    // even while seeking is unavailable. Only the local player changes.
+    await guest.evaluate(() => {
+        const v = window.wedged = document.querySelector("#video");
+        Object.defineProperties(v, { seeking: {value:true}, readyState: {value:1} });
+    });
+    await guest.getByRole("button", { name:"Reload video" }).click();
+    await guest.waitForFunction(() => {
+        const v = document.querySelector("#video");
+        return v !== window.wedged && !v.paused && !v.seeking && v.currentTime > 1;
+    });
+    assert(await guest.isDisabled("#position") && await guest.isDisabled("#toggle"));
     assert.deepEqual(controls, [], "rejoining must never send room playback commands");
 }
 
@@ -1818,6 +1905,19 @@ async function viewingFixture(url) {
         await page.click("#theater");
         assert(await width() > normal && !await page.evaluate(() => !!document.fullscreenElement));
         await page.screenshot({ path: path.join(output, "theater.png") });
+        assert(await page.isHidden("#roomTitle") && await page.isHidden("#invite"));
+        await page.click("#sideView");
+        assert(await width() > normal);
+        assert.deepEqual(await page.locator("aside .section-title").evaluateAll(nodes =>
+            nodes.map(n => (n.querySelector("h2") || n).textContent)), ["Chat", "In the room", "Room playlist"]);
+        const sidebar = await page.locator("aside").boundingBox();
+        const stage = await page.locator("#stage").boundingBox();
+        assert(sidebar.x >= stage.x + stage.width && Math.abs(sidebar.y - stage.y) < 2);
+        await page.screenshot({ path: path.join(output, "pinned.png") });
+        await page.click("#theater");
+        assert(await page.isVisible("#invite") && await page.isVisible("#roomTitle"));
+        await page.click("#theater");
+        assert.equal(await page.getAttribute("#sideView","aria-pressed"), "true");
         await page.click("#full");
         await page.waitForSelector("#stage:fullscreen.idle");
         await page.mouse.move(600, 230);
@@ -1831,6 +1931,20 @@ async function viewingFixture(url) {
         assert.equal(await page.getAttribute("#theater", "aria-pressed"), "true");
         await page.click("#theater");
         assert.equal(await width(), normal);
+        await page.click("#settingsButton");
+        const settings = await page.locator("#settings").boundingBox();
+        assert(settings.width > 980 && settings.width <= 1280);
+        assert.equal(await page.inputValue("#audioLanguage"), "ja");
+        assert.equal(await page.inputValue("#subtitleLanguage"), "en");
+        assert.equal(await page.inputValue("#youtubeLanguage"), "en");
+        assert.equal(await page.inputValue("#youtubeCaptions"), "en");
+        await page.screenshot({ path: path.join(output, "settings.png") });
+        await page.selectOption("#youtubeCaptions", "");
+        await page.click("#preferences .primary");
+        await page.click("#settingsButton");
+        assert.equal(await page.inputValue("#youtubeCaptions"), "");
+        assert.equal(await page.inputValue("#subtitleLanguage"), "en");
+        await page.click("#closeSettings");
         await page.click("#leave");
         await page.goto(url + "/#room=Invite");
         await page.reload();

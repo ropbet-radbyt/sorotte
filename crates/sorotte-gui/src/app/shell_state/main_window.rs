@@ -167,6 +167,8 @@ pub(in crate::app) struct GuiPlaylistSourceState {
     /// the row. Resolution updates this without changing `policy`.
     pub(in crate::app) current_provider_id: GuiMediaSourceProviderId,
     pub(in crate::app) current_label: String,
+    /// Display only. Never use as a source or playlist key.
+    pub(in crate::app) media_title: Option<String>,
     pub(in crate::app) policy: GuiPlaylistSourcePolicy,
     pub(in crate::app) selection_origin: GuiPlaylistSourceSelectionOrigin,
     pub(in crate::app) status: GuiPlaylistSourceStatus,
@@ -181,6 +183,7 @@ impl PartialEq for GuiPlaylistSourceState {
             && self.resolved_provider_id == other.resolved_provider_id
             && self.current_provider_id == other.current_provider_id
             && self.current_label == other.current_label
+            && self.media_title == other.media_title
             && self.policy == other.policy
             && self.selection_origin == other.selection_origin
             && self.status == other.status
@@ -326,6 +329,7 @@ impl GuiPlaylistSourceState {
             resolved_provider_id: None,
             current_provider_id: provider_id.clone(),
             current_label,
+            media_title: None,
             policy,
             selection_origin,
             status: GuiPlaylistSourceStatus::Available,
@@ -350,6 +354,7 @@ impl GuiPlaylistSourceState {
 
     pub(in crate::app) fn clear_resolved_provider(&mut self) {
         self.resolved_provider_id = None;
+        self.media_title = None;
         if self.policy == GuiPlaylistSourcePolicy::Automatic {
             self.current_label = "Automatic".to_owned();
             for option in &mut self.options {

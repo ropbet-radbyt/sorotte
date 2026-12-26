@@ -84,7 +84,8 @@ async function loaded(page, target, source) {
     await page.waitForSelector('#items button[aria-current="true"]');
     await page.waitForSelector("#toggle:enabled");
     requireTrue(await page.locator("#items button").count() === 1);
-    requireTrue(await page.innerText("#title") === (source === "Plex" ? target.match?.name : target.name));
+    requireTrue(await page.getAttribute("#title", "title") === (source === "Plex" ? target.match?.name : target.name));
+    requireTrue(Boolean((await page.innerText("#title")).trim()));
     requireTrue((await page.innerText("#usingSource")).startsWith(source));
     if (source === "Plex" && target.convert) requireTrue((await page.innerText("#usingSource")).includes("Converting"));
     await ready(page);

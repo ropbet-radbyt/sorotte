@@ -87,6 +87,28 @@ fn loaded_network_vod(position_seconds: f64, duration_seconds: f64) -> MpvAdapte
 }
 
 #[test]
+fn youtube_audio_preference_only_applies_to_managed_youtube_loads_and_retries() {
+    let mut adapter = loaded_network_vod(12.5, 635.0);
+    let url = "https://www.youtube.com/watch?v=abcDEF12_3-";
+    assert!(!adapter.network_load_options(url).contains_key("alang"));
+    adapter.set_youtube_audio_default(true);
+    assert_eq!(adapter.network_load_options(url)["alang"], "en");
+    assert!(
+        !adapter
+            .network_load_options("https://plex.example/file")
+            .contains_key("alang")
+    );
+    let reload = adapter.interrupted_network_stream_recovery_load_command(
+        url,
+        12.5,
+        stream_recovery::NetworkReload::Interrupted,
+    );
+    assert_eq!(reload[4]["alang"], "en");
+    adapter.set_youtube_audio_default(false);
+    assert!(!adapter.network_load_options(url).contains_key("alang"));
+}
+
+#[test]
 fn youtube_recovery_keeps_the_resume_target_and_checks_the_new_stream() {
     let mut adapter = loaded_network_vod(12.5, 635.0);
     adapter.configure_network_media_options([("ytdl-format", "best"), ("cache-secs", "30")]);

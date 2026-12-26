@@ -114,13 +114,15 @@ The isolated local preview uses plain TCP. Keep that connection on a trusted tes
 
 Once a video opens, **Ready** sits beside **Play** so you can change readiness in fullscreen too. Before choosing a video, look beside **Copy invite link**.
 
-**Theater mode** widens the player to the window and puts the playlist, people and chat below it. Use the same button to return. Going fullscreen and back keeps your previous layout.
+**Theater mode** widens the player and hides the room name and invite button. On desktop, use the sidebar button beside Theater mode to keep Chat, In the room and Room playlist on the right. Press it again to move them below the video. This choice is saved in the browser. Leaving fullscreen restores the previous layout.
+
+The player and playlist prefer the title from YouTube, Plex or the file’s embedded tags. Hover over the title to see the original name. Local titles stay in this browser. File matching and room messages still use the original identity and privacy settings.
 
 Fullscreen controls fade after 2.5 seconds of inactivity. Move the pointer to the bottom edge, tap the picture or use Tab to reveal them. A tap on a local or Plex video changes control visibility without starting or pausing the room. YouTube handles taps inside its own frame. Use the strip beneath it for room controls. If a mobile browser can't put the player into system fullscreen, it fills the tab.
 
 ## Using a phone
 
-Join with a name and room. In portrait, switch between **Playlist**, **People** and **Chat** below the player. Chat shows unread messages when another panel is open. In landscape on wide phones the panels sit beside the video. Track selection and settings can scroll independently of the player. If a mobile browser blocks playback, tap **Enable playback**. You can use Plex without granting access to any folders.
+Join with a name and room. In portrait, switch between **Chat**, **People** and **Playlist** below the player. Chat shows unread messages when another panel is open. In landscape on wide phones the panels sit beside the video. Track selection and settings can scroll independently of the player. If a mobile browser blocks playback, tap **Enable playback**. You can use Plex without granting access to any folders.
 
 Enter `/help` in chat for local commands. When the server disables chat, the input still accepts commands such as `/list` and `/offset`. The web client uses the desktop command parser. Commands that need desktop features stay local and return an explanation.
 
@@ -142,7 +144,11 @@ The browser remembers volume, mute and preferred track languages. If **Rejoin th
 
 If **Your player is out of sync** appears, choose **Sync my player** to jump to the room’s current position with your personal offset. This works even when the room’s seek controls are locked. Only your player moves, so you may skip some video. If your copy can’t seek yet, wait for the button to appear or choose **Change my copy**.
 
+If a seek hangs or the browser stops advancing during playback, **Reload video** becomes available after three seconds. After eight seconds Sorotte automatically tries a fresh decoder once and follows the current room time, even if the room was paused when you sought. A Plex conversion gets a fresh session. If playback still cannot advance, you can retry locally without reloading the page or asking a controller to seek.
+
 ## Audio and subtitles
+
+In **Settings → Languages**, choose a preferred audio and subtitle language for files and Plex originals. The defaults are Japanese audio and English subtitles. If the preferred tracks are missing, the browser keeps the file’s default audio and leaves captions off. Choose **Off** to disable automatic subtitle selection. An explicit choice for an open copy takes priority on replay.
 
 Use the selectors below a local or Plex video to switch tracks for your player. Choices stay local. Audio selection depends on browser or bundled decoder support. Matroska, WebM and MP4 tracks are inspected in the tab. Some Plex servers may block the extra range reads. A decoder failure falls back to browser audio.
 
@@ -165,6 +171,8 @@ Both clients recognize watch, youtu.be, Shorts and embed links using the same Ru
 Desktop mpv follows the room's timing even if a YouTube URL contains its own start or end time. When the desktop player uses adaptive formats, it can skip extra manifest requests on the first attempt. If that attempt cannot open the video, it retries with normal extraction and format checks. It can also retry if the first frame stalls for eight seconds without cache progress or an unopened track immediately reports the end of the video. A failed track's final position stays out of the room clock. Startup recovery allows at most two retries.
 
 On the web, selecting a video connects each viewer directly to [YouTube’s embedded player](https://developers.google.com/youtube/iframe_api_reference). The local preview loads it on a separate loopback origin, `http://sorotte-player.localhost:8090`, to keep third-party scripts separate from saved folder and Plex access. Keep opening Sorotte at [the usual address](http://127.0.0.1:8090/).
+
+Open the YouTube gear menu inside the video to choose quality or a different audio track when available. Use Sorotte’s buttons below the player to control playback for the room. **Settings → Languages** requests English captions by default, separately from file preferences. The player language controls YouTube’s interface. YouTube determines the available audio tracks.
 
 When you seek back beyond the desktop player’s cache, mpv may show the requested time without loading any frames. If that seek is still stuck after two seconds, Sorotte can reopen the same YouTube video once at the requested time. mpv can reuse the streams it already resolved until 15 seconds before the first media URL expires. If an expiry is missing or too close, Sorotte asks yt-dlp for fresh streams on the next recovery. Expiry alone never interrupts playback. Other viewers keep playing. With Balanced recovery, the desktop can jump to the current room time once it is safely buffered.
 
@@ -209,7 +217,7 @@ When a server advertises multiple addresses, library searches give the preferred
 
 **Browse Plex** opens a sign-in flow using Plex's PIN service. After authorizing in the other tab, choose a server, then search for a movie, show or episode. For lists longer than 100 titles, use **Next page** and **Previous page** to browse the rest of the results returned by Plex. Each viewer needs their own access. Sorotte connects directly to the viewer’s Plex server over HTTPS using `*.plex.direct`. Single-part videos are supported. Server reachability, local-network permission, cross-origin access and Plex remote access policy can affect playback. Plex Relay is unsupported.
 
-Under **Settings → Quality**, the default tries the original first and requests conversion from your Plex server if playback fails. Choose **Original only** to avoid conversion or request up to 720p at 4 Mbps or 1080p at 10 Mbps. The new preference applies the next time a video opens. Conversion requires a server that permits transcoding. When converting, Sorotte uses the tracks supplied by Plex and still accepts external subtitles. It skips direct reads of the original Matroska file because those requests can stop a conversion.
+Under **Settings → Plex playback → Quality**, the default tries the original first and requests conversion from your Plex server if playback fails. Choose **Original only** to avoid conversion or request up to 720p at 4 Mbps or 1080p at 10 Mbps. The new preference applies the next time a video opens. Conversion requires a server that permits transcoding. When converting, Sorotte uses the tracks supplied by Plex and still accepts external subtitles. It skips direct reads of the original Matroska file because those requests can stop a conversion. You can also switch the current video with **Plex quality** below the player. This reopens only your stream at room time and leaves the saved preference unchanged.
 
 **Save watch progress to Plex** is off by default. Enabling it sends playback position, duration and play, pause and stop events to the selected Plex server. This can affect Continue Watching and watched status. For a local file, Sorotte first searches that server for a matching library item. The browser and desktop use the same rules for reporting progress, seeks, stops and retrying failed reports. You can sign in or turn on progress while a video is open. If your copy finishes early, reducing **My time offset** in Settings or with `/offset` resumes reporting when playback resumes. If the room disconnects while a video is playing, the tab reports the pause to Plex. Reports are delivered in order while the tab stays open. Closing the tab can interrupt the final update.
 

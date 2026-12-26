@@ -20,7 +20,7 @@ impl MpvAdapter {
         resume_position_seconds: f64,
         reason: NetworkReload,
     ) -> Value {
-        let mut options = self.network_media_options_map();
+        let mut options = self.network_load_options(path);
         // Only pay for a format probe when refreshing an interrupted stream.
         // Append to the player's options for this file, preserving user settings.
         if sorotte_player_api::YoutubeVideo::from_playlist_url(path).is_some() {
