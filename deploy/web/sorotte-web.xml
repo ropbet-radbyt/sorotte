@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Container version="2">
+  <Name>sorotte-web-gateway</Name>
+  <Repository>ghcr.io/ropbet-radbyt/sorotte-web:latest</Repository>
+  <Registry>https://github.com/ropbet-radbyt/sorotte/pkgs/container/sorotte-web</Registry>
+  <Network>public</Network>
+  <MyIP/>
+  <MyMAC/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/ropbet-radbyt/sorotte/issues</Support>
+  <Project>https://github.com/ropbet-radbyt/sorotte</Project>
+  <ReadMe>https://github.com/ropbet-radbyt/sorotte/blob/deploy/web/docs/WEB.md</ReadMe>
+  <Overview>Join Sorotte rooms in a browser. Place this gateway behind an HTTPS reverse proxy on the same Docker network as the room server. Proxy both HTTPS hosts to internal port 8090, with WebSocket upgrades on /session.</Overview>
+  <Category>MediaApp:Video</Category>
+  <WebUI>https://watch.example.com/</WebUI>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--read-only --cap-drop=ALL --security-opt=no-new-privileges:true --memory=256m --pids-limit 96 --restart=unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <Requires>Two HTTPS origins and a Sorotte server with STARTTLS. Replace the example hostnames and WebUI before use.</Requires>
+  <Config Name="Web origin" Target="SOROTTE_WEB_ORIGIN" Default="https://watch.example.com" Mode="" Description="Public HTTPS origin without a trailing slash. Match the WebUI hostname." Type="Variable" Display="always" Required="true" Mask="false">https://watch.example.com</Config>
+  <Config Name="Player origin" Target="SOROTTE_WEB_PLAYER_ORIGIN" Default="https://player.example.com" Mode="" Description="Separate HTTPS origin for the YouTube player without a trailing slash." Type="Variable" Display="always" Required="true" Mask="false">https://player.example.com</Config>
+  <Config Name="Room server" Target="SOROTTE_WEB_SERVER" Default="sorotte-server:8999" Mode="" Description="Internal Docker hostname and TCP port." Type="Variable" Display="always" Required="true" Mask="false">sorotte-server:8999</Config>
+  <Config Name="Room server TLS name" Target="SOROTTE_WEB_TLS_NAME" Default="watch.example.com" Mode="" Description="DNS name on the native room server certificate." Type="Variable" Display="always" Required="true" Mask="false">watch.example.com</Config>
+  <Config Name="Worker threads" Target="TOKIO_WORKER_THREADS" Default="2" Mode="" Description="Number of Tokio worker threads." Type="Variable" Display="advanced" Required="true" Mask="false">2</Config>
+</Container>

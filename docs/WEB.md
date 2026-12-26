@@ -29,6 +29,19 @@ docker compose -f deploy/web/compose.yaml up -d --pull never
 
 To update, build a new tag, change `SOROTTE_WEB_TAG` in the deployment’s `.env` and repeat the Compose command. To roll back, select the previous tag. Only the web gateway is replaced. To withdraw web access, disable the new SWAG file, validate and reload SWAG, then stop the web Compose service.
 
+### Install and update on Unraid
+
+Use one gateway per site. The [Unraid template](../deploy/web/sorotte-web.xml) uses the public Linux x86-64 image `ghcr.io/ropbet-radbyt/sorotte-web:latest`. It needs no host port, host volume or credentials. The room server stays separate.
+
+1. Copy the XML to `/boot/config/plugins/dockerMan/templates-user/my-sorotte-web-gateway.xml` and choose **Docker → Add Container → sorotte-web-gateway**. Keep the Docker network shared with SWAG and the room server. The example calls it `public`.
+2. Replace both example HTTPS origins, the WebUI address in Advanced View, the internal server address and the room server certificate name. Use distinct hosts for the site and player. Enable **Autostart** after applying the template.
+3. Use the [SWAG example](../deploy/web/sorotte.subdomain.conf) with your hostnames and change the upstream to `http://sorotte-web-gateway:8090`. When migrating from Compose, preserve existing listeners and TLS settings. Validate with `docker exec swag nginx -t` before a graceful reload. Confirm a fresh browser can join, then retire the old gateway after its WebSockets drain.
+4. Use **Docker → Check for Updates** and apply the gateway update when rooms are idle. Recreating the gateway disconnects its WebSockets. For a fixed version or rollback, change **Repository** to a published version such as `ghcr.io/ropbet-radbyt/sorotte-web:v0.2.25`. Restore `:latest` to resume tracking releases.
+
+### Publish a gateway release
+
+After publishing a stable Sorotte release, update [release.txt](../deploy/web/release.txt) on the `deploy/web` branch with the tag and its full commit ID (`git rev-parse 'v0.2.25^{commit}'` for example). Push that change to `deploy/web`. The [gateway workflow](../.github/workflows/publish-web.yml) checks the latest GitHub release, source tag and workspace version. It builds from the exact source commit, tests both virtual hosts and the Wasm module, then signs and verifies the versioned image before moving the web image’s `latest` tag. It does not publish the room server. Check that a clean Docker client can pull both tags and they resolve to the same digest.
+
 ## Shared client behaviour
 
 The browser compiles the Rust client session and playback coordinator to WebAssembly. Both clients use the same command dispatcher for file publication, roster refreshes, readiness and chat. A seek keeps any pending Play or Pause request until the room acknowledges it. If you press Play or Pause before a seek finishes, the browser waits for the room to confirm that seek before sending the follow-up. The updated server can apply the queued control across edits to other rows. A competing seek or a change of video cancels it. Desktop also interprets controls used directly in mpv.
