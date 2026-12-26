@@ -1,11 +1,11 @@
 schema_version = 1
 
 [release]
-version = "0.2.24"
-base_sha = "1e71a6535f216cb464a4e3ae854d4d19873df1b9"
+version = "0.2.25"
+base_sha = "6cc0ec883695f893e3a4a5388fe8be8a58a3cc89"
 fixing_sha = "pending"
 hosted = "pending"
-note = "The v0.2.24 candidate fixes playback synchronization, media matching, playlist handling, chat editing and connection recovery across browser and desktop clients, the CLI and the server."
+note = "The v0.2.25 candidate improves desktop connection and YouTube startup, browser playback controls, recent rooms and Plex connection selection."
 
 [[crate]]
 name = "sorotte-secret"

@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "sorotte-cli"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "sorotte-client-app"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "anyhow",
  "rustls",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "sorotte-client-core"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "getrandom 0.4.4",
  "md-5",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "sorotte-lifecycle-evidence"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "serde",
  "serde_json",
@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "sorotte-media-match"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "base64",
  "libc",
@@ -1191,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "sorotte-player-api"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "sorotte-secret",
  "url",
@@ -1199,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "sorotte-player-mpv"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "sorotte-plex"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "reqwest",
  "rustls",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "sorotte-protocol"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "serde",
  "serde_json",
@@ -1238,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "sorotte-secret"
-version = "0.2.24"
+version = "0.2.25"
 
 [[package]]
 name = "sqlite-wasm-rs"

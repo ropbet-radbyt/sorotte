@@ -2,7 +2,7 @@
 
 Generated from [coverage/current-architecture.toml](../coverage/current-architecture.toml). Update that catalog, then run `python scripts/architecture_index.py --write`.
 
-Release 0.2.24; landed base `1e71a6535f216cb464a4e3ae854d4d19873df1b9`; fixing commit **pending**; hosted evidence **pending**. The v0.2.24 candidate fixes playback synchronization, media matching, playlist handling, chat editing and connection recovery across browser and desktop clients, the CLI and the server.
+Release 0.2.25; landed base `6cc0ec883695f893e3a4a5388fe8be8a58a3cc89`; fixing commit **pending**; hosted evidence **pending**. The v0.2.25 candidate improves desktop connection and YouTube startup, browser playback controls, recent rooms and Plex connection selection.
 
 ## Authority flow
 
