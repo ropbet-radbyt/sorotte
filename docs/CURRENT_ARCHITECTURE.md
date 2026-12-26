@@ -2,7 +2,7 @@
 
 Generated from [coverage/current-architecture.toml](../coverage/current-architecture.toml). Update that catalog, then run `python scripts/architecture_index.py --write`.
 
-Release 0.2.26; landed base `de6028ad491bb2c87c712c69f52496588104ad71`; fixing commit **pending**; hosted evidence **pending**. The v0.2.26 candidate improves browser seek recovery, source controls, theater mode, track preferences and media titles on desktop and web.
+Release 0.2.27; landed base `99720e90437f22408e6020fd567415e3440fe3da`; fixing commit **pending**; hosted evidence **pending**. The v0.2.27 candidate fixes YouTube Radio links, desktop startup and retry failures, and premature room starts while players are still loading.
 
 ## Authority flow
 
