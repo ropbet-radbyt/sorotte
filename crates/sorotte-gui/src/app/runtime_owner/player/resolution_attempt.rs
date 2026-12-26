@@ -1458,20 +1458,19 @@ impl GuiPersistedConfigRuntimeOwner {
             return Some((index, source_state));
         };
         source_state.set_resolved_provider(provider_id.clone());
-        source_state.media_title =
-            match (attempt.state, attempt.player_media_generation, &self.player) {
-                (
-                    PlaylistResolutionAttemptState::Active,
-                    Some(generation),
-                    Some(GuiOwnedPlayer::Mpv(player)),
-                ) => player.media_title(generation).map(str::to_owned),
-                _ => None,
-            };
+        source_state.media_title = None;
         source_state.status = match attempt.state {
             PlaylistResolutionAttemptState::Resolving => GuiPlaylistSourceStatus::Resolving,
             PlaylistResolutionAttemptState::Loading => GuiPlaylistSourceStatus::Loading,
             PlaylistResolutionAttemptState::Indeterminate => GuiPlaylistSourceStatus::Loading,
-            PlaylistResolutionAttemptState::Active => GuiPlaylistSourceStatus::Active,
+            PlaylistResolutionAttemptState::Active => {
+                if let Some(GuiOwnedPlayer::Mpv(player)) = &self.player
+                    && let Some(generation) = attempt.player_media_generation
+                {
+                    source_state.media_title = player.media_title(generation).map(str::to_owned);
+                }
+                GuiPlaylistSourceStatus::Active
+            }
             PlaylistResolutionAttemptState::Failed => GuiPlaylistSourceStatus::Failed,
             PlaylistResolutionAttemptState::Superseded => return None,
         };

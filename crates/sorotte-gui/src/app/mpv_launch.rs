@@ -256,8 +256,6 @@ pub(crate) fn spawn_managed_mpv_and_attach(
     }
 
     let (ipc_path, ipc_cleanup_path) = generate_managed_mpv_ipc_path()?;
-    let connect_timeout = Duration::from_millis(DEFAULT_MANAGED_MPV_CONNECT_TIMEOUT_MS);
-    let connect_poll_interval = Duration::from_millis(DEFAULT_MANAGED_MPV_CONNECT_POLL_INTERVAL_MS);
 
     let mut command = ManagedMpvCommand::new(&config.program);
     if let Some(parent) = config.program.parent() {
@@ -289,19 +287,7 @@ pub(crate) fn spawn_managed_mpv_and_attach(
         #[cfg(test)]
         drop_observer: None,
     };
-    let mut adapter = connect_mpv_adapter_with_retry(
-        &ipc_path,
-        connect_timeout,
-        connect_poll_interval,
-    )
-    .map_err(|error| {
-        format!(
-            "managed mpv launched but GUI JSON IPC attach failed (mpv_bin={}, ipc={}): {error}",
-            config.program.display(),
-            ipc_path
-        )
-    })?;
-    adapter.set_youtube_audio_default(use_default_audio_language(&config.extra_args));
+    let adapter = attach_managed_mpv(config, &ipc_path, |path| MpvAdapter::with_json_ipc(path))?;
     Ok((adapter, guard))
 }
 
@@ -586,14 +572,28 @@ fn player_path_requests_managed_mpv(player_path: &str) -> bool {
     resolved.is_file() || !managed_mpv_launch_program_requires_existing_file(&resolved)
 }
 
-fn connect_mpv_adapter_with_retry(
+fn attach_managed_mpv(
+    config: &ManagedMpvLaunchConfig,
     ipc_path: &str,
-    timeout: Duration,
-    poll_interval: Duration,
+    connect: impl FnMut(&str) -> Result<MpvAdapter, PlayerError>,
 ) -> Result<MpvAdapter, String> {
-    connect_mpv_adapter_with_retry_using(ipc_path, timeout, poll_interval, |path| {
-        MpvAdapter::with_json_ipc(path)
-    })
+    let connect_timeout = Duration::from_millis(DEFAULT_MANAGED_MPV_CONNECT_TIMEOUT_MS);
+    let connect_poll_interval = Duration::from_millis(DEFAULT_MANAGED_MPV_CONNECT_POLL_INTERVAL_MS);
+    let mut adapter = connect_mpv_adapter_with_retry_using(
+        ipc_path,
+        connect_timeout,
+        connect_poll_interval,
+        connect,
+    )
+    .map_err(|error| {
+        format!(
+            "managed mpv launched but GUI JSON IPC attach failed (mpv_bin={}, ipc={}): {error}",
+            config.program.display(),
+            ipc_path
+        )
+    })?;
+    adapter.set_youtube_audio_default(use_default_audio_language(&config.extra_args));
+    Ok(adapter)
 }
 
 fn connect_mpv_adapter_with_retry_using<F>(
@@ -666,6 +666,34 @@ mod tests {
     use sorotte_client_app::app_boundary::state::StoredClientSettings;
     use sorotte_player_api::PlayerError;
     use sorotte_player_mpv::{MpvAdapter, SyncplayUiSettings};
+
+    #[test]
+    fn managed_attach_configures_the_connected_player_and_reports_permanent_failures() {
+        let config = ManagedMpvLaunchConfig {
+            requested_player_path: "mpv".to_owned(),
+            program: PathBuf::from("selected-mpv"),
+            effective_streaming_options: Vec::new(),
+            extra_args: vec!["--cookies-file=private-cookie-file".to_owned()],
+            ui_settings: SyncplayUiSettings::default(),
+        };
+        let player = super::attach_managed_mpv(&config, "test-ipc", |path| {
+            assert_eq!(path, "test-ipc");
+            Ok(MpvAdapter::simulated())
+        })
+        .expect("a ready mpv should attach");
+        assert!(player.media_generation().is_none());
+
+        let error = super::attach_managed_mpv(&config, "test-ipc", |_| {
+            Err(PlayerError::OperationFailed(format!(
+                "Sorotte requires mpv {} or newer; upgrade mpv and try again",
+                sorotte_player_mpv::MINIMUM_SUPPORTED_MPV_VERSION
+            )))
+        })
+        .expect_err("unsupported mpv should fail immediately");
+        assert!(error.contains("mpv_bin=selected-mpv, ipc=test-ipc"));
+        assert!(error.contains("mpv upgrade required"));
+        assert!(!error.contains("private-cookie-file"));
+    }
 
     #[test]
     fn managed_attach_fails_fast_with_clear_mpv_upgrade_guidance() {

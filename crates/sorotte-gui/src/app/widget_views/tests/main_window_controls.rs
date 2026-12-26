@@ -787,7 +787,7 @@ fn gui_shell_app_state_displays_resolved_playlist_titles_without_changing_keys()
         ..StoredClientSettings::default()
     });
     let media_name = "[EG]Gurren_Lagann_03_BD(720p_10bit)[BB5590A5].mkv";
-    let playlist_entry = format_plex_playlist_uri(&PlexPlaylistUri {
+    let mut uri = PlexPlaylistUri {
         machine_identifier: "3f6ba9fad8b4b33a803f1151b5d49ee1fd83e860".to_owned(),
         rating_key: "2918".to_owned(),
         title: Some("Gurren Lagann Episode 3".to_owned()),
@@ -795,11 +795,16 @@ fn gui_shell_app_state_displays_resolved_playlist_titles_without_changing_keys()
         duration_millis: Some(1_452_000),
         size_bytes: Some(657_000_000),
         media_type: Some(PlexMediaType::Episode),
-    });
+    };
+    let playlist_entry = format_plex_playlist_uri(&uri);
+    uri.title = None;
+    uri.rating_key = "2919".to_owned();
+    let untitled = format_plex_playlist_uri(&uri);
 
     assert!(
         state.apply(GuiShellAction::AnnounceSharedPlaylistLoaded(vec![
             playlist_entry.clone(),
+            untitled.clone(),
         ]))
     );
 
@@ -808,6 +813,10 @@ fn gui_shell_app_state_displays_resolved_playlist_titles_without_changing_keys()
         .find("main-window:playlist:0")
         .expect("Plex playlist row should exist");
     assert_eq!(playlist_row.label, "Gurren Lagann Episode 3");
+    assert_eq!(
+        tree.find("main-window:playlist:1").unwrap().label,
+        media_name
+    );
     state.main_window.playlist[0].source_state.media_title = Some("Decoded title".to_owned());
     let tree = state.main_window_widget_tree();
     assert_eq!(
@@ -816,7 +825,7 @@ fn gui_shell_app_state_displays_resolved_playlist_titles_without_changing_keys()
     );
     assert_eq!(
         state.current_shared_playlist_entries(),
-        vec![playlist_entry]
+        vec![playlist_entry, untitled]
     );
 }
 

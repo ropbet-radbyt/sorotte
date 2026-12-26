@@ -4008,11 +4008,8 @@ impl MpvAdapter {
                                 && !title.contains(":/")
                         })
                         .map(|title| {
-                            title
-                                .chars()
-                                .take(256)
-                                .map(|c| if c.is_control() { ' ' } else { c })
-                                .collect()
+                            let visible = |c: char| if c.is_control() { ' ' } else { c };
+                            title.chars().take(256).map(visible).collect()
                         }),
                 );
                 false
