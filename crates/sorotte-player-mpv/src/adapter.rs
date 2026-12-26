@@ -4861,10 +4861,13 @@ impl MpvAdapter {
             },
             PlayerPhysicalLoadOutcome::Failed,
         );
-        let recovery_started = reason == "eof"
-            && self.player_lifecycle.active_load_attempt == Some(lifecycle_attempt_id)
-            && generation
-                .is_some_and(|generation| self.try_recover_interrupted_network_stream(generation));
+        let recovery_started = (reason == MPV_END_FILE_REASON_ERROR
+            && self.retry_fast_youtube_open(lifecycle_attempt_id))
+            || reason == "eof"
+                && self.player_lifecycle.active_load_attempt == Some(lifecycle_attempt_id)
+                && generation.is_some_and(|generation| {
+                    self.try_recover_interrupted_network_stream(generation)
+                });
         let lifecycle_epoch = self.lifecycle_epoch();
         let lifecycle_effects = self.apply_lifecycle_input(PlayerLifecycleInput::EndFile {
             attachment_epoch: lifecycle_epoch,

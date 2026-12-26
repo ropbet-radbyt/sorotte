@@ -24,6 +24,7 @@ impl MpvAdapter {
         // Only pay for a format probe when refreshing an interrupted stream.
         // Append to the player's options for this file, preserving user settings.
         if sorotte_player_api::YoutubeVideo::from_playlist_url(path).is_some() {
+            options.insert("end".into(), json!("none"));
             options.insert("ytdl-raw-options-append".into(), json!("check-formats="));
             // Give the player only its previous playlist ID. Missing or stale
             // Lua state leaves mpv's normal checked extraction intact.
@@ -134,15 +135,15 @@ impl MpvAdapter {
     ) -> bool {
         active.id == startup.attempt_id
             && self.can_recover_vod(active)
-            && startup
-                .loaded_at
-                .is_none_or(|t| t.elapsed() <= Duration::from_secs(10))
-            && self.observed_state.logical_pause != Some(false)
+            && (!self.active_generation_has_restarted
+                || (startup.loaded_at.is_none_or(|t| t.elapsed() <= Duration::from_secs(10))
+                    && self.observed_state.logical_pause != Some(false)))
             && self.retained_completion_playing_attempt != Some(active.id)
-            && !self
-                .observed_state
-                .buffered_ahead_seconds
-                .is_some_and(|s| s > 0.5)
+            // A delayed track can fail after the other track has filled the
+            // cache. Buffered bytes only establish a playable start once mpv
+            // has also signalled its first playback-restart.
+            && !(self.active_generation_has_restarted
+                && self.observed_state.buffered_ahead_seconds.is_some_and(|s| s > 0.5))
     }
 
     // time-pos, duration and eof-reached can arrive in different IPC batches.
@@ -161,6 +162,33 @@ impl MpvAdapter {
                 duration > INTERRUPTED_NETWORK_STREAM_MINIMUM_REMAINING_SECONDS
                     && (duration - position).abs() <= 0.5
             })
+    }
+
+    // A video may require a manifest skipped on the first pass. Reopen only
+    // the matching, still-owned attempt and never repeat the fast selection.
+    pub(super) fn retry_fast_youtube_open(&mut self, id: LoadAttemptId) -> bool {
+        if !self
+            .stream_recovery
+            .youtube_startup
+            .is_some_and(|startup| startup.attempt_id == id && startup.fast_extraction)
+        {
+            return false;
+        }
+        let Some(attempt) = self.player_lifecycle.load_attempts.get(&id) else {
+            return false;
+        };
+        if !self.can_recover_vod(attempt)
+            || attempt.semantic_load_result.is_some()
+            || !matches!(attempt.state, crate::lifecycle::LoadAttemptState::Starting)
+        {
+            return false;
+        }
+        self.reload_network_stream(
+            attempt.media_generation,
+            attempt.requested_target.clone(),
+            0.0,
+            NetworkReload::YoutubeStartup(1),
+        )
     }
 
     // With keep-open, a failed delayed track open can look like a successful
@@ -186,6 +214,26 @@ impl MpvAdapter {
             self.stream_recovery.youtube_startup = None;
             return;
         }
+        // The normal rebuffer watchdog only starts after playback-restart.
+        // During the initial cache pause require evidence of a *stationary*
+        // first frame. A healthy slow download resets the timer.
+        let stalled = if !self.active_generation_has_restarted
+            && state.paused_for_cache == Some(true)
+            && state.eof_reached != Some(true)
+            && state
+                .position_seconds
+                .is_some_and(|s| (0.0..=0.5).contains(&s))
+        {
+            let now = Instant::now();
+            let sample = NetworkCacheProgressSample::from_observed_state(state);
+            let (timer, previous) = startup.stall.get_or_insert((StallTimer(now), sample));
+            let progress = sample.made_progress_since(*previous);
+            *previous = sample;
+            timer.due(now, progress, Duration::from_secs(8))
+        } else {
+            startup.stall = None;
+            false
+        };
         self.stream_recovery.youtube_startup = Some(startup);
         let Some((position, duration)) = state.position_seconds.zip(state.duration_seconds) else {
             return;
@@ -194,10 +242,11 @@ impl MpvAdapter {
             || duration <= INTERRUPTED_NETWORK_STREAM_MINIMUM_REMAINING_SECONDS
             || !duration.is_finite()
             || !position.is_finite()
-            || (duration - position).abs() > 0.5
-            || state.logical_pause != Some(true)
-            || state.eof_reached != Some(true)
-            || state.seeking == Some(true)
+            || (!stalled
+                && ((duration - position).abs() > 0.5
+                    || state.logical_pause != Some(true)
+                    || state.eof_reached != Some(true)
+                    || state.seeking == Some(true)))
             || self.current_path.as_deref() != Some(active.requested_target.as_str())
         {
             return;
@@ -529,7 +578,9 @@ impl NetworkCacheProgressSample {
 #[derive(Clone, Copy)]
 pub(super) struct YoutubeStartup {
     pub(super) attempt_id: LoadAttemptId,
+    pub(super) fast_extraction: bool,
     pub(super) loaded_at: Option<Instant>,
+    pub(super) stall: Option<(StallTimer<Instant>, NetworkCacheProgressSample)>,
     pub(super) retries: usize,
 }
 
@@ -631,7 +682,9 @@ impl MpvAdapter {
             // synthetic seek, even though it cannot request another retry.
             NetworkReload::YoutubeStartup(retries) => Some(YoutubeStartup {
                 attempt_id,
+                fast_extraction: false,
                 loaded_at: None,
+                stall: None,
                 retries,
             }),
             _ => None,

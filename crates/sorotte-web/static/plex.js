@@ -18,7 +18,9 @@ function servers(resources) {
             const url = new URL(connection.uri);
             if (url.protocol !== "https:" || !url.hostname.endsWith(".plex.direct") ||
                 url.username || url.password || connection.relay) continue;
-            origins.push({ origin: url.origin, local: connection.local });
+            if (!origins.some(item => item.origin === url.origin)) {
+                origins.push({ origin: url.origin, local: Boolean(connection.local) });
+            }
         }
         origins.sort((a, b) => Number(b.local) - Number(a.local));
         if (origins.length) result.push({
@@ -54,6 +56,50 @@ export function createLibrary(changed, stop) {
         const data = await response.json();
         signal.throwIfAborted();
         return data;
+    }
+
+    // Plex advertises LAN addresses even to viewers outside that network.
+    // Give the preferred route a head start, then try a different network.
+    // Race only read-only library requests, never streams or account writes.
+    async function libraryRequest(server, route, signal) {
+        const origins = [...server.origins];
+        const first = origins.shift();
+        const other = origins.findIndex(item => item.local !== first.local);
+        if (other > 0) origins.unshift(...origins.splice(other, 1));
+        const stop = new AbortController();
+        const active = AbortSignal.any([signal, stop.signal]);
+        const read = async item => {
+            active.throwIfAborted();
+            const data = await request(item.origin + route, active, server.token);
+            if (!data?.MediaContainer) throw Error("Missing Plex library response");
+            return { item, container: data.MediaContainer };
+        };
+        let timer;
+        try {
+            const preferred = read(first);
+            const attempts = [preferred];
+            if (origins.length) {
+                const delay = new Promise(resolve => {
+                    timer = setTimeout(resolve, 300);
+                    preferred.catch(resolve);
+                });
+                attempts.push(delay.then(async () => {
+                    for (const item of origins) {
+                        try { return await read(item); }
+                        catch { active.throwIfAborted(); }
+                    }
+                    throw Error("No Plex connection available");
+                }));
+            }
+            const { item, container } = await Promise.any(attempts);
+            signal.throwIfAborted();
+            // Keep this preference only for this discovery and account.
+            server.origins = [item, ...server.origins.filter(entry => entry !== item)];
+            return { origin: item.origin, container };
+        } finally {
+            clearTimeout(timer);
+            stop.abort();
+        }
     }
 
     // A saved login belongs to this origin, independently of a room or
@@ -280,19 +326,24 @@ export function createLibrary(changed, stop) {
     async function find(video, signal) {
         const server = selected();
         if (!server) return {};
-        for (const { origin } of server.origins) {
-            try {
-                const { match, candidates, complete } = await findCopy(video, async route =>
-                    (await request(origin + route, signal, server.token)).MediaContainer, server.machine);
-                const copy = part => media(server, origin, part, video.name, part.key);
-                if (match) return { copy: copy(match) };
-                return {
-                    candidates: candidates.slice(0, 20).map(part => ({ copy: copy(part), title: part.title })),
-                    message: candidates.length ? "Choose the matching version on Plex." :
-                        !complete ? "Plex returned incomplete results. Try searching by title." :
-                            "No matching file on " + server.name + ". Try searching by title.",
-                };
-            } catch { if (signal.aborted) return {}; }
+        try {
+            let origin;
+            const { match, candidates, complete } = await findCopy(video, async route => {
+                const result = await libraryRequest(server, route, signal);
+                origin = result.origin;
+                return result.container;
+            }, server.machine);
+            signal.throwIfAborted();
+            const copy = part => media(server, origin, part, video.name, part.key);
+            if (match) return { copy: copy(match) };
+            return {
+                candidates: candidates.slice(0, 20).map(part => ({ copy: copy(part), title: part.title })),
+                message: candidates.length ? "Choose the matching version on Plex." :
+                    !complete ? "Plex returned incomplete results. Try searching by title." :
+                        "No matching file on " + server.name + ". Try searching by title.",
+            };
+        } catch {
+            if (signal.aborted) return {};
         }
         return { message: "Couldn’t search " + server.name + ". Check server access or try again." };
     }
@@ -341,30 +392,28 @@ export function createLibrary(changed, stop) {
         setStatus("Loading…");
         const route = kind === "search" ? "/hubs/search?" + new URLSearchParams({ query: key, limit: "30" }) :
             "/library/metadata/" + key + (kind === "children" ? "/children" : "");
-        for (const { origin } of server.origins) {
-            try {
-                const data = await request(origin + route, signal, server.token);
-                const container = data.MediaContainer;
-                if (kind === "item") {
-                    const item = container.Metadata?.[0];
-                    const parts = playableParts(item);
-                    if (!parts.length) { setStatus("No single-file video was available."); return; }
-                    const copy = part => media(server, origin, part, item.title, key);
-                    if (parts.length === 1) openPart(copy(parts[0]));
-                    else {
-                        setStatus("Choose a version.");
-                        versions(parts.map(part => ({ copy: copy(part), title: part.title })));
-                    }
-                    return;
+        try {
+            const { origin, container } = await libraryRequest(server, route, signal);
+            signal.throwIfAborted();
+            if (kind === "item") {
+                const item = container.Metadata?.[0];
+                const parts = playableParts(item);
+                if (!parts.length) { setStatus("No single-file video was available."); return; }
+                const copy = part => media(server, origin, part, item.title, key);
+                if (parts.length === 1) openPart(copy(parts[0]));
+                else {
+                    setStatus("Choose a version.");
+                    versions(parts.map(part => ({ copy: copy(part), title: part.title })));
                 }
-                const rows = container.Metadata || (container.Hub || []).flatMap(hub => hub.Metadata || []);
-                const videos = rows.filter(item => validKey(item.ratingKey) &&
-                    ["episode", "movie", "show", "season"].includes(item.type));
-                showTitles(videos);
                 return;
-            } catch { if (signal.aborted) return; }
+            }
+            const rows = container.Metadata || (container.Hub || []).flatMap(hub => hub.Metadata || []);
+            const videos = rows.filter(item => validKey(item.ratingKey) &&
+                ["episode", "movie", "show", "season"].includes(item.type));
+            showTitles(videos);
+        } catch {
+            if (!signal.aborted) fail(signal);
         }
-        fail(signal);
     }
 
     el("linkPlex").onclick = signIn;

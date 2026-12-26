@@ -90,7 +90,7 @@ fn run_gui_host_with_startup_actions_and_gui_state_restores_non_ini_state() {
 }
 
 #[test]
-fn run_gui_host_with_startup_actions_and_gui_state_prefers_gui_public_servers_over_ini_rows() {
+fn startup_restores_gui_public_servers_without_overwriting_the_saved_endpoint() {
     #[derive(Default)]
     struct RecordingHost;
 
@@ -144,9 +144,11 @@ fn run_gui_host_with_startup_actions_and_gui_state_prefers_gui_public_servers_ov
             "custom.example:9001".to_owned()
         )])
     );
+    assert_eq!(state.selected_public_server_index(), Some(0));
     assert_eq!(
         state.configuration.to_stored_settings().host.as_deref(),
-        Some("custom.example")
+        Some("saved.example")
     );
-    assert_eq!(state.configuration.to_stored_settings().port, Some(9001));
+    assert_eq!(state.configuration.to_stored_settings().port, Some(8999));
+    assert!(!state.has_unsaved_configuration_changes());
 }

@@ -360,18 +360,21 @@ pub(super) fn verify_relaunch_config_reload_contract<D: NativeGuiDriver>(
                 "Trusted Domains",
                 step_timeout,
             )?;
+            // Restore the GUI's server list and highlight independently of
+            // the saved connection used for startup. Applying that highlight
+            // would create an edited draft and suppress auto-connect.
             wait_for_named_edit_value(
                 driver,
                 migration_window,
                 CONFIG_HOST_AUTOMATION_ID,
-                "gui-only.example",
+                MIGRATION_INI_SERVER_HOST,
                 step_timeout,
             )?;
             wait_for_named_edit_value(
                 driver,
                 migration_window,
                 CONFIG_PORT_AUTOMATION_ID,
-                "9002",
+                MIGRATION_INI_SERVER_PORT,
                 step_timeout,
             )?;
             Ok(())

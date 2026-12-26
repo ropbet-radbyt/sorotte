@@ -2474,6 +2474,54 @@ fn unload_sends_mpv_stop_command_when_attached() {
 }
 
 #[test]
+fn youtube_open_starts_on_the_room_clock_with_or_without_cache_settings() {
+    for configured in [false, true] {
+        let (transport, state) =
+            fake_transport_with_reads(&[r#"{"request_id":1,"error":"success"}"#]);
+        let mut adapter = MpvAdapter::with_test_transport(transport);
+        if configured {
+            adapter.configure_network_media_options([("cache-secs", "30")]);
+        }
+        let url = "https://youtu.be/abcDEF12_3-?t=120&list=other";
+        adapter.open_file(url).unwrap();
+        let payload: Value = serde_json::from_str(&state.writes()[0]).unwrap();
+        let command = &payload["command"];
+        assert_eq!(command[1], url, "keep the playlist's original identity");
+        assert_eq!(command[4]["start"], "0");
+        assert_eq!(command[4]["end"], "none");
+        assert_eq!(command[4].get("cache-secs").is_some(), configured);
+    }
+}
+
+#[test]
+fn youtube_first_open_avoids_extra_manifests_without_replacing_user_extractor_args() {
+    for custom in [false, true] {
+        let raw = if custom {
+            json!({"extractor-args": "youtube:custom"})
+        } else {
+            json!({})
+        };
+        let (transport, state) = fake_transport_with_reads(&[
+            &json!({"request_id":1,"error":"success","data":raw}).to_string(),
+            r#"{"request_id":2,"error":"success"}"#,
+        ]);
+        let mut adapter = MpvAdapter::with_test_transport(transport);
+        adapter.configure_network_media_options([
+            ("cache-pause-initial", "yes"),
+            ("ytdl-format", "bestvideo*+bestaudio/best"),
+        ]);
+        adapter
+            .open_file("https://www.youtube.com/watch?v=abcDEF12_3-")
+            .unwrap();
+        let writes = state.writes();
+        let payload: Value = serde_json::from_str(writes.last().unwrap()).unwrap();
+        let options = &payload["command"][4];
+        assert_eq!(options["ytdl-format"], "bestvideo*+bestaudio/best");
+        assert_eq!(options.get("ytdl-raw-options-append").is_some(), !custom);
+    }
+}
+
+#[test]
 fn open_network_file_scopes_configured_cache_options_to_the_load() {
     let (transport, state) = fake_transport_with_reads(&[r#"{"request_id":1,"error":"success"}"#]);
     let mut adapter = MpvAdapter::with_test_transport(transport);

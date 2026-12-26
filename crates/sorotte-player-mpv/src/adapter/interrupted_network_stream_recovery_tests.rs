@@ -102,6 +102,7 @@ fn youtube_recovery_keeps_the_resume_target_and_checks_the_new_stream() {
             "cache-secs": "30",
             "ytdl-raw-options-append": "check-formats=",
             "start": "12.5",
+            "end": "none",
         })
     );
 }
@@ -271,13 +272,112 @@ fn failed_youtube_startup() -> MpvAdapter {
     let id = adapter.active_load_attempt_id.unwrap();
     adapter.stream_recovery.youtube_startup = Some(stream_recovery::YoutubeStartup {
         attempt_id: id,
+        fast_extraction: false,
         loaded_at: None,
+        stall: None,
         retries: 0,
     });
     adapter.observed_state.logical_pause = Some(true);
     adapter.observed_state.eof_reached = Some(true);
     adapter.observed_state.buffered_ahead_seconds = Some(0.0);
     adapter
+}
+
+#[test]
+fn youtube_manifest_fallback_only_replaces_an_unplayed_fast_open_once() {
+    for pending in [true, false] {
+        let mut adapter = MpvAdapter {
+            simulation_mode: true,
+            ..MpvAdapter::default()
+        };
+        let url = "https://www.youtube.com/watch?v=abcDEF12_3-";
+        let attachment_epoch = adapter.lifecycle_epoch();
+        let generation = adapter.allocate_media_generation();
+        let id = adapter.submit_lifecycle_load(None, generation, url, BTreeSet::new());
+        adapter.apply_lifecycle_input(PlayerLifecycleInput::LoadAttemptAccepted {
+            attachment_epoch,
+            attempt_id: id,
+        });
+        adapter.apply_lifecycle_input(PlayerLifecycleInput::PlaylistSnapshot {
+            attachment_epoch,
+            entries: vec![AuthoritativePlaylistEntry::new(10, Some(url.into()), true)],
+            current_path: Some(url.into()),
+        });
+        adapter.apply_lifecycle_input(PlayerLifecycleInput::StartFile {
+            attachment_epoch,
+            playlist_entry_id: 10,
+        });
+        if !pending {
+            adapter.apply_lifecycle_input(PlayerLifecycleInput::FileLoaded {
+                attachment_epoch,
+                playlist_entry_id: Some(10),
+                loaded_target: Some(url.into()),
+            });
+        }
+        adapter.install_physical_projection(id, generation, Some(10), Some(url.into()), !pending);
+        adapter.stream_recovery.youtube_startup = Some(stream_recovery::YoutubeStartup {
+            attempt_id: id,
+            fast_extraction: true,
+            loaded_at: None,
+            retries: 0,
+            stall: None,
+        });
+        adapter.handle_end_file_event(&json!({
+            "reason":"error", "file_error":"no playable formats", "playlist_entry_id":10
+        }));
+        assert_eq!(
+            adapter.network_stream_recovery_attempt_count(),
+            usize::from(pending)
+        );
+        if pending {
+            let retry = adapter.stream_recovery.youtube_startup.unwrap();
+            assert_ne!(retry.attempt_id, id);
+            assert!(!retry.fast_extraction);
+            assert!(!adapter.retry_fast_youtube_open(retry.attempt_id));
+            assert_eq!(adapter.player_lifecycle.logical_terminal, None);
+        }
+    }
+}
+
+#[test]
+fn youtube_startup_cache_samples_cannot_unmask_a_failed_opens_synthetic_seek() {
+    let mut adapter = failed_youtube_startup();
+    adapter.active_generation_has_restarted = false;
+    adapter.observed_state.eof_reached = Some(false);
+    adapter.observed_state.position_seconds = Some(0.);
+    adapter.observed_state.buffered_ahead_seconds = Some(8.);
+    adapter.maintain_youtube_startup();
+    assert!(adapter.hold_youtube_startup_position(635.));
+    adapter.observed_state.position_seconds = Some(635.);
+    adapter.observed_state.eof_reached = Some(true);
+    adapter.maintain_youtube_startup();
+    assert_eq!(adapter.network_stream_recovery_attempt_count(), 1);
+}
+
+#[test]
+fn youtube_startup_recovers_a_frozen_first_frame_with_buffer_but_never_a_playable_pause() {
+    for (restarted, progress) in [(false, false), (false, true), (true, false)] {
+        let mut adapter = failed_youtube_startup();
+        adapter.active_generation_has_restarted = restarted;
+        adapter.observed_state.eof_reached = Some(false);
+        adapter.observed_state.position_seconds = Some(0.);
+        adapter.observed_state.buffered_ahead_seconds = Some(8.);
+        adapter.observed_state.paused_for_cache = Some(true);
+        adapter.maintain_youtube_startup();
+        assert_eq!(adapter.network_stream_recovery_attempt_count(), 0);
+        if let Some(startup) = adapter.stream_recovery.youtube_startup.as_mut() {
+            let (timer, _) = startup.stall.as_mut().unwrap();
+            timer.0 = Instant::now() - Duration::from_secs(9);
+        }
+        if progress {
+            adapter.observed_state.buffered_ahead_seconds = Some(10.);
+        }
+        adapter.maintain_youtube_startup();
+        assert_eq!(
+            adapter.network_stream_recovery_attempt_count(),
+            usize::from(!restarted && !progress)
+        );
+    }
 }
 
 #[test]

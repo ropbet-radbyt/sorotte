@@ -31,6 +31,7 @@
         </label>
         <label>Display name<input id="name" required autocomplete="nickname" maxlength="32" placeholder="Your name"></label>
         <label>Room<input id="room" required autocomplete="off" maxlength="70" placeholder="Room name"></label>
+        <div class="recent" id="recentRooms" hidden></div>
         <label class="remember remoteOption"><input id="remoteOnly" type="checkbox">Join as remote control only</label>
         <small id="remoteHint" hidden>On older servers a remote may prevent automatic starts. Use Play to start manually.</small>
         <button class="primary" id="connect" disabled><b id="joinLabel">Join room</b><span aria-hidden="true">→</span></button>
@@ -42,7 +43,10 @@
     <section id="session" hidden>
       <div class="heading">
         <h1 id="roomTitle"></h1>
-        <button id="invite">Copy invite link</button>
+        <div class="actions" id="roomActions">
+          <button id="ready" aria-pressed="false" disabled>Ready</button>
+          <button id="invite">Copy invite link</button>
+        </div>
       </div>
       <div class="workspace">
         <div class="screen">
@@ -75,6 +79,7 @@
                   <span id="clock"></span>
                   <button id="mute" class="quiet">Mute</button>
                   <input type="range" id="volume" aria-label="Volume" min="0" max="1" step="0.05" value="1">
+                  <button id="theater" class="quiet" aria-pressed="false" title="Theater mode" aria-label="Theater mode"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="1"/></svg></button>
                   <button id="full" class="quiet" aria-label="Toggle fullscreen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15"/></svg></button>
                 </div>
               </div>
@@ -83,7 +88,6 @@
           <div class="heading">
             <div class="media"><h2 id="title">No video selected</h2><p id="status" role="status"></p></div>
             <small id="gate" role="status"></small>
-            <button id="ready" aria-pressed="false" disabled>Ready</button>
           </div>
           <button id="stayPaused" hidden>Stay paused</button>
           <div class="actions" id="sourceBar" hidden>
@@ -150,6 +154,7 @@
       <button>Switch rooms</button>
       <p id="switchResult" role="status"></p>
     </form>
+    <div class="recent" id="recentSwitch" hidden></div>
     <h3>Visible rooms</h3>
     <div id="roomList"></div>
   </dialog>
@@ -223,6 +228,7 @@
       </fieldset>
       <label>Seek step (seconds)<input type="number" id="seekStep" min="1" max="600" value="10" required></label>
       <label class="check"><input type="checkbox" id="notifyChat" checked> Show unread chat count</label>
+      <label class="check"><input type="checkbox" id="rememberRooms" checked> Remember recent room names in this browser</label>
       <label class="check"><input type="checkbox" id="restore" checked> Rejoin this room when I reload the tab</label>
       <button class="primary">Save settings</button>
     </form>

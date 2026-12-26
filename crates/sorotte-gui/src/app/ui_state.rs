@@ -330,7 +330,19 @@ impl GuiPersistedUiState {
                 .iter()
                 .position(|row| row.address == selected_address)
         {
-            let _ = state.apply_public_server_selection(index);
+            // Older UI files can remember a highlight that predates a host or
+            // port edit. Restoring it must not turn a saved connection into
+            // an unsaved draft before the first runtime pump.
+            if state
+                .saved_configuration
+                .host
+                .as_deref()
+                .is_none_or(|host| host.trim().is_empty())
+            {
+                let _ = state.apply_public_server_selection(index);
+            } else {
+                state.set_selected_public_server_index(Some(index));
+            }
         }
         if let Some(selected_directory) = self.selected_media_search_directory.as_deref()
             && let Some(index) = state
