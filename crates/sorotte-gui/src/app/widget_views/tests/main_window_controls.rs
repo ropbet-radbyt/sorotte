@@ -781,7 +781,7 @@ fn participant_status_tones_are_derived_from_typed_status_not_display_text() {
 }
 
 #[test]
-fn gui_shell_app_state_displays_plex_playlist_rows_by_media_name() {
+fn gui_shell_app_state_displays_resolved_playlist_titles_without_changing_keys() {
     let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
         shared_playlist_enabled: Some(true),
         ..StoredClientSettings::default()
@@ -807,7 +807,13 @@ fn gui_shell_app_state_displays_plex_playlist_rows_by_media_name() {
     let playlist_row = tree
         .find("main-window:playlist:0")
         .expect("Plex playlist row should exist");
-    assert_eq!(playlist_row.label, media_name);
+    assert_eq!(playlist_row.label, "Gurren Lagann Episode 3");
+    state.main_window.playlist[0].source_state.media_title = Some("Decoded title".to_owned());
+    let tree = state.main_window_widget_tree();
+    assert_eq!(
+        tree.find("main-window:playlist:0").unwrap().label,
+        "Decoded title"
+    );
     assert_eq!(
         state.current_shared_playlist_entries(),
         vec![playlist_entry]

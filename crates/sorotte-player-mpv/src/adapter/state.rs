@@ -321,6 +321,7 @@ impl Default for MpvAdapter {
 
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct MpvObservedState {
+    pub(super) media_title: Option<(PlayerMediaGeneration, String)>,
     pub(super) path: Option<String>,
     pub(super) duration_seconds: Option<f64>,
     pub(super) size_bytes: Option<u64>,

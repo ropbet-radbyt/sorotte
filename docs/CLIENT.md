@@ -110,6 +110,12 @@ You can also set the path directly in the GUI or with CLI environment variables:
 $env:SOROTTE_CLIENT_MPV_MANAGED_BIN = "C:\path\to\mpv.exe"
 ```
 
+### Track defaults and titles
+
+The desktop app starts managed mpv with a preference for Japanese audio, English as a fallback and English subtitles. For YouTube it prefers English audio when available. Use the player’s extra arguments to override these defaults, for example `--alang=fr,en` and `--slang=fr` or `--sid=no`. An explicit audio language or track ID also takes priority on YouTube. An independently launched mpv keeps its own defaults.
+
+Sorotte shows the active player’s title when available, including embedded tags and titles resolved by the YouTube extractor. Plex playlist entries prefer their supplied title over the filename. These labels leave the shared playlist and file matching unchanged.
+
 ## CLI Managed mpv
 
 Managed mode starts `mpv`, creates or uses a JSON IPC endpoint, attaches to it, and then joins the Sorotte or Syncplay-compatible server.

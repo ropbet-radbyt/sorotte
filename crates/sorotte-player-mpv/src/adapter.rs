@@ -1537,6 +1537,13 @@ impl MpvAdapter {
             .extend(ipc_client.take_connection_events());
     }
 
+    /// Display only. A filename or stream URL is still the playback identity.
+    pub fn media_title(&self, generation: PlayerMediaGeneration) -> Option<&str> {
+        let (observed, title) = self.observed_state.media_title.as_ref()?;
+        (*observed == generation && self.observation_media_generation() == Some(generation))
+            .then_some(title.as_str())
+    }
+
     pub fn current_path(&self) -> Option<&str> {
         self.current_path.as_deref()
     }
@@ -3446,6 +3453,7 @@ impl MpvAdapter {
     }
 
     fn reset_timeline_metadata(&mut self) {
+        self.observed_state.media_title = None;
         self.timeline_kind = PlayerTimelineKind::Unknown;
         self.ytdl_is_live = false;
         self.ytdl_is_live_metadata_generation = None;
@@ -3982,6 +3990,30 @@ impl MpvAdapter {
             MPV_PROPERTY_YTDL_IS_LIVE => {
                 self.observe_ytdl_is_live_for_current_generation(
                     data.is_some_and(Self::metadata_boolean_is_true),
+                );
+                false
+            }
+            MPV_PROPERTY_MEDIA_TITLE => {
+                // mpv can fall back to a locator before the tags or ytdl
+                // title arrive. Never expose a signed URL or a local path.
+                self.observed_state.media_title = self.observation_media_generation().zip(
+                    data.and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|title| {
+                            !title.is_empty()
+                                && !title.contains("://")
+                                && !title.to_ascii_lowercase().contains("x-plex-token")
+                                && !title.starts_with(['/', '\\'])
+                                && !title.contains(":\\")
+                                && !title.contains(":/")
+                        })
+                        .map(|title| {
+                            title
+                                .chars()
+                                .take(256)
+                                .map(|c| if c.is_control() { ' ' } else { c })
+                                .collect()
+                        }),
                 );
                 false
             }

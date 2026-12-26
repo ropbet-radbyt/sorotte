@@ -751,7 +751,7 @@ fn gui_persisted_config_runtime_owner_sets_player_media_titles_for_plex_and_loca
             format!("open:{playback_url}"),
             "set:force-media-title=Metadata Episode Title".to_owned(),
             "open:C:/media/Local Episode.mkv".to_owned(),
-            "set:force-media-title=Local Episode.mkv".to_owned(),
+            "set:force-media-title=".to_owned(),
         ]
     );
     assert!(

@@ -289,15 +289,26 @@ pub(crate) fn spawn_managed_mpv_and_attach(
         #[cfg(test)]
         drop_observer: None,
     };
-    let adapter = connect_mpv_adapter_with_retry(&ipc_path, connect_timeout, connect_poll_interval)
-        .map_err(|error| {
-            format!(
-                "managed mpv launched but GUI JSON IPC attach failed (mpv_bin={}, ipc={}): {error}",
-                config.program.display(),
-                ipc_path
-            )
-        })?;
+    let mut adapter = connect_mpv_adapter_with_retry(
+        &ipc_path,
+        connect_timeout,
+        connect_poll_interval,
+    )
+    .map_err(|error| {
+        format!(
+            "managed mpv launched but GUI JSON IPC attach failed (mpv_bin={}, ipc={}): {error}",
+            config.program.display(),
+            ipc_path
+        )
+    })?;
+    adapter.set_youtube_audio_default(use_default_audio_language(&config.extra_args));
     Ok((adapter, guard))
+}
+
+fn use_default_audio_language(extra_args: &[String]) -> bool {
+    !extra_args
+        .iter()
+        .any(|arg| arg.starts_with("--alang") || arg.starts_with("--aid="))
 }
 
 fn managed_mpv_launch_args(
@@ -314,6 +325,9 @@ fn managed_mpv_launch_args(
         "--keep-open-pause=yes".to_owned(),
         "--drag-and-drop=no".to_owned(),
         "--ytdl=yes".to_owned(),
+        "--alang=ja,en".to_owned(),
+        "--slang=en".to_owned(),
+        "--subs-with-matching-audio=yes".to_owned(),
     ];
     if let Some(path) = downloader_path {
         args.push(format!(
@@ -833,6 +847,15 @@ mod tests {
     }
 
     #[test]
+    fn managed_player_track_preferences_can_be_overridden() {
+        let overrides = ["--alang=fr".to_owned(), "--slang=de".to_owned()];
+        assert!(super::use_default_audio_language(&[]));
+        assert!(!super::use_default_audio_language(&overrides));
+        assert!(!super::use_default_audio_language(&["--aid=2".to_owned()]));
+        assert!(managed_mpv_launch_args("pipe", &overrides, None).ends_with(&overrides));
+    }
+
+    #[test]
     fn managed_mpv_launch_args_preserve_local_cache_defaults_before_extra_args() {
         let args = managed_mpv_launch_args(
             r"\\.\pipe\sorotte-gui-mpv-test",
@@ -851,6 +874,9 @@ mod tests {
                 "--keep-open-pause=yes".to_owned(),
                 "--drag-and-drop=no".to_owned(),
                 "--ytdl=yes".to_owned(),
+                "--alang=ja,en".to_owned(),
+                "--slang=en".to_owned(),
+                "--subs-with-matching-audio=yes".to_owned(),
                 r"--input-ipc-server=\\.\pipe\sorotte-gui-mpv-test".to_owned(),
                 "--profile=syncplay".to_owned(),
             ]
@@ -900,6 +926,9 @@ mod tests {
                 "--keep-open-pause=yes".to_owned(),
                 "--drag-and-drop=no".to_owned(),
                 "--ytdl=yes".to_owned(),
+                "--alang=ja,en".to_owned(),
+                "--slang=en".to_owned(),
+                "--subs-with-matching-audio=yes".to_owned(),
                 "--script-opts-append=ytdl_hook-ytdl_path=C:/Tools/yt-dlp.exe".to_owned(),
                 r"--input-ipc-server=\\.\pipe\sorotte-gui-mpv-test".to_owned(),
                 "--profile=syncplay".to_owned(),

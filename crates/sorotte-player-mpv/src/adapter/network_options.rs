@@ -1112,6 +1112,22 @@ impl MpvAdapter {
         ))
     }
 
+    /// Managed players may select a different language for YouTube. Never
+    /// carry this per-load choice into a subsequent file or Plex stream.
+    pub fn set_youtube_audio_default(&mut self, prefer_english: bool) {
+        self.network_options.prefer_english_on_youtube = prefer_english;
+    }
+
+    pub(super) fn network_load_options(&self, path: &str) -> serde_json::Map<String, Value> {
+        let mut options = self.network_media_options_map();
+        if self.network_options.prefer_english_on_youtube
+            && sorotte_player_api::YoutubeVideo::from_playlist_url(path).is_some()
+        {
+            options.insert("alang".into(), json!("en"));
+        }
+        options
+    }
+
     pub(super) fn network_media_options_map(&self) -> serde_json::Map<String, Value> {
         self.network_options
             .network_media_options
@@ -1997,6 +2013,7 @@ pub(super) struct DeferredAuthoritativePathObservation {
 }
 
 pub(super) struct NetworkOptionsState {
+    pub(super) prefer_english_on_youtube: bool,
     pub(super) network_media_options: BTreeMap<String, String>,
     pub(super) network_media_options_hook_enabled: bool,
     pub(super) network_media_options_hook_loaded: bool,
@@ -2041,6 +2058,7 @@ pub(super) struct NetworkOptionsState {
 impl Default for NetworkOptionsState {
     fn default() -> Self {
         Self {
+            prefer_english_on_youtube: false,
             network_media_options: BTreeMap::new(),
             network_media_options_hook_enabled: true,
             network_media_options_hook_loaded: false,
@@ -2482,7 +2500,7 @@ impl MpvAdapter {
     }
 
     pub(super) fn send_network_media_loadfile(&mut self, path: &str) -> Result<(), PlayerError> {
-        let mut options = self.network_media_options_map();
+        let mut options = self.network_load_options(path);
         if let Some(startup) = self.stream_recovery.youtube_startup {
             // The room owns the play range. Otherwise ytdl_hook imports t,
             // start and end from the link and exposes a spurious seek to peers.

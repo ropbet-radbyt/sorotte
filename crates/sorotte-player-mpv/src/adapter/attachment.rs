@@ -336,6 +336,7 @@ impl MpvAdapter {
             // unrelated tags.
             (MPV_OBS_YTDL_IS_LIVE_ID, MPV_PROPERTY_YTDL_IS_LIVE),
             (MPV_OBS_METADATA_ID, MPV_PROPERTY_METADATA),
+            (MPV_OBS_MEDIA_TITLE_ID, MPV_PROPERTY_MEDIA_TITLE),
             (MPV_OBS_EOF_REACHED_ID, MPV_PROPERTY_EOF_REACHED),
         ];
 
