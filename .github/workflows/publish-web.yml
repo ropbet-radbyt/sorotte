@@ -1,0 +1,123 @@
+name: Publish web gateway
+
+# An explicit release record on the deployment branch keeps publishing separate
+# from normal pushes, pull requests and the native server's release tags.
+on:
+  push:
+    branches: [deploy/web]
+    paths: [deploy/web/release.txt]
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+concurrency:
+  group: publish-sorotte-web
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/sorotte-web
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require the current stable release and its exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r tag revision < deploy/web/release.txt
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $revision =~ ^[a-f0-9]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$tag"
+          git fetch --no-tags --depth=1 origin "refs/tags/$tag"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$revision"
+          mkdir source
+          git archive "$revision" | tar -x -C source
+          python -c 'import sys, tomllib; assert tomllib.load(open("source/Cargo.toml", "rb"))["workspace"]["package"]["version"] == sys.argv[1]' "${tag#v}"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "REVISION=$revision" >> "$GITHUB_ENV"
+
+      - name: Build the released gateway, browser player and audio bundles
+        run: |
+          docker build --provenance=false --platform linux/amd64 -f source/Dockerfile.web \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            --label "org.opencontainers.image.version=${TAG#v}" \
+            --label 'org.opencontainers.image.title=Sorotte Web' \
+            -t "$IMAGE:$TAG" source
+
+      - name: Check both origins under the deployment limits
+        run: |
+          id=$(docker run -d --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 256m --pids-limit 96 -p 127.0.0.1::8090 \
+            -e TOKIO_WORKER_THREADS=2 -e SOROTTE_WEB_SERVER=sorotte-server:8999 \
+            -e SOROTTE_WEB_TLS_NAME=watch.example.com \
+            -e SOROTTE_WEB_ORIGIN=https://watch.example.com \
+            -e SOROTTE_WEB_PLAYER_ORIGIN=https://player.example.com "$IMAGE:$TAG")
+          trap 'docker logs "$id"; docker rm -f "$id"' EXIT
+          base="http://$(docker port "$id" 8090/tcp)"
+          curl -fsS --retry 5 --retry-connrefused -H 'Host: watch.example.com' "$base/" -o home
+          grep -Fq 'https://player.example.com' home
+          curl -fsS -H 'Host: watch.example.com' "$base/app.js" | cmp source/crates/sorotte-web/static/app.js -
+          curl -fsS -H 'Host: watch.example.com' "$base/player.wasm" -o player.wasm
+          node -e 'new WebAssembly.Module(require("fs").readFileSync("player.wasm"))'
+          curl -fsS -H 'Host: player.example.com' "$base/youtube-player" -o /dev/null
+          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: player.example.com' "$base/")" = 403
+          sha256sum player.wasm home
+
+      - name: Save the tested image for offline installation
+        run: docker save "$IMAGE:$TAG" | gzip -1 > sorotte-web.tar.gz
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sorotte-web-linux-amd64
+          path: sorotte-web.tar.gz
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Publish, sign and verify the version before updating latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>lookup-error; then
+            echo "::error::Refusing to overwrite $IMAGE:$TAG"
+            exit 1
+          fi
+          if ! grep -Eiq 'manifest unknown|no such manifest|not found|name unknown' lookup-error; then
+            # GHCR can deny pulls before the repository's first package exists.
+            cat lookup-error
+            status=$(gh api -i "/users/$GITHUB_REPOSITORY_OWNER/packages/container/sorotte-web" 2>/dev/null | head -1 || true)
+            [[ $status == *" 404"* ]]
+          fi
+          docker push "$IMAGE:$TAG"
+          ref=$(docker image inspect "$IMAGE:$TAG" --format '{{index .RepoDigests 0}}')
+          [[ $ref == "$IMAGE@sha256:"* ]]
+          test "$(docker buildx imagetools inspect "$ref" --raw | jq -r .config.digest)" = "$(docker image inspect "$IMAGE:$TAG" --format '{{.Id}}')"
+          cosign sign --yes -a "sourceSha=$REVISION" "$ref"
+          cosign verify --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            -a "sourceSha=$REVISION" "$ref" > /dev/null
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          docker buildx imagetools create --prefer-index=false -t "$IMAGE:latest" "$ref"
+          test "$(docker buildx imagetools inspect "$IMAGE:latest" | awk '/^Digest:/ {print $2}')" = "${ref#*@}"
+          echo "$TAG ($REVISION) and latest point to $ref" | tee -a "$GITHUB_STEP_SUMMARY"
