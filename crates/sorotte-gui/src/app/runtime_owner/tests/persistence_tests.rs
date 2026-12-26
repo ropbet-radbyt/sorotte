@@ -9,6 +9,35 @@ mod concurrent_writers;
 mod queued_saves;
 
 #[test]
+fn startup_saved_connect_ignores_an_old_server_highlight_without_a_port() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let settings = StoredClientSettings {
+        host: Some("127.0.0.1".into()),
+        port: Some(port),
+        room: Some("Movie night".into()),
+        public_servers: Some(vec![("Local".into(), "127.0.0.1".into())]),
+        ..Default::default()
+    };
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&settings);
+    state.apply_persisted_ui_state(&GuiPersistedUiState {
+        selected_public_server_address: Some("127.0.0.1".into()),
+        ..Default::default()
+    });
+    let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(None);
+    let handle = GuiQueuedRuntimeBridgeHandle::default();
+    pump_and_apply_runtime_owner_actions(&mut owner, &handle, &mut state);
+    let active = &owner
+        .active_session_settings
+        .as_ref()
+        .expect("auto-connect")
+        .settings;
+    assert_eq!(active.port, Some(port));
+    assert_eq!(active.room.as_deref(), Some("Movie night"));
+    assert!(!state.has_unsaved_configuration_changes());
+}
+
+#[test]
 fn startup_saved_connect_leaves_an_edited_connection_alone() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let settings = StoredClientSettings {

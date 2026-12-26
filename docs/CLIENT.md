@@ -31,6 +31,8 @@ After connecting, the main window supports room/user/file browsing, chat, readin
 
 Readiness-capable Sorotte rooms keep the user's Ready/Not Ready intent separate from loading, buffering, seeking, and recovery. Player Play/Pause gestures count as deliberate readiness changes, while automatic player corrections do not. See [Readiness and automatic start](READINESS.md) for the full behavior and CLI commands.
 
+On startup the saved host and port take priority over the last highlighted entry in the public server list. A saved connection can still open automatically if that entry changed. Editing the connection before startup completes leaves the new values alone.
+
 ### Synchronization presets
 
 Open **Overview** or **Playback & Search** in settings to choose a synchronization preset:
