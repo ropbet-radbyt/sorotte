@@ -75,6 +75,22 @@ impl YoutubeVideo {
         Self::from_playlist_url(value).map(|video| video.watch_url())
     }
 
+    fn watch_needs_selection(url: &Url) -> bool {
+        let mut seen_video = false;
+        for (key, _) in url.query_pairs() {
+            if key == "list" {
+                return true;
+            }
+            if key == "v" {
+                if seen_video {
+                    return true;
+                }
+                seen_video = true;
+            }
+        }
+        false
+    }
+
     /// A collection or an ambiguous watch link cannot safely select the same
     /// item on every player. Leave other media and live links to their provider.
     pub fn playback_url(value: &str) -> Result<Option<String>, &'static str> {
@@ -89,13 +105,7 @@ impl YoutubeVideo {
         {
             let path = url.path().trim_end_matches('/');
             if matches!(path, "/playlist" | "/embed/videoseries")
-                || (path == "/watch"
-                    && (url.query_pairs().any(|(key, _)| key == "list")
-                        || url
-                            .query_pairs()
-                            .filter(|(key, _)| key == "v")
-                            .nth(1)
-                            .is_some()))
+                || (path == "/watch" && Self::watch_needs_selection(&url))
             {
                 return Err(
                     "Open a single YouTube video and paste its link. A playlist or multiple video IDs cannot be played in sync.",
@@ -144,6 +154,31 @@ mod tests {
                 "https://www.youtube.com/watch?v=abcDEF12_3-"
             );
             assert_eq!(youtube_video_id(link).as_deref(), Some(video.id()));
+        }
+    }
+
+    #[test]
+    fn watch_links_require_an_unambiguous_selection_before_playback() {
+        for query in [
+            "list=RDabcDEF12_3-",
+            "v=&list=RDabcDEF12_3-",
+            "v=abcDEF12_3-&t=30&v=abcDEF12_3-",
+            "v=abcDEF12_3-&%76=ABCdef12_3-",
+        ] {
+            let link = format!("https://youtube.com/watch?{query}");
+            assert!(YoutubeVideo::playback_url(&link).is_err(), "{query}");
+        }
+        let video = "https://www.youtube.com/watch?v=abcDEF12_3-";
+        let mix = format!("{video}&list=RDabcDEF12_3-&start_radio=1");
+        assert_eq!(
+            YoutubeVideo::playback_url(&mix).unwrap().as_deref(),
+            Some(video)
+        );
+        for other in [
+            "https://youtube.com/watch?t=10&v=bad",
+            "https://example.org/watch?list=1",
+        ] {
+            assert_eq!(YoutubeVideo::playback_url(other), Ok(None));
         }
     }
 

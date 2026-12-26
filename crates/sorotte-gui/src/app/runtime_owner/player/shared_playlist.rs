@@ -355,23 +355,25 @@ impl GuiPersistedConfigRuntimeOwner {
                 .map(SharedPlaylistImportItem::into_dispatch_item)
                 .collect::<Vec<_>>()
         } else {
-            paths
-                .iter()
-                .filter_map(|path| {
-                    let local_file =
-                        Self::shared_playlist_local_file_update_for_path(path, paths.len() == 1);
-                    if local_file.is_none()
-                        && (!path.contains("://")
-                            || Self::shared_playlist_import_path_is_absolute(path))
-                    {
-                        return None;
-                    }
-                    Some(GuiSharedPlaylistOpenItem {
-                        published_entry: shared_playlist_entry_for_media_path(path)?,
-                        local_origin: local_file.and_then(|file| file.path),
-                    })
-                })
-                .collect()
+            let mut selected = Vec::with_capacity(paths.len());
+            for path in &paths {
+                let local_file =
+                    Self::shared_playlist_local_file_update_for_path(path, paths.len() == 1);
+                if local_file.is_none()
+                    && (!path.contains("://")
+                        || Self::shared_playlist_import_path_is_absolute(path))
+                {
+                    continue;
+                }
+                let Some(published_entry) = shared_playlist_entry_for_media_path(path) else {
+                    continue;
+                };
+                selected.push(GuiSharedPlaylistOpenItem {
+                    published_entry,
+                    local_origin: local_file.and_then(|file| file.path),
+                });
+            }
+            selected
         };
         if items.is_empty() && !imported_from_file {
             return Err(

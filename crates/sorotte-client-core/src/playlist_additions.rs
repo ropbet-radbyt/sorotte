@@ -2,15 +2,13 @@
 /// lower-level deduplicator when merging edits from older clients, where
 /// the exact spelling of an editor's row must survive a concurrent append.
 pub fn unique_playlist_additions(current: &[String], entries: Vec<String>) -> Vec<(String, usize)> {
-    sorotte_player_api::unique_playlist_additions(current, entries)
-        .into_iter()
-        .map(|(key, slot)| {
-            (
-                crate::YoutubeVideo::canonical_watch_url(&key).unwrap_or(key),
-                slot,
-            )
-        })
-        .collect()
+    let mut additions = sorotte_player_api::unique_playlist_additions(current, entries);
+    for (key, _) in &mut additions {
+        if let Some(url) = crate::YoutubeVideo::canonical_watch_url(key) {
+            *key = url;
+        }
+    }
+    additions
 }
 
 /// A downloaded playlist may have a generic text extension.
