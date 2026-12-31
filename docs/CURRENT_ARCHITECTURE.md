@@ -2,7 +2,7 @@
 
 Generated from [coverage/current-architecture.toml](../coverage/current-architecture.toml). Update that catalog, then run `python scripts/architecture_index.py --write`.
 
-Release 0.2.30; landed base `f4e2b1dbb792257bd987f8d0352b1d560ed4b330`; fixing commit **pending**; hosted evidence **pending**. The v0.2.30 candidate adds selectable 1080p and 60 fps casting, TCP fallback, playback stats and in-player controls.
+Release 0.2.31; landed base `7aa0c13c467d882519c827aa3b690aa4a8a1bcbd`; fixing commit **pending**; hosted evidence **pending**. The v0.2.31 candidate adds saved casting defaults, direct mpv viewing and AV1 and HEVC negotiation, and reduces preview and media probing overhead.
 
 ## Authority flow
 

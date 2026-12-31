@@ -1,11 +1,11 @@
 schema_version = 1
 
 [release]
-version = "0.2.30"
-base_sha = "f4e2b1dbb792257bd987f8d0352b1d560ed4b330"
+version = "0.2.31"
+base_sha = "7aa0c13c467d882519c827aa3b690aa4a8a1bcbd"
 fixing_sha = "pending"
 hosted = "pending"
-note = "The v0.2.30 candidate adds selectable 1080p and 60 fps casting, TCP fallback, playback stats and in-player controls."
+note = "The v0.2.31 candidate adds saved casting defaults, direct mpv viewing and AV1 and HEVC negotiation, and reduces preview and media probing overhead."
 
 [[crate]]
 name = "sorotte-secret"
