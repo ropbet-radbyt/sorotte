@@ -292,6 +292,23 @@ impl GuiPersistedConfigRuntimeOwner {
                     target,
                 );
             }
+            GuiRuntimeRequest::SetCastDefault(value) => {
+                let patch = GuiPersistedSettingsPatch::CastDefault(value);
+                if let Err(error) = self.persist_saved_settings_patch(projected_state, &patch) {
+                    Self::push_runtime_error_notification(
+                        handle,
+                        projected_state,
+                        format!("Could not save the casting preference. {error}"),
+                    );
+                    return false;
+                }
+                Self::push_actions_and_project(
+                    handle,
+                    projected_state,
+                    vec![GuiShellAction::ApplyGuiPersistedSettingsPatch(patch)],
+                );
+                return true;
+            }
             GuiRuntimeRequest::SetPluginEnabled { plugin, enabled } => {
                 return self.handle_set_plugin_enabled_request(
                     handle,
@@ -566,7 +583,12 @@ impl GuiPersistedConfigRuntimeOwner {
                         let pipe = pipe.filter(|p| !p.is_empty()).ok_or_else(|| {
                             "Connect mpv in Player Settings before casting.".to_owned()
                         })?;
-                        session.open_casting(pipe)
+                        session.open_casting(
+                            pipe,
+                            &crate::app::casting_defaults::CastDefaults::from_settings(
+                                &projected_state.settings.saved,
+                            ),
+                        )
                     });
                 if let Err(message) = result {
                     handle.push_action(GuiShellAction::PushTransientNotification {

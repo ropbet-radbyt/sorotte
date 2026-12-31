@@ -30,6 +30,7 @@ pub(in crate::app) enum GuiShellAction {
     ApplyStartupPublicServerCache(Vec<(String, String)>),
     TriggerSelectedMenuAction,
     InvokeMenuAction(MenuActionId),
+    SetCastDefault(crate::app::casting_defaults::CastSetting),
     SetPluginEnabled {
         plugin: GuiPluginSelection,
         enabled: bool,

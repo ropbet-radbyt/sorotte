@@ -180,6 +180,10 @@ impl GuiShellDispatchPlan {
                             .push(GuiRuntimeRequest::JoinNearestBufferedSeekPreparation);
                     }
                 }
+                GuiShellAction::SetCastDefault(value) => {
+                    plan.pre_shell_runtime_requests
+                        .push(GuiRuntimeRequest::SetCastDefault(value));
+                }
                 GuiShellAction::SetPluginEnabled { plugin, enabled } => {
                     plan.pre_shell_runtime_requests
                         .push(GuiRuntimeRequest::SetPluginEnabled { plugin, enabled });

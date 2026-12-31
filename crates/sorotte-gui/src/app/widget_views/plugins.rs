@@ -84,6 +84,29 @@ impl SorotteGuiShellAppState {
                         false,
                     )
                 };
+                let defaults = crate::app::casting_defaults::CastDefaults::from_settings(
+                    &self.configuration.settings,
+                );
+                let checkbox = |id, label, on| {
+                    GuiWidgetNode::leaf(
+                        id,
+                        label,
+                        GuiWidgetKind::Checkbox,
+                        Some(bool_label(on).to_owned()),
+                        casting_enabled,
+                        false,
+                    )
+                };
+                let choice = |id, label, text| {
+                    GuiWidgetNode::leaf(
+                        id,
+                        label,
+                        GuiWidgetKind::Select,
+                        Some(text),
+                        casting_enabled,
+                        false,
+                    )
+                };
                 let instructions = if cfg!(windows) {
                     "Use Cast beside Change Room to share a window or watch a room member in mpv."
                 } else {
@@ -94,6 +117,21 @@ impl SorotteGuiShellAppState {
                         "plugins:casting:enabled", "Plugin Enabled", GuiWidgetKind::Checkbox,
                         Some(bool_label(casting_enabled).to_owned()), true, false
                     ).with_tooltip("Show casting in the room header. Turning this off stops your current cast."),
+                    GuiWidgetNode::branch("plugins:casting:presenting", "When sharing", GuiWidgetKind::Panel,
+                        vec![
+                            choice("plugins:casting:resolution", "Resolution", format!("{}p", defaults.resolution)),
+                            choice("plugins:casting:fps", "Frame rate", format!("{} fps", defaults.fps)),
+                            choice("plugins:casting:codec", "Video codec", defaults.codec.to_owned()),
+                            checkbox("plugins:casting:audio", "Share application audio by default", defaults.app_audio),
+                        ]),
+                    status("plugins:casting:compatibility", "Compatibility",
+                        "H.265 and AV1 need WebView2 support. Check the available choices before sharing. Every viewer needs the selected codec."),
+                    GuiWidgetNode::branch("plugins:casting:playback", "When watching or previewing", GuiWidgetKind::Panel,
+                        vec![
+                            checkbox("plugins:casting:aspect", "Keep original proportions in mpv", defaults.keep_aspect),
+                            checkbox("plugins:casting:stats", "Show playback stats in mpv", defaults.playback_stats),
+                        ]),
+                    status("plugins:casting:defaults", "Defaults", "Changes apply to your next cast. Viewers join directly in mpv. Press Ctrl+I to toggle stats."),
                     status("plugins:casting:room", "Room controls", instructions),
                     status("plugins:casting:playlist", "Playlist",
                         "Sharing pauses playback. Resuming playback or editing the shared playlist ends the cast."),

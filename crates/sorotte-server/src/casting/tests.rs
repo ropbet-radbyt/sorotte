@@ -88,6 +88,7 @@ fn presenting() -> ServerRuntime {
         Cast {
             id: 1,
             owner: "owner".into(),
+            codec: cast::VideoCodec::H264,
             epoch,
             starting: None,
             presenter: Participant {
@@ -243,4 +244,32 @@ fn pending_offer_cannot_override_a_newer_transport_or_playlist() {
         r.prune_casts();
         assert!(r.casting.unwrap().rooms.is_empty());
     }
+}
+
+#[test]
+fn cast_codec_discovery_rejects_incompatible_viewers_before_negotiation() {
+    let mut r = presenting();
+    login(&mut r, "viewer", "one");
+    r.casting
+        .as_mut()
+        .unwrap()
+        .rooms
+        .get_mut("one")
+        .unwrap()
+        .codec = cast::VideoCodec::Av1;
+    let poll = request(&mut r, "viewer", json!({"op":"poll"}));
+    assert_eq!(poll["videoCodecs"], json!(["H264", "H265", "AV1"]));
+    assert_eq!(poll["codec"], "AV1");
+    for offer in [
+        json!({"op":"join","id":1,"offer":"old"}),
+        json!({"op":"join","id":1,"offer":"different","codec":"H265"}),
+        json!({"op":"join","id":1,"offer":"unknown","codec":"invalid"}),
+    ] {
+        let reply = request(&mut r, "viewer", offer);
+        assert!(reply["error"].is_string());
+        assert!(reply["role"].is_null());
+    }
+    let service = r.casting.unwrap();
+    assert!(service.rooms["one"].viewers.is_empty());
+    assert!(service.last_offer.is_empty());
 }

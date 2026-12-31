@@ -1,5 +1,18 @@
+const videoCodecs = { H264: "H.264", H265: "H.265", AV1: "AV1" };
+
+function videoFormats(formats, codec) {
+    return formats.filter(c => {
+        if (c.mimeType.toUpperCase() !== "VIDEO/" + codec) return false;
+        const params = new URLSearchParams((c.sdpFmtpLine || "").replaceAll(";", "&"));
+        // Use a single interoperable profile on both encoders.
+        if (codec === "H264") return params.get("packetization-mode") === "1";
+        if (codec === "H265") return (params.get("profile-id") || "1") === "1";
+        return codec === "AV1" && (params.get("profile") || "0") === "0";
+    });
+}
+
 // Both endpoints offer to the room's relay. No external ICE services.
-async function offer(pc, stream, height, fps) {
+async function offer(pc, stream, height, fps, codec) {
     const full = height === 1080;
     const maxBitrate = full ? (fps === 60 ? 10000000 : 6500000) : (fps === 60 ? 6000000 : 3800000);
     // Share one captured track between two encoders. With H.264 simulcast
@@ -11,12 +24,18 @@ async function offer(pc, stream, height, fps) {
         if (stream && video) options.sendEncodings = [mid === 2
             ? { scaleResolutionDownBy: full ? 3 : 2, maxFramerate: fps, maxBitrate: fps === 60 ? 720000 : 490000 }
             : { scaleResolutionDownBy: 1, maxFramerate: fps, maxBitrate }];
-        const codecs = RTCRtpSender.getCapabilities(kind).codecs.filter(c => video ?
-            (c.mimeType === "video/H264" && c.sdpFmtpLine?.includes("packetization-mode=1")) ||
-            c.mimeType === "video/rtx" :
-            c.mimeType === "audio/opus" || (!stream && c.mimeType === "audio/red"));
-        if (!codecs.some(c => c.mimeType === (video ? "video/H264" : "audio/opus"))) {
-            throw Error("H.264 and Opus are required.");
+        const api = stream ? RTCRtpSender : RTCRtpReceiver;
+        const supported = api.getCapabilities(kind).codecs;
+        const codecs = video ? videoFormats(supported, codec) :
+            supported.filter(c => c.mimeType === "audio/opus" || (!stream && c.mimeType === "audio/red"));
+        if (video) {
+            if (!codecs.length) throw Error((globalThis.chrome?.webview ? "Desktop casting in this WebView2 runtime" : "This browser") +
+                " cannot " + (stream ? "send " : "play ") +
+                (videoCodecs[codec] || "this codec") + ". " +
+                (stream ? "Choose another codec." : "Try another browser or ask the presenter to use H.264."));
+            codecs.push(...supported.filter(c => c.mimeType === "video/rtx"));
+        } else if (!codecs.some(c => c.mimeType === "audio/opus")) {
+            throw Error("This browser needs Opus audio support to cast.");
         }
         const track = stream?.getTracks().find(t => t.kind === kind);
         const transceiver = pc.addTransceiver(track || kind, options);
@@ -82,7 +101,7 @@ function mediaStats(report, previous, publishing) {
     return out;
 }
 
-export function castPanel(root, send, dismiss, { watchId, windowAudio, onPlayback } = {}) {
+export function castPanel(root, send, dismiss, { watchId, windowAudio, onPlayback, defaults, onWatchError } = {}) {
     let state = {}, generation = 0, stream, peer, busy = false, closed = false;
     let captureTimer, audioSource;
     let previousStats;
@@ -99,23 +118,29 @@ export function castPanel(root, send, dismiss, { watchId, windowAudio, onPlaybac
         b.onclick = action;
         return b;
     }
-    function choice(name, values, suffix) {
+    function choice(name, values, suffix, initial) {
         const label = node("label", name + " ");
         const select = node("select");
         for (const value of values) select.add(new Option(value + suffix, value));
-        try { select.value = localStorage.getItem("sorotte.cast." + name) || values[0]; } catch {}
+        select.value = String(initial ?? values[0]);
         if (!select.value) select.selectedIndex = 0;
-        select.onchange = () => {
-            try { localStorage.setItem("sorotte.cast." + name, select.value); } catch {}
-        };
         label.append(select);
         return select;
     }
-    const resolution = choice("Resolution", [720, 1080], "p");
-    const rate = choice("Frame rate", [30, 60], " fps");
+    const resolution = choice("Resolution", [720, 1080], "p", defaults?.resolution);
+    const rate = choice("Frame rate", [30, 60], " fps", defaults?.fps);
+    const format = choice("Codec", Object.values(videoCodecs), "", defaults?.codec);
+    const audio = node("input");
+    audio.type = "checkbox";
+    audio.checked = defaults?.appAudio !== false;
+    const audioLabel = node("label");
+    audioLabel.append(audio, windowAudio ? " Share application audio" : " Share audio when available");
+    const selectedCodec = () => format.value.replace(".", "");
     const quality = node("div");
     quality.className = "cast-quality";
-    quality.append(resolution.parentElement, rate.parentElement);
+    quality.append(resolution.parentElement, rate.parentElement, format.parentElement);
+    const compatibility = node("p", "");
+    compatibility.className = "cast-hint";
     const heading = node("h2", "Room casting");
     const status = node("p", "Checking room…");
     status.setAttribute("role", "status");
@@ -154,6 +179,7 @@ export function castPanel(root, send, dismiss, { watchId, windowAudio, onPlaybac
         previous = null;
     }
     function leave(message = "") {
+        if (onWatchError && message) return onWatchError(message);
         if (state.role) send({ op: "leave", id: state.id });
         reset();
         state = {};
@@ -269,10 +295,12 @@ export function castPanel(root, send, dismiss, { watchId, windowAudio, onPlaybac
                     });
                 };
             }
-            const sdp = await offer(pc, stream, Number(resolution.value), Number(rate.value));
+            const codec = stream ? selectedCodec() : state.codec || "H264";
+            const sdp = await offer(pc, stream, Number(resolution.value), Number(rate.value), codec);
             if (generation !== token) return;
             const request = stream ? { op: "start", room: state.room, offer: sdp } : { op: "join", id: state.id, offer: sdp };
             if (state.fullHd && (!stream || resolution.value === "1080")) request.fullHd = true;
+            if (codec !== "H264") request.codec = codec;
             send(request);
         } catch (e) {
             if (generation === token) leave(e.message);
@@ -307,10 +335,42 @@ export function castPanel(root, send, dismiss, { watchId, windowAudio, onPlaybac
             status.textContent = "Selecting a source starts sharing immediately with everyone in this room. Application audio may include other windows of the same app.";
             resolution.options[1].disabled = !state.fullHd;
             if (!state.fullHd) resolution.value = "720";
-            actions.append(quality);
-            if (!windowAudio) actions.append(button("Choose tab", () => pick(true, true)));
-            actions.append(button(windowAudio ? "Window with app audio" : "Choose window", () => pick(true)),
-                button("Choose without audio", () => pick(false)));
+            const formats = globalThis.RTCRtpSender?.getCapabilities?.("video")?.codecs || [];
+            for (const option of format.options) {
+                const codec = option.value.replace(".", "");
+                const available = (state.videoCodecs || ["H264"]).includes(codec) &&
+                    videoFormats(formats, codec).length > 0;
+                option.disabled = !available;
+                option.textContent = option.value + (available ? "" : " (unavailable)");
+            }
+            if (format.selectedOptions[0]?.disabled) {
+                const supported = [...format.options].find(o => !o.disabled);
+                if (!supported) {
+                    status.textContent = "No compatible video encoder. Try another browser with WebRTC video support.";
+                    return;
+                }
+                format.value = supported.value;
+            }
+            const preferred = [...format.options].find(o => o.value === defaults?.codec);
+            const fallback = [];
+            if (preferred?.disabled) fallback.push(preferred.value);
+            if (Number(defaults?.resolution) === 1080 && !state.fullHd) fallback.push("1080p");
+            compatibility.textContent = (fallback.length ? fallback.join(" and ") +
+                " unavailable here. Check the settings above before sharing. " : "") +
+                "Every viewer needs the selected codec. H.264 works on the most devices.";
+            actions.append(quality, compatibility, audioLabel);
+            audioLabel.style.display = "block";
+            audioLabel.style.marginBottom = "12px";
+            if (windowAudio) {
+                const label = () => audio.checked ? "Window with app audio" : "Choose without audio";
+                const choose = button(label(), () => pick(audio.checked));
+                audio.onchange = () => { choose.textContent = label(); };
+                actions.append(choose);
+            } else {
+                actions.append(button("Choose tab", () => pick(audio.checked, true)),
+                    button("Choose window", () => pick(audio.checked)),
+                    button("Choose without audio", () => pick(false)));
+            }
         } else status.textContent = "Waiting for a presenter. This browser cannot share windows.";
     }
     const timer = setInterval(() => {
@@ -352,6 +412,7 @@ export function castPanel(root, send, dismiss, { watchId, windowAudio, onPlaybac
             }
             if (lost || (busy && !next.role && (stream || !peer) && (next.id || !next.canPresent)) ||
                 (error && busy) || (state.room && next.room !== state.room)) reset();
+            if (error && onWatchError) return onWatchError(error);
             if (error) warning.textContent = error;
             state = next;
             if (!peer && state.role) return leave(warning.textContent);
@@ -359,13 +420,14 @@ export function castPanel(root, send, dismiss, { watchId, windowAudio, onPlaybac
                 const expected = watchId;
                 watchId = null;
                 if (state.id === expected && !error) return connect();
+                if (onWatchError) return onWatchError("That cast has ended.");
                 warning.textContent = "That cast has ended.";
             }
             if (answer && peer) {
                 const pc = peer;
                 busy = false;
                 pc.setRemoteDescription({ type: "answer", sdp: answer }).catch(() => {
-                    if (peer === pc) leave("Media negotiation failed. Retry with a current browser that supports H.264 and Opus.");
+                    if (peer === pc) leave("Media negotiation failed. Try H.264 or a browser that supports the selected codec and Opus.");
                 });
             }
             render();

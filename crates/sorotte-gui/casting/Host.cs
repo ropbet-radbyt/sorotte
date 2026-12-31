@@ -15,6 +15,8 @@ sealed class Host : Form
     MpvSurface surface;
     CoreWebView2SharedBuffer buffer;
     bool writing;
+    readonly ulong watchId;
+    bool Viewer { get { return watchId != 0; } }
     WindowAudio audio;
     int queuedAudio;
     void StartAudio(string request)
@@ -51,15 +53,30 @@ sealed class Host : Form
         Text = "Sorotte · Room casting";
         ClientSize = new Size(800, 640);
         Controls.Add(browser);
-        Shown += async (sender, args) =>
-        {
-            try { await Run(); }
-            catch (Exception)
-            {
-                if (!IsDisposed) MessageBox.Show(this, "Unable to start casting. Check the attached mpv player, WebView2 runtime and casting files.", Text);
-            }
-            finally { Close(); }
-        };
+        UInt64.TryParse(Environment.GetEnvironmentVariable("SOROTTE_CAST_WATCH"), out watchId);
+        if (Viewer) ShowInTaskbar = false;
+    }
+
+    // Viewer startup must never show the control window, even briefly. Use
+    // an existing handle on the UI thread instead of waiting for Form.Shown.
+    async void Start()
+    {
+        try { await Run(); }
+        catch (Exception) {
+            if (!IsDisposed) Fail("Unable to start casting. Check the attached mpv player, WebView2 runtime and casting files.");
+        }
+        finally { if (!IsDisposed) Close(); }
+    }
+
+    void Fail(string reason)
+    {
+        if (Viewer) {
+            try { Console.WriteLine("viewer-error:" + reason.Replace('\r',' ').Replace('\n',' ')); }
+            catch (IOException) { }
+        } else {
+            MessageBox.Show(reason, "Sorotte");
+        }
+        Close();
     }
 
     async Task Run()
@@ -73,6 +90,13 @@ sealed class Host : Form
         var env = await CoreWebView2Environment.CreateAsync(null, profile, options);
         await browser.EnsureCoreWebView2Async(env);
         var core = browser.CoreWebView2;
+        core.ProcessFailed += (s, e) => {
+            if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited || IsDisposed) return;
+            BeginInvoke(new Action(() => {
+                if (IsDisposed) return;
+                Fail("The casting renderer stopped. Reopen Cast and try H.264 or update WebView2.");
+            }));
+        };
         var assets = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ui");
         core.SetVirtualHostNameToFolderMapping("cast.test", assets, CoreWebView2HostResourceAccessKind.Deny);
         core.Settings.AreDevToolsEnabled = false;
@@ -82,12 +106,14 @@ sealed class Host : Form
         core.NavigationStarting += (s, e) => { if (e.Uri != Page) e.Cancel = true; };
         core.NewWindowRequested += (s, e) => e.Handled = true;
         string endpoint = Environment.GetEnvironmentVariable("SOROTTE_CAST_MPV_PIPE");
+        if (Viewer && String.IsNullOrEmpty(endpoint)) throw new IOException("Missing mpv connection");
         if (!String.IsNullOrEmpty(endpoint))
         {
             surface = await Task.Run(() => new MpvSurface(endpoint));
             buffer = env.CreateSharedBuffer(MpvSurface.Capacity);
             core.NavigationCompleted += (s, e) => {
-                if (e.IsSuccess && core.Source == Page)
+                if (!e.IsSuccess) { Fail("Cannot open the casting helper. Check the installed casting files."); return; }
+                if (core.Source == Page)
                     core.PostSharedBufferToScript(buffer, CoreWebView2SharedBufferAccess.ReadWrite, "{}");
             };
         }
@@ -102,12 +128,11 @@ sealed class Host : Form
                 return;
             }
             if (message == "hide") { if (surface != null) Hide(); return; }
-            if (message == "show" && surface != null) { Show(); return; }
+            if (message == "show" && !Viewer && surface != null) { Show(); return; }
             if (message == "display-error") { DisplayFailed(); return; }
             if (message.StartsWith("connection-error:", StringComparison.Ordinal))
             {
-                Close();
-                MessageBox.Show(message.Substring("connection-error:".Length), "Sorotte");
+                Fail(message.Substring("connection-error:".Length));
                 return;
             }
             bool redraw = message.StartsWith("redraw:", StringComparison.Ordinal);
@@ -130,7 +155,8 @@ sealed class Host : Form
                         volume = await Task.Run(() => surface.Draw(pixels, w, h, preserve));
                     }
                     if (!IsDisposed)
-                        core.PostWebMessageAsString((surface.TakeStatsToggle() ? "{\"toggleStats\":true,\"mpvVolume\":" : "{\"mpvVolume\":") + volume.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}");
+                        core.PostWebMessageAsString((surface.TakeStatsToggle() ? "{\"toggleStats\":true,\"mpvVolume\":" : "{\"mpvVolume\":") + volume.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                            (surface.Minimized ? ",\"minimized\":true}" : "}"));
                 }
                 catch (Exception) { if (!IsDisposed) DisplayFailed(); }
                 finally {
@@ -144,23 +170,27 @@ sealed class Host : Form
             try { Console.WriteLine(message); }
             catch (IOException) { Close(); }
         };
-        ulong watch;
-        if (UInt64.TryParse(Environment.GetEnvironmentVariable("SOROTTE_CAST_WATCH"), out watch))
-            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.watchCastId=" + watch.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var preferences = Environment.GetEnvironmentVariable("SOROTTE_CAST_DEFAULTS");
+        if (!String.IsNullOrEmpty(preferences)) {
+            // Encode as data. Never interpolate a settings value into script.
+            var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(preferences));
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.castDefaults=JSON.parse(atob('" + encoded + "'));");
+        }
+        if (Viewer)
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.watchCastId=" + watchId.ToString(System.Globalization.CultureInfo.InvariantCulture));
         core.Navigate(Page);
         while (!IsDisposed)
         {
             string line = await Task.Run(() => Console.ReadLine());
             if (line == null || IsDisposed) return;
-            if (line == "show" && surface != null) Show();
+            if (line == "show") { if (!Viewer && surface != null) Show(); }
             else core.PostWebMessageAsString(line);
         }
     }
 
     void DisplayFailed()
     {
-        Close();
-        MessageBox.Show("The cast ended. Check that your attached mpv window is open and supports overlays.", "Sorotte");
+        Fail("The cast ended. Check that your attached mpv window is open and supports overlays.");
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -179,6 +209,14 @@ sealed class Host : Form
         Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8));
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
         Application.EnableVisualStyles();
-        Application.Run(new Host());
+        using (var host = new Host()) {
+            host.FormClosed += (sender, args) => Application.ExitThread();
+            if (!host.Viewer) host.Show();
+            // Create the native handles without activating a hidden viewer.
+            var handle = host.Handle;
+            var browserHandle = host.browser.Handle;
+            host.BeginInvoke(new Action(host.Start));
+            Application.Run();
+        }
     }
 }

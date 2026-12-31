@@ -15,6 +15,7 @@ struct Endpoint {
     mids: Vec<Mid>,
     audio: bool,
     video: bool,
+    codec: Codec,
 }
 
 // Browser offers use numeric mids. Translate only SDP media identifiers,
@@ -38,10 +39,16 @@ fn rename_mids(sdp: &str, mids: &[Mid], to_numeric: bool) -> String {
 }
 
 impl Endpoint {
-    fn negotiate(runtime: &mut ServerRuntime, client: &str, publish: bool) -> Self {
+    fn negotiate(runtime: &mut ServerRuntime, client: &str, publish: bool, codec: Codec) -> Self {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
-        let mut rtc = Rtc::new(Instant::now());
+        let mut rtc = Rtc::builder()
+            .clear_codecs()
+            .enable_opus(true, false)
+            .enable_h264(codec == Codec::H264)
+            .enable_h265(codec == Codec::H265)
+            .enable_av1(codec == Codec::Av1)
+            .build(Instant::now());
         rtc.add_local_candidate(Candidate::host(socket.local_addr().unwrap(), "udp").unwrap())
             .unwrap();
         let mut api = rtc.sdp_api();
@@ -59,11 +66,14 @@ impl Endpoint {
         }
         let (offer, pending) = api.apply().unwrap();
         let sdp = rename_mids(&offer.to_sdp_string(), &mids, true);
-        let command = if publish {
+        let mut command = if publish {
             json!({"op":"start","room":"one","offer":sdp})
         } else {
             json!({"op":"join","id":1,"offer":sdp})
         };
+        if codec != Codec::H264 {
+            command["codec"] = json!(if codec == Codec::H265 { "H265" } else { "AV1" });
+        }
         let mut reply = request(runtime, client, command);
         let start = Instant::now();
         while !reply["answer"].is_string() {
@@ -97,6 +107,7 @@ impl Endpoint {
             mids,
             audio: false,
             video: false,
+            codec,
         }
     }
 
@@ -125,6 +136,7 @@ impl Endpoint {
                 }
                 Output::Event(Event::MediaData(d)) => {
                     if d.mid == self.mids[0] && d.is_keyframe() {
+                        assert_eq!(d.params.spec().codec, self.codec);
                         self.video = true;
                     } else if d.mid == self.mids[1] && d.data.as_ref() == [0xf8, 0xff, 0xfe] {
                         self.audio = true;
@@ -145,12 +157,14 @@ impl Endpoint {
                     vec![0xf8, 0xff, 0xfe],
                 )
             } else {
-                // Annex B IDR NAL for the packetizer. No video decoder is needed.
-                (
-                    Codec::H264,
-                    MediaTime::from_90khz(seq * 1800),
-                    vec![0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0],
-                )
+                // Packetizer fixtures only. Browser tests cover actual decoding.
+                let bytes = match self.codec {
+                    Codec::H264 => vec![0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0],
+                    Codec::H265 => vec![0, 0, 0, 1, 0x26, 1, 0xac, 0x42, 0x80],
+                    Codec::Av1 => vec![0x0a, 2, 0x11, 0x12, 0x32, 2, 0x23, 0x24],
+                    _ => unreachable!(),
+                };
+                (self.codec, MediaTime::from_90khz(seq * 1800), bytes)
             };
             let pt = w
                 .payload_params()
@@ -164,10 +178,24 @@ impl Endpoint {
 
 #[test]
 fn room_member_receives_audio_and_video_through_the_room_relay() {
+    relay_codec(Codec::H264);
+}
+
+#[test]
+fn room_relay_forwards_h265_keyframes_and_opus() {
+    relay_codec(Codec::H265);
+}
+
+#[test]
+fn room_relay_forwards_av1_keyframes_and_opus() {
+    relay_codec(Codec::Av1);
+}
+
+fn relay_codec(codec: Codec) {
     let mut runtime = enabled();
     login(&mut runtime, "viewer", "one");
-    let mut publisher = Endpoint::negotiate(&mut runtime, "owner", true);
-    let mut viewer = Endpoint::negotiate(&mut runtime, "viewer", false);
+    let mut publisher = Endpoint::negotiate(&mut runtime, "owner", true, codec);
+    let mut viewer = Endpoint::negotiate(&mut runtime, "viewer", false, codec);
     let start = Instant::now();
     let mut next = start;
     let mut seq = 1;
@@ -212,7 +240,7 @@ fn accepted_offer_pauses_the_current_clock_and_preserves_selection_until_explici
         clock.position = 41.0;
         clock.paused = paused;
         let expected = if paused { 41.0 } else { 46.0 };
-        let _publisher = Endpoint::negotiate(&mut r, "owner", true);
+        let _publisher = Endpoint::negotiate(&mut r, "owner", true, Codec::H264);
         assert!(r.room_playback_state("one").paused);
         assert_eq!(r.room_playback_state("one").position, expected);
         assert!(r.room_playlists["one"] == before);

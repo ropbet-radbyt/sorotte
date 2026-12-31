@@ -131,11 +131,25 @@ impl GuiWidgetEguiRenderer {
                             state,
                             "plugins:casting:enabled",
                         );
+                        let sections = ["plugins:casting:presenting", "plugins:casting:playback"];
+                        for section in sections {
+                            if let Some(group) = child.find(section) {
+                                ui.add_space(8.0);
+                                ui.strong(&group.label);
+                                for field in &group.children {
+                                    if field.kind == GuiWidgetKind::Select {
+                                        renderer.render_form_row(ui, field, state, 135.0, 165.0);
+                                    } else {
+                                        renderer.render_field_control(ui, field, state, false);
+                                    }
+                                }
+                            }
+                        }
                         ui.add_space(8.0);
                         renderer.render_plugin_status_cards(
                             ui,
                             child,
-                            &["plugins:casting:enabled"],
+                            &["plugins:casting:enabled", sections[0], sections[1]],
                         );
                     },
                 );

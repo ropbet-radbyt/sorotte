@@ -149,11 +149,11 @@ const AUTOPLAY_THRESHOLD: Codec<AutoplayThresholdOverride> = Codec {
     format: |value| Some(autoplay_threshold_override_setting_value(value)),
 };
 
-pub(super) static INI_FIELDS: LazyLock<[IniField; 108]> = LazyLock::new(ini_fields);
+pub(super) static INI_FIELDS: LazyLock<[IniField; 114]> = LazyLock::new(ini_fields);
 
 // Initialize once in the established insertion order. Ordinary typed bindings
 // keep the field codecs visible to both the compiler and coverage tools.
-fn ini_fields() -> [IniField; 108] {
+fn ini_fields() -> [IniField; 114] {
     [
         IniField::new(
             "server_data",
@@ -376,6 +376,42 @@ fn ini_fields() -> [IniField; 108] {
             "castingEnabled",
             |settings, text| BOOL.read(&mut settings.casting_plugin_enabled, text),
             |settings| BOOL.write(settings.casting_plugin_enabled.as_ref()),
+        ),
+        IniField::new(
+            "plugins",
+            "castingResolution",
+            |settings, text| U32.read(&mut settings.casting_resolution, text),
+            |settings| U32.write(settings.casting_resolution.as_ref()),
+        ),
+        IniField::new(
+            "plugins",
+            "castingFrameRate",
+            |settings, text| U32.read(&mut settings.casting_frame_rate, text),
+            |settings| U32.write(settings.casting_frame_rate.as_ref()),
+        ),
+        IniField::new(
+            "plugins",
+            "castingCodec",
+            |settings, text| TEXT.read(&mut settings.casting_codec, text),
+            |settings| TEXT.write(settings.casting_codec.as_ref()),
+        ),
+        IniField::new(
+            "plugins",
+            "castingAppAudio",
+            |settings, text| BOOL.read(&mut settings.casting_app_audio, text),
+            |settings| BOOL.write(settings.casting_app_audio.as_ref()),
+        ),
+        IniField::new(
+            "plugins",
+            "castingKeepAspect",
+            |settings, text| BOOL.read(&mut settings.casting_keep_aspect, text),
+            |settings| BOOL.write(settings.casting_keep_aspect.as_ref()),
+        ),
+        IniField::new(
+            "plugins",
+            "castingPlaybackStats",
+            |settings, text| BOOL.read(&mut settings.casting_playback_stats, text),
+            |settings| BOOL.write(settings.casting_playback_stats.as_ref()),
         ),
         IniField::new(
             "plugins",

@@ -471,6 +471,7 @@ pub(super) struct GuiPersistedConfigRuntimeOwner {
         GuiStreamHelperRemediationRuntimeSnapshot,
     pub(super) media_match_runtime_snapshot: GuiMediaMatchRuntimeSnapshot,
     pub(super) media_match_remediation_runtime_snapshot: GuiMediaMatchRemediationRuntimeSnapshot,
+    pub(super) media_match_tool_retry: Option<(PathBuf, Instant)>,
     pub(super) media_match_tool_worker_rx:
         Option<super::helper_tools::HelperWorker<GuiMediaMatchToolWorkerEvent>>,
     pub(super) media_match_background_worker_rx:

@@ -1133,3 +1133,36 @@ fn accessibility_hit_test_reaches_the_open_file_menu() {
         .unwrap();
     assert_eq!(hit.data().author_id(), Some("menu.exit"));
 }
+
+#[test]
+fn casting_plugin_renders_all_six_default_controls() {
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings::default());
+    state.apply(GuiShellAction::SelectPlugin(GuiPluginSelection::Casting));
+    let plugins = state.plugins_widget_tree();
+    for width in [620.0, 1280.0] {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut renderer = GuiWidgetEguiRenderer::new(state.shell_widget_tree());
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 2000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| renderer.render_plugins_surface(ui, &plugins, &state),
+        );
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        for key in ["resolution", "fps", "codec", "audio", "aspect", "stats"] {
+            let id = format!("plugins:casting:{key}");
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.author_id() == Some(id.as_str())),
+                "missing {id} at width {width}"
+            );
+        }
+    }
+}

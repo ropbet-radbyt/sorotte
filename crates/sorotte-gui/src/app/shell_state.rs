@@ -838,6 +838,7 @@ impl GuiPluginSelection {
 /// separately tracked `SecretDraft`.
 #[derive(Clone, PartialEq)]
 pub(super) enum GuiPersistedSettingsPatch {
+    CastDefault(crate::app::casting_defaults::CastSetting),
     PluginEnabled {
         plugin: GuiPluginSelection,
         enabled: bool,
@@ -865,6 +866,7 @@ pub(super) enum GuiPersistedSettingsPatch {
 impl std::fmt::Debug for GuiPersistedSettingsPatch {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::CastDefault(value) => formatter.debug_tuple("CastDefault").field(value).finish(),
             Self::PluginEnabled { plugin, enabled } => formatter
                 .debug_struct("PluginEnabled")
                 .field("plugin", plugin)
@@ -926,6 +928,7 @@ impl std::fmt::Debug for GuiPersistedSettingsPatch {
 impl GuiPersistedSettingsPatch {
     pub(super) fn apply_to(&self, settings: &mut StoredClientSettings) {
         match self {
+            Self::CastDefault(value) => value.apply(settings),
             Self::PluginEnabled { plugin, enabled } => match plugin {
                 GuiPluginSelection::StreamSupport => {
                     settings.stream_support_plugin_enabled = Some(*enabled);

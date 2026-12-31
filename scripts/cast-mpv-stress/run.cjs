@@ -9,13 +9,14 @@ const { setTimeout: sleep } = require("node:timers/promises");
 const { start } = require("../web-casting.cjs");
 const { socket, link, sample, measure, verify, finish } = require("../cast-stress.cjs");
 const feed = process.argv.includes("--web-feed");
-const fit = feed || process.argv.includes("--fit");
+const preview = process.argv.includes("--preview");
+const fit = preview || feed || process.argv.includes("--fit");
 const baseline = process.argv.includes("--baseline");
 const id = Date.now();
 const dir = path.resolve("target", "mpv-stress-" + (baseline ? "webview-" : "attached-") + id);
 const helper = path.join(dir, "helper");
 const mpv = process.env.SOROTTE_MPV_SMOKE_BIN || "C:/Program Files/mpv/mpv.exe";
-const jobs = [], roots = {}, players = [];
+const jobs = [], roots = {}, players = [], controls = [];
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 function launch(file, args, env = process.env) {
     const child = spawn(file, args, { env, windowsHide: true, stdio: ["pipe","pipe","inherit"] });
@@ -25,14 +26,36 @@ function launch(file, args, env = process.env) {
 }
 function prep() {
     fs.mkdirSync(dir);
-    fs.cpSync("target/debug/casting", helper, {recursive:true});
+    fs.cpSync(process.env.CAST_TEST_HELPER || "target/debug/casting", helper, {recursive:true});
     const host = path.join(helper,"ui","host.js");
     const instrument = fs.readFileSync(path.join(__dirname, "probe.js"), "utf8");
-    const js = fs.readFileSync(host, "utf8")
-        .replace("skipped++;", "skipped++; stressBusy++;")
+    let js = fs.readFileSync(host, "utf8")
+        .replace("skipped++;", "{ skipped++; stressBusy++; }")
         .replace("await frame.copyTo", "stressSubmitted = performance.now(); stressBytes += width*height*4; stressHeight = height; await frame.copyTo");
     if (!js.includes("stressSubmitted")) throw Error("Update instrumentation for host.js");
     const preset = fit ? 'localStorage.setItem("sorotte.cast.Resolution","1080");localStorage.setItem("sorotte.cast.Frame rate","60");' : "";
+    // The historical no-mpv baseline needs a visible browser. Join from
+    // the test script instead of launching the production hidden viewer.
+    if (baseline) js = js.replace("watchId: window.watchCastId", "watchId: 1");
+    if (preview) {
+        // Generate video and stereo in this test copy. Never invoke the OS picker.
+        const { synthetic } = require("../web-casting.cjs");
+        const codec = process.env.CAST_TEST_CODEC || "H.264";
+        const hostOptions = "window.watchCastId, windowAudio }";
+        if (!js.includes(hostOptions)) throw Error("Update synthetic presenter");
+        js = js.replace(hostOptions, "window.watchCastId, windowAudio: undefined }");
+        js = "localStorage.setItem('sorotte.cast.Codec'," + JSON.stringify(codec) + ");" + js + `
+        if (!window.watchCastId) {
+            (${synthetic.toString()})();
+            window.patternWidth = 1920; window.patternHeight = 1080; window.patternFps = 60;
+            const timer = setInterval(() => {
+                const button = [...root.querySelectorAll("button")].find(b => b.textContent === "Choose window");
+                if (!button) return;
+                clearInterval(timer);
+                button.click();
+            }, 100);
+        }`;
+    }
     fs.writeFileSync(host, preset + sample.toString() + "\n" + instrument + "\n" + js);
 }
 async function player(name, i) {
@@ -66,6 +89,7 @@ async function player(name, i) {
             });
             ipc.write(JSON.stringify({command,request_id}) + "\n");
         });
+        controls[i] = cmd;
         players.push(async (step = "") => {
             if (step === "key") return cmd("keypress","Ctrl+i");
             // This is a dedicated test player. Only its generated pattern is sampled.
@@ -95,11 +119,29 @@ async function endpoint(name, i, tcp, serverPort, route) {
     const env = {...process.env, WEBVIEW2_USER_DATA_FOLDER:path.join(dir,"profile-"+name),
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--force-renderer-accessibility --mute-audio --autoplay-policy=no-user-gesture-required"};
     delete env.SOROTTE_CAST_MPV_PIPE;
-    if (i) env.SOROTTE_CAST_WATCH = "1";
+    env.SOROTTE_CAST_DEFAULTS = JSON.stringify({
+        resolution:fit ? 1080 : 720, fps:fit ? 60 : 30, codec:process.env.CAST_TEST_CODEC || "H.264",
+        appAudio:true, keepAspect:!!i && preview, playbackStats:!!i && preview,
+    });
+    if (i && !baseline) env.SOROTTE_CAST_WATCH = "1";
     if (!baseline) env.SOROTTE_CAST_MPV_PIPE = pipe;
     const panel = launch(path.join(helper,"SorotteCast.exe"),[],env);
     roots[panel.pid] = name + ".helper";
-    let role, current, version;
+    // Sample from launch, including negotiation before the first mpv frame.
+    // The helper must not show its form or reclaim focus on a show request.
+    let visibility;
+    if (preview && i && !process.argv.includes("--reference")) {
+        const observer = launch("pwsh", ["-NoProfile", "-Command", `
+            $p = Get-Process -Id ${panel.pid} -ErrorAction Stop
+            for ($i = 0; $i -lt 150; $i++) {
+                $p.Refresh()
+                if ($p.HasExited -or $p.MainWindowHandle -ne 0) { exit 1 }
+                Start-Sleep -Milliseconds 40
+            }
+        `]);
+        visibility = once(observer, "exit");
+    }
+    let role, current, version, failure;
     const tell = message => panel.stdin.write(JSON.stringify(message)+"\n");
     const cast = message => send({Set:{sorotteCastV2:message}});
     createInterface({input:wire}).on("line", line => {
@@ -112,12 +154,17 @@ async function endpoint(name, i, tcp, serverPort, route) {
         tell(r);
     });
     createInterface({input:panel.stdout}).on("line", line => {
+        if (line.startsWith("viewer-error:")) {
+            failure = line.slice("viewer-error:".length);
+            log(name, line);
+            return;
+        }
         const r = JSON.parse(line);
         if (!r.probe) return cast(r);
         version = r.probe.browser;
         current?.(r.probe);
     });
-    return { pid:panel.pid, active:() => role === (i ? "viewer" : "presenter"),
+    return { pid:panel.pid, visibility, show:() => panel.stdin.write("show\n"), failure:() => failure, active:() => role === (i ? "viewer" : "presenter"),
         context:() => ({browser:() => ({version:() => version})}),
         evaluate:() => new Promise((resolve,reject) => {
             const timeout = setTimeout(() => reject(Error("No telemetry from "+name)), 5000);
@@ -125,12 +172,74 @@ async function endpoint(name, i, tcp, serverPort, route) {
             tell({stress:"sample"});
         }) };
 }
+function presenterCpu(file, start, end) {
+    // The writer may still be appending the last line.
+    const rows = fs.readFileSync(file,"utf8").split("\n").slice(0,-1)
+        .filter(line => line.trim()).map(line => JSON.parse(line))
+        .filter(r => r.time >= start && r.time <= end);
+    if (rows.length < 2) throw Error("Missing presenter CPU samples");
+    const a = rows[0], b = rows.at(-1);
+    const ticks = Object.entries(a.processes)
+        .filter(([pid, p]) => p.role.startsWith("P.") && b.processes[pid])
+        .reduce((total, [pid, p]) => total + b.processes[pid].cpu - p.cpu, 0);
+    return ticks / ((b.time - a.time) * 100 * require("node:os").cpus().length);
+}
 async function run() {
     prep();
     log(dir);
     const reserve = await socket(), port = reserve.address().port;
     reserve.close();
     const {tcp, url} = await start(fit ? 0 : port);
+    if (preview) {
+        const presenter = await endpoint("P",0,tcp,port);
+        for (let i=0;i<50 && !presenter.active();i++) await sleep(250);
+        if (!presenter.active()) throw Error("Test presenter did not start");
+        const viewer = await endpoint("V",1,tcp,port);
+        for (let i=0;i<50;i++) {
+            await sleep(300);
+            if (viewer.active() && (await viewer.evaluate()).drawHeight === 1080) break;
+        }
+        if (!process.argv.includes("--reference")) {
+            viewer.show();
+            const settings = await viewer.evaluate();
+            if ((await viewer.visibility)[0] !== 0) throw Error("Viewer popup appeared or helper exited");
+            if (!settings.keepAspect || !settings.playbackStats) throw Error("Viewer ignored playback defaults");
+        }
+        const manifest = path.join(dir,"roots.json");
+        fs.writeFileSync(manifest,JSON.stringify(roots));
+        const monitor = launch("pwsh",["-NoProfile","-File",path.join(__dirname,"monitor.ps1"),manifest]);
+        monitor.stdout.on("data",chunk => fs.appendFileSync(path.join(dir,"resources.jsonl"),chunk));
+        const results = [];
+        for (const phase of ["visible","minimized","restored"]) {
+            const minimize = phase === "minimized";
+            await controls[0]("set_property","window-minimized",minimize);
+            await sleep(2500);
+            if (await controls[0]("get_property","window-minimized") !== minimize) throw Error("mpv state mismatch");
+            const read = () => Promise.all([presenter.evaluate(),viewer.evaluate()]);
+            const [a,b] = await read();
+            const start = Date.now();
+            await sleep(10000);
+            const [p,v] = await read();
+            const end = Date.now();
+            const seconds = (end-start)/1000;
+            const result = {phase,start,end,codec:v.codec,height:v.drawHeight,
+                preview:(p.submitted-a.submitted)/seconds, MiBs:(p.bgra-a.bgra)/seconds/1048576,
+                encoder:(p.encoders[0]?.frames-a.encoders[0]?.frames)/seconds,
+                viewer:(v.frames-b.frames)/seconds, audio:(v.samples-b.samples)/seconds,
+                cpuPercent:presenterCpu(path.join(dir,"resources.jsonl"), start, end)};
+            log(result);
+            results.push(result);
+            fs.writeFileSync(path.join(dir,"preview.json"), JSON.stringify(results));
+            const expected = "video/" + (process.env.CAST_TEST_CODEC || "H.264").replace(".", "");
+            if (result.codec !== expected || result.height !== 1080 ||
+                !(result.viewer > 0 && result.audio > 0 && result.encoder > 0) ||
+                (!minimize && !(result.preview > 0)) ||
+                (minimize && !process.argv.includes("--reference") && result.preview !== 0))
+                throw Error("Unexpected preview or receiver progress");
+        }
+        await Promise.all(players.map(player => player("restored")));
+        return;
+    }
     if (feed) {
         // Supply a paced 60 fps stream independently of the Windows picker,
         // display refresh and Desktop Window Manager sampling cadence.
@@ -142,11 +251,19 @@ async function run() {
             window.patternHeight = 1080;
             window.patternFps = 60;
         });
+        if (process.env.CAST_TEST_CODEC) await sender.getByLabel("Codec").selectOption(process.env.CAST_TEST_CODEC);
         await sender.getByLabel("Resolution").selectOption("1080");
         await sender.getByLabel("Frame rate").selectOption("60");
         await sender.getByRole("button", {name:"Choose window", exact:true}).click();
         await sender.locator("#castSurface[data-live=yes]").waitFor();
         const viewer = await endpoint("V",1,tcp,port);
+        if (process.argv.includes("--expect-unsupported")) {
+            for (let i = 0; i < 30 && !viewer.failure(); i++) await sleep(500);
+            if (!viewer.failure()?.includes("cannot play " + process.env.CAST_TEST_CODEC) ||
+                !viewer.failure().includes("H.264")) throw Error("Missing viewer codec guidance");
+            await sender.click("#castStop");
+            return;
+        }
         for (let n = 0; n < 40; n++) {
             await sleep(500);
             if (viewer.active() && (await viewer.evaluate()).drawHeight === 1080) break;
@@ -162,8 +279,10 @@ async function run() {
         const decoded = (b.frames - a.frames) / seconds;
         const drawn = (b.submitted - a.submitted) / seconds;
         const latencies = b.draws.map(d => d[0]).sort((x,y) => x - y);
-        log("Web to mpv", {decoded, drawn, skipped:b.busy - a.busy, height:b.drawHeight,
+        log("Web to mpv", {codec:b.codec, decoded, drawn, skipped:b.busy - a.busy, height:b.drawHeight,
             medianMs:latencies[Math.floor(latencies.length / 2)], p95Ms:latencies[Math.floor(latencies.length * 0.95)]});
+        if (process.env.CAST_TEST_CODEC && b.codec !== "video/" + process.env.CAST_TEST_CODEC.replace(".", ""))
+            throw Error("Unexpected received codec " + b.codec);
         if (b.drawHeight !== 1080 || !(decoded > 50 && drawn > 50) || !(b.samples > a.samples))
             throw Error("Expected 1080p high-frame-rate playback with audio on a capable host");
         await sender.click("#castStop");

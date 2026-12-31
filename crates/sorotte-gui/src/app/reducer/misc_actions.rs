@@ -9,6 +9,11 @@ impl SorotteGuiShellAppState {
                 self.clear_action_error_and_refresh();
                 true
             }
+            GuiShellAction::SetCastDefault(value) => {
+                value.apply(&mut self.configuration.settings);
+                self.clear_action_error_and_refresh();
+                true
+            }
             GuiShellAction::SetPluginEnabled { plugin, enabled } => {
                 self.plugin_enablement.set_enabled_for(plugin, enabled);
                 self.plugin_enablement

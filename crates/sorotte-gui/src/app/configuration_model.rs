@@ -550,6 +550,7 @@ pub(super) fn apply_persisted_settings_patch(
     patch.apply_to(&mut configuration.settings);
 
     match patch {
+        GuiPersistedSettingsPatch::CastDefault(_) => {}
         GuiPersistedSettingsPatch::PluginEnabled { plugin, enabled } => {
             (*plugin_enablement).set_enabled_for(plugin, enabled);
             refresh_sources = true;

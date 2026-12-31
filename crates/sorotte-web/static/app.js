@@ -54,7 +54,11 @@ function openCast(watchId) {
     }
     showStats(false);
     surface.hidden = false;
-    panel ??= castPanel(surface, castRequest, closeCast, { watchId, onPlayback: castPlayback });
+    panel ??= castPanel(surface, castRequest, closeCast, {
+        watchId, onPlayback: castPlayback,
+        defaults: { resolution: preferences.castResolution, fps: preferences.castFps,
+            codec: preferences.castCodec, appAudio: preferences.castAudio }
+    });
     el("stage").scrollIntoView({ block: "nearest" });
 }
 el("castStop").onclick = closeCast;
@@ -71,6 +75,13 @@ function save(storage, key, value) {
     } catch { note("Browser storage unavailable. Changes apply until this page closes."); }
 }
 const preferences = read("localStorage", "sorotte.playback") || {};
+const castSettings = ["castingEnabled", "castResolution", "castFps", "castCodec", "castAudio", "castKeepAspect", "castStats"];
+// Carry over quality preferences saved by the old picker. Popup changes
+// now apply to one session, while Settings owns the next session's defaults.
+for (const [field, name] of [["castResolution","Resolution"], ["castFps","Frame rate"], ["castCodec","Codec"]]) {
+    try { preferences[field] ??= localStorage.getItem("sorotte.cast." + name); } catch {}
+}
+preferences.castKeepAspect ??= preferences.castAspect;
 // Keep source preferences separate. Migrate previous per-track choices,
 // including a deliberately disabled subtitle language.
 const languageDefaults = { audioLanguage: "ja", subtitleLanguage: "en", youtubeLanguage: "en", youtubeCaptions: "en" };
@@ -96,7 +107,7 @@ for (const [key, fallback] of Object.entries(languageDefaults)) {
 }
 let defaults = {};
 const settings = [...Object.keys(languageDefaults), "offset", "quorum", "timeout", "timeoutAction", "maxPause", "loopList", "loopOne", "initialReady",
-    "namePrivacy", "sizePrivacy", "minUsers", "countdown", "sameNames", "recovery", "castingEnabled", "notifyChat","start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "rememberRooms", "quality", "history"];
+    "namePrivacy", "sizePrivacy", "minUsers", "countdown", "sameNames", "recovery", ...castSettings, "notifyChat","start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "rememberRooms", "quality", "history"];
 function savedSetting(field) {
     const value = preferences[field.id] ?? defaults[field.id];
     if (field.type === "checkbox") return Boolean(value ?? field.defaultChecked);
@@ -118,7 +129,7 @@ function configure() {
         el(id).setAttribute("aria-label", "Seek " + id + " " + seekStep() + " seconds");
     }
     const values = Object.fromEntries(settings.map(key => [key, savedSetting(el(key))]));
-    delete values.castingEnabled;
+    for (const key of castSettings) delete values[key];
     call("configure", { ...values, offset: remote ? 0 : values.offset, start: values.start || null,
         rewind_at: values.rewindAt, forward_at: values.forwardAt, threshold: values.threshold || defaults.threshold });
 }
@@ -1844,12 +1855,13 @@ function castPlayback(video, role) {
     }
     if (!video) return;
     castVideo = video;
+    if (preferences.castStats) showStats(true);
     previousTheater = el("session").classList.contains("theater");
     castEvents = new AbortController();
     const options = { signal: castEvents.signal };
     el("castActions").append(...layoutControls);
     el("castControls").hidden = false;
-    el("castAspect").setAttribute("aria-pressed", String(preferences.castAspect === true));
+    el("castAspect").setAttribute("aria-pressed", String(preferences.castKeepAspect === true));
     el("castPause").hidden = role !== "viewer";
     el("castPip").hidden = !document.pictureInPictureEnabled || !video.requestPictureInPicture;
     if (role === "viewer") {
@@ -1907,7 +1919,6 @@ el("castPause").onclick = () => {
 el("castAspect").onclick = () => {
     const keep = el("castAspect").getAttribute("aria-pressed") !== "true";
     el("castAspect").setAttribute("aria-pressed", String(keep));
-    savePreferences({ castAspect: keep });
 };
 el("castPip").onclick = async () => {
     if (!castVideo) return;

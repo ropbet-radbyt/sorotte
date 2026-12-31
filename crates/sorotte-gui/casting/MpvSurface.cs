@@ -24,7 +24,9 @@ sealed class MpvSurface : IDisposable
     [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")]
     static extern void CopyMemory(IntPtr destination, IntPtr source, UIntPtr length);
     int width, height, sourceWidth, sourceHeight;
-    bool keepAspect;
+    bool keepAspect, pendingRestore;
+    public bool Minimized { get; private set; }
+    bool canQueryMinimized = true;
     double volume;
     long refresh;
     bool showing, toggleStats, bound;
@@ -104,6 +106,22 @@ sealed class MpvSurface : IDisposable
         if (sourceWidth == 0) return volume;
         if (!showing || DateTime.UtcNow.Ticks >= refresh)
         {
+            // Older or embedded mpv backends may not expose window state.
+            if (canQueryMinimized) {
+                try { Minimized = true.Equals(Command("get_property", "window-minimized")); }
+                catch (IOException) { canQueryMinimized = Minimized = false; }
+            }
+            volume = (bool)Command("get_property", "mute") ? 0 :
+                Math.Max(0, Math.Min(1, Convert.ToDouble(Command("get_property", "volume")) / 100));
+            refresh = DateTime.UtcNow.AddMilliseconds(200).Ticks;
+            // A minimized window may report a zero-size surface. Keep the
+            // audio controls active and leave its last bitmap in place.
+            if (Minimized) {
+                pendingRestore = true;
+                return volume;
+            }
+            changed |= pendingRestore;
+            pendingRestore = false;
             var size = (Dictionary<string, object>)Command("get_property", "osd-dimensions");
             int newWidth = Convert.ToInt32(size["w"]), newHeight = Convert.ToInt32(size["h"]);
             if (newWidth <= 0 || newHeight <= 0) throw new IOException("mpv needs a video window");
@@ -122,10 +140,8 @@ sealed class MpvSurface : IDisposable
                 changed = true;
                 showing = true;
             }
-            volume = (bool)Command("get_property", "mute") ? 0 :
-                Math.Max(0, Math.Min(1, Convert.ToDouble(Command("get_property", "volume")) / 100));
-            refresh = DateTime.UtcNow.AddMilliseconds(200).Ticks;
         }
+        if (Minimized) return volume;
         UpdateStats();
         if (!changed && keepAspect == preserve) return volume;
         int w = sourceWidth, h = sourceHeight;

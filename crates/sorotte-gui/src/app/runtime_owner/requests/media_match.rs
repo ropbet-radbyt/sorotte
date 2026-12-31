@@ -451,6 +451,14 @@ impl GuiPersistedConfigRuntimeOwner {
             match rx.rx.try_recv() {
                 Ok(GuiMediaMatchToolWorkerEvent::Probed(snapshot)) => {
                     keep_rx = false;
+                    self.media_match_tool_retry = rx.root.clone().and_then(|root| {
+                        (snapshot.health != GuiMediaMatchToolHealth::Healthy).then(|| {
+                            (
+                                root,
+                                std::time::Instant::now() + std::time::Duration::from_secs(30),
+                            )
+                        })
+                    });
                     let snapshot = self.apply_media_match_probe_snapshot(
                         *snapshot,
                         &projected_state.media_match.model.settings,
@@ -703,6 +711,41 @@ impl GuiPersistedConfigRuntimeOwner {
         GuiMediaMatchExactPlaylistPlan::ExactNoFingerprint { path }
     }
 
+    fn media_match_extraction_ready(
+        &mut self,
+        handle: &GuiQueuedRuntimeBridgeHandle,
+        projected_state: &mut GuiRuntimeState,
+        root: &Path,
+        notify_on_finish: bool,
+        fallback_message: &str,
+    ) -> bool {
+        // Missing tools leave no completed trigger to deduplicate. Retry
+        // automatically, but let a manual rebuild or recheck run immediately.
+        if !notify_on_finish
+            && self
+                .media_match_tool_retry
+                .as_ref()
+                .is_some_and(|(path, due)| path == root && std::time::Instant::now() < *due)
+        {
+            return false;
+        }
+        let snapshot =
+            self.refresh_media_match_runtime_snapshot(&projected_state.media_match.model.settings);
+        if snapshot.health == GuiMediaMatchToolHealth::Healthy {
+            return true;
+        }
+        if notify_on_finish {
+            Self::push_runtime_error_notification(
+                handle,
+                projected_state,
+                snapshot
+                    .message
+                    .unwrap_or_else(|| fallback_message.to_owned()),
+            );
+        }
+        false
+    }
+
     fn queue_exact_playlist_signature_worker(
         &mut self,
         handle: &GuiQueuedRuntimeBridgeHandle,
@@ -748,16 +791,13 @@ impl GuiPersistedConfigRuntimeOwner {
             return true;
         }
 
-        let tool_snapshot =
-            self.refresh_media_match_runtime_snapshot(&projected_state.media_match.model.settings);
-        if tool_snapshot.health != GuiMediaMatchToolHealth::Healthy {
-            if notify_on_finish {
-                let message = tool_snapshot.message.unwrap_or_else(|| {
-                    "Media Matching tools are not ready for playlist fingerprint sharing."
-                        .to_owned()
-                });
-                Self::push_runtime_error_notification(handle, projected_state, message);
-            }
+        if !self.media_match_extraction_ready(
+            handle,
+            projected_state,
+            &root,
+            notify_on_finish,
+            "Media Matching tools are not ready for playlist fingerprint sharing.",
+        ) {
             return false;
         }
 
@@ -1457,29 +1497,30 @@ impl GuiPersistedConfigRuntimeOwner {
             .then(|| self.media_match_preferred_remote_target_for_state(projected_state))
             .flatten();
         let extraction_required = current_player_path.is_some() || remote_candidate.is_some();
-        let tool_snapshot =
-            self.refresh_media_match_runtime_snapshot(&projected_state.media_match.model.settings);
-        if extraction_required && tool_snapshot.health != GuiMediaMatchToolHealth::Healthy {
-            if notify_on_finish {
-                let message = tool_snapshot.message.unwrap_or_else(|| {
-                    "Media Matching tools are not ready for fingerprint extraction.".to_owned()
-                });
-                Self::push_runtime_error_notification(handle, projected_state, message);
-            }
-            return false;
-        }
-
         let trigger_key = self.media_match_background_trigger_key(
             projected_state,
             &search_roots,
             current_player_path.as_deref(),
         );
+        // Warmup runs on every runtime tick. Refreshing tool health also reads
+        // the SQLite index summary, even when no new work will be scheduled.
+        if !force_restart
+            && self.media_match_background_trigger_key.as_deref() == Some(trigger_key.as_str())
+        {
+            return true;
+        }
+        if extraction_required
+            && !self.media_match_extraction_ready(
+                handle,
+                projected_state,
+                &root,
+                notify_on_finish,
+                "Media Matching tools are not ready for fingerprint extraction.",
+            )
+        {
+            return false;
+        }
         if self.media_match_background_worker_rx.is_some() {
-            if !force_restart
-                && self.media_match_background_trigger_key.as_deref() == Some(trigger_key.as_str())
-            {
-                return true;
-            }
             let disposition = if force_restart {
                 GuiMediaMatchBackgroundCancelDisposition::RestorePrevious
             } else {
@@ -1496,10 +1537,6 @@ impl GuiPersistedConfigRuntimeOwner {
                 disposition,
                 status,
             );
-            return true;
-        } else if !force_restart
-            && self.media_match_background_trigger_key.as_deref() == Some(trigger_key.as_str())
-        {
             return true;
         }
 
@@ -3068,6 +3105,88 @@ mod tests {
     }
 
     #[test]
+    fn failed_media_match_probe_limits_automatic_retries_but_allows_recheck() {
+        let root = test_temp_root("media-match-retry");
+        let mut owner =
+            GuiPersistedConfigRuntimeOwner::with_config_path(Some(root.join("sorotte.ini")));
+        let mut state = GuiRuntimeState::from_stored_settings(&StoredClientSettings {
+            media_matching_plugin_enabled: Some(true),
+            ..StoredClientSettings::default()
+        });
+        let handle = GuiQueuedRuntimeBridgeHandle::default();
+        let (sent, ready) = mpsc::channel();
+        owner.media_match_tool_worker_rx = Some(
+            crate::app::helper_tools::HelperWorker::spawn(
+                "test-probe",
+                Some(root.clone()),
+                move |_, tx| {
+                    let snapshot = crate::app::GuiMediaMatchRuntimeSnapshot {
+                        health: GuiMediaMatchToolHealth::Broken,
+                        ..Default::default()
+                    };
+                    tx.send(GuiMediaMatchToolWorkerEvent::Probed(Box::new(snapshot)))
+                        .unwrap();
+                    sent.send(()).unwrap();
+                },
+            )
+            .unwrap(),
+        );
+        ready
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        owner.pump_media_match_tool_worker(&handle, &mut state);
+        assert!(!owner.media_match_extraction_ready(&handle, &mut state, &root, false, "missing"));
+        assert!(owner.media_match_tool_worker_rx.is_none());
+
+        assert!(owner.handle_recheck_media_match_tools_request(&handle, &mut state));
+        assert!(owner.media_match_tool_worker_rx.take().is_some());
+        owner.media_match_tool_retry.as_mut().unwrap().1 = std::time::Instant::now();
+        assert!(!owner.media_match_extraction_ready(&handle, &mut state, &root, false, "missing"));
+        assert!(owner.media_match_tool_worker_rx.is_some());
+        drop(owner);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unchanged_media_match_warmup_does_not_restart_tool_probe() {
+        let root = test_temp_root("media-match-unchanged-warmup");
+        let path = root.join("episode.mkv");
+        std::fs::write(&path, b"test").unwrap();
+        let settings = StoredClientSettings {
+            media_matching_plugin_enabled: Some(true),
+            media_search_directories: Some(vec![root.to_string_lossy().into_owned()]),
+            media_match_fingerprinting_enabled: Some(true),
+            media_match_background_warmup_enabled: Some(true),
+            ..StoredClientSettings::default()
+        };
+        let handle = GuiQueuedRuntimeBridgeHandle::default();
+        let mut state = GuiRuntimeState::from_stored_settings(&settings);
+        let mut owner =
+            GuiPersistedConfigRuntimeOwner::with_config_path(Some(root.join("sorotte.ini")));
+        owner.player_local_file = Some(
+            sorotte_player_api::LocalFileUpdate::new("episode.mkv")
+                .with_path(path.to_string_lossy().into_owned()),
+        );
+        let roots = owner.automatic_media_search_roots(&state);
+        let current = owner.media_match_current_local_path_for_state(&state);
+        assert!(current.is_some());
+        assert!(!roots.is_empty());
+        owner.media_match_background_trigger_key =
+            Some(owner.media_match_background_trigger_key(&state, &roots, current.as_deref()));
+
+        for _ in 0..10 {
+            owner.maybe_queue_media_match_background_warmup(&handle, &mut state);
+            assert!(owner.media_match_tool_worker_rx.is_none());
+            assert!(owner.media_match_background_worker_rx.is_none());
+        }
+        owner.media_match_background_trigger_key = None;
+        owner.maybe_queue_media_match_background_warmup(&handle, &mut state);
+        assert!(owner.media_match_tool_worker_rx.is_some());
+        drop(owner);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn background_worker_with_attached_index_and_no_current_file_inventories_only() {
         let root = test_temp_root("media-match-runtime-inventory");
         let config_path = root.join("sorotte.ini");
@@ -3111,6 +3230,10 @@ mod tests {
             true,
             false,
         ));
+        assert!(
+            owner.media_match_tool_worker_rx.is_none(),
+            "inventory does not need a parallel tool and cache probe"
+        );
         let rx = owner
             .media_match_background_worker_rx
             .take()
