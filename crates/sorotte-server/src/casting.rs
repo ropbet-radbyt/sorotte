@@ -1,8 +1,9 @@
-//! The room actor owns membership and playback. Only the media thread processes SDP or UDP.
+//! The room actor owns membership and playback. Only the media thread processes SDP or media.
 use super::*;
 use sorotte_protocol::cast::{self, Request};
 use std::{net::SocketAddr, time::Duration};
 mod media;
+mod tcp;
 #[cfg(test)]
 mod tests;
 
@@ -168,7 +169,7 @@ impl ServerRuntime {
             Ok(command) => service.apply(command, id, room, can_present, revision, epoch),
             Err(_) => Err("Invalid casting command."),
         };
-        let mut reply = json!({"room":room,"canPresent":can_present,"paused":paused});
+        let mut reply = json!({"room":room,"fullHd":true,"canPresent":can_present,"paused":paused});
         if let Err(err) = result {
             reply["error"] = json!(err);
         }
@@ -227,6 +228,7 @@ impl Service {
         id: &str,
         cast: u64,
         publish: bool,
+        full_hd: bool,
         sdp: String,
     ) -> Result<media::Link, &'static str> {
         if sdp.len() > cast::MAX_OFFER || sdp.is_empty() {
@@ -240,7 +242,7 @@ impl Service {
             return Err("Please wait before connecting again.");
         }
         self.last_offer.insert(id.into(), Instant::now());
-        self.worker.connect(cast, publish, sdp)
+        self.worker.connect(cast, publish, full_hd, sdp)
     }
     fn apply(
         &mut self,
@@ -261,7 +263,11 @@ impl Service {
                 }
                 id
             }
-            Request::Start { room: name, offer } => {
+            Request::Start {
+                room: name,
+                offer,
+                full_hd,
+            } => {
                 if room != name {
                     return Err("Room changed.");
                 }
@@ -276,7 +282,7 @@ impl Service {
                 }
                 self.next += 1;
                 let id = self.next;
-                let link = self.offer(client, id, true, offer)?;
+                let link = self.offer(client, id, true, full_hd, offer)?;
                 self.rooms.insert(
                     room.into(),
                     Cast {
@@ -301,7 +307,7 @@ impl Service {
             .filter(|c| c.id == id)
             .ok_or("This share has ended.")?;
         match request {
-            Request::Join { offer, .. } => {
+            Request::Join { offer, full_hd, .. } => {
                 if c.starting.is_some() {
                     return Err("This share has not started yet.");
                 }
@@ -311,7 +317,7 @@ impl Service {
                 if c.viewers.len() >= MAX_VIEWERS {
                     return Err("The viewer list is full.");
                 }
-                let link = self.offer(client, id, false, offer)?;
+                let link = self.offer(client, id, false, full_hd, offer)?;
                 self.rooms.get_mut(room).unwrap().viewers.insert(
                     client.into(),
                     Participant {

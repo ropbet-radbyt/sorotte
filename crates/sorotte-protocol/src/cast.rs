@@ -16,10 +16,14 @@ pub enum Request {
     Start {
         room: String,
         offer: String,
+        #[serde(default, rename = "fullHd")]
+        full_hd: bool,
     },
     Join {
         id: u64,
         offer: String,
+        #[serde(default, rename = "fullHd")]
+        full_hd: bool,
     },
     Leave {
         id: u64,
@@ -42,4 +46,29 @@ fn cast_uses_one_redacted_set_extension() {
     assert!(
         serde_json::from_str::<Request>(r#"{"op":"watch","id":1,"username":"forged"}"#).is_err()
     );
+}
+
+#[test]
+fn hd_casting_is_explicit_for_each_participant() {
+    use serde_json::json;
+    for command in [
+        json!({"op":"start","room":"demo","offer":"sdp"}),
+        json!({"op":"join","id":1,"offer":"sdp"}),
+    ] {
+        for value in [None, Some(false), Some(true)] {
+            let mut request = command.clone();
+            if let Some(flag) = value {
+                request["fullHd"] = json!(flag);
+            }
+            match serde_json::from_value::<Request>(request).unwrap() {
+                Request::Start { full_hd, .. } | Request::Join { full_hd, .. } => {
+                    assert_eq!(full_hd, value.unwrap_or(false))
+                }
+                _ => panic!("expected a media offer"),
+            }
+        }
+        let mut malformed = command;
+        malformed["fullHd"] = json!("yes");
+        assert!(serde_json::from_value::<Request>(malformed).is_err());
+    }
 }
