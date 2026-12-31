@@ -818,7 +818,6 @@ pub(in crate::app) struct RoomCastStatus {
     pub(in crate::app) presenter: Option<String>,
     pub(in crate::app) role: Option<String>,
     pub(in crate::app) panel_open: bool,
-    pub(in crate::app) watch_requests: usize,
 }
 
 impl GuiPluginSelection {

@@ -4,7 +4,7 @@ use crate::{ProtocolMessage, SetPayload};
 use serde::Deserialize;
 use serde_json::Value;
 
-pub const KEY: &str = "sorotteCastV1";
+pub const KEY: &str = "sorotteCastV2";
 pub const MAX_OFFER: usize = 12 * 1024;
 
 #[derive(Deserialize)]
@@ -16,14 +16,6 @@ pub enum Request {
     Start {
         room: String,
         offer: String,
-    },
-    Watch {
-        id: u64,
-    },
-    Decide {
-        id: u64,
-        ticket: u64,
-        allow: bool,
     },
     Join {
         id: u64,

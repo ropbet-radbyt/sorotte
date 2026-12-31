@@ -16,6 +16,35 @@ sealed class Host : Form
     CoreWebView2SharedBuffer buffer;
     readonly byte[] pixels = new byte[MpvSurface.Capacity];
     bool writing;
+    WindowAudio audio;
+    int queuedAudio;
+    void StartAudio(string request)
+    {
+        if (audio != null) audio.Stop();
+        audio = null;
+        if (request == "stop") return;
+        long handle;
+        if (!Int64.TryParse(request, out handle) || handle == 0) return;
+        var source = audio = new WindowAudio();
+        Action<string> deliver = chunk =>
+        {
+            if (IsDisposed) return;
+            if (System.Threading.Interlocked.Increment(ref queuedAudio) > 8 && chunk.Length > 8)
+            {
+                System.Threading.Interlocked.Decrement(ref queuedAudio);
+                return;
+            }
+            BeginInvoke(new Action(() => {
+                System.Threading.Interlocked.Decrement(ref queuedAudio);
+                if (source == audio && !IsDisposed)
+                    browser.CoreWebView2.PostWebMessageAsString("audio:" + chunk);
+            }));
+        };
+        Task.Run(() => {
+            try { source.Run(new IntPtr(handle), deliver); }
+            catch (Exception) { if (!IsDisposed) deliver("error"); }
+        });
+    }
     protected override bool ShowWithoutActivation { get { return true; } }
 
     Host()
@@ -38,7 +67,11 @@ sealed class Host : Form
     {
         var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                    "Sorotte", "Casting");
-        var env = await CoreWebView2Environment.CreateAsync(null, profile);
+        // The user chose Watch in the native roster. That gesture does
+        // not transfer to the new, navigation-locked WebView2 instance.
+        var options = new CoreWebView2EnvironmentOptions();
+        options.AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required";
+        var env = await CoreWebView2Environment.CreateAsync(null, profile, options);
         await browser.EnsureCoreWebView2Async(env);
         var core = browser.CoreWebView2;
         var assets = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ui");
@@ -63,6 +96,7 @@ sealed class Host : Form
         {
             if (e.Source != Page) return;
             var message = e.TryGetWebMessageAsString();
+            if (message.StartsWith("audio:", StringComparison.Ordinal)) { StartAudio(message.Substring(6)); return; }
             if (message == "hide") { if (surface != null) Hide(); return; }
             if (message == "show" && surface != null) { Show(); return; }
             if (message == "display-error") { DisplayFailed(); return; }
@@ -92,6 +126,9 @@ sealed class Host : Form
             try { Console.WriteLine(message); }
             catch (IOException) { Close(); }
         };
+        ulong watch;
+        if (UInt64.TryParse(Environment.GetEnvironmentVariable("SOROTTE_CAST_WATCH"), out watch))
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.watchCastId=" + watch.ToString(System.Globalization.CultureInfo.InvariantCulture));
         core.Navigate(Page);
         while (!IsDisposed)
         {
@@ -110,6 +147,7 @@ sealed class Host : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        StartAudio("stop");
         if (surface != null && !writing) surface.Dispose();
         if (buffer != null) buffer.Dispose();
         base.OnFormClosed(e);

@@ -1,4 +1,4 @@
-//! The room actor owns approvals. Only the media thread processes SDP or UDP.
+//! The room actor owns membership and playback. Only the media thread processes SDP or UDP.
 use super::*;
 use sorotte_protocol::cast::{self, Request};
 use std::{net::SocketAddr, time::Duration};
@@ -22,12 +22,13 @@ struct Cast {
     owner: String,
     presenter: Participant,
     epoch: u64,
+    // While the media worker validates SDP, never interrupt playback or
+    // advertise a share. A concurrent transport change supersedes the offer.
+    starting: Option<u64>,
     viewers: BTreeMap<String, Participant>,
 }
 #[derive(Debug)]
 struct Participant {
-    ticket: u64,
-    approved: bool,
     heartbeat: Instant,
     link: Option<media::Link>,
 }
@@ -60,6 +61,46 @@ impl ServerRuntime {
             });
         }
     }
+    fn cast_revision(&self, room: &str) -> u64 {
+        self.room_participant_status_scopes
+            .get(room)
+            .map_or(0, |scope| scope.transport_revision)
+    }
+
+    fn pause_for_cast(
+        &mut self,
+        id: &str,
+        room: &str,
+        actor: &str,
+    ) -> Result<Vec<DirectedProtocolMessage>, ServerRuntimeError> {
+        let now = self.current_time_seconds();
+        let before = self.room_playback_state_at(room, now);
+        let mut out = self.retire_awaiting_playback_barrier_decision(id, room);
+        out.extend(self.claim_user_pause_ownership(room, actor));
+        if !before.paused {
+            let state = self.room_playback_state_mut(room);
+            state.position = before.position;
+            state.paused = true;
+            state.updated_at_seconds = now;
+            state.set_by = Some(actor.to_owned());
+            self.advance_transport_authority_revision(room);
+            self.seed_room_client_playback_states(room, before.position, now);
+            self.persist_room_if_needed(room)?;
+            for peer in self.clients_in_room(room) {
+                out.push(DirectedProtocolMessage::new(
+                    peer.clone(),
+                    self.forced_state_sync_message_for_client(
+                        &peer,
+                        before.position,
+                        true,
+                        false,
+                        Some(actor),
+                    ),
+                ));
+            }
+        }
+        Ok(out)
+    }
     pub(super) fn prune_casts(&mut self) {
         if self.casting.as_ref().is_none_or(|s| s.rooms.is_empty()) {
             return;
@@ -73,10 +114,13 @@ impl ServerRuntime {
             if !present(&cast.owner)
                 || !cast.presenter.alive()
                 || !self.user_can_control_playlist(&self.sessions[&cast.owner].username, room)
-                || self
-                    .room_playback_states
-                    .get(room)
-                    .is_some_and(|state| !state.paused)
+                || match cast.starting {
+                    Some(revision) => revision != self.cast_revision(room),
+                    None => self
+                        .room_playback_states
+                        .get(room)
+                        .is_some_and(|state| !state.paused),
+                }
                 || self.room_playlists.get(room).map_or(0, |p| p.epoch) != cast.epoch
             {
                 return false;
@@ -102,11 +146,13 @@ impl ServerRuntime {
         let can_present = self.user_can_control_playlist(&session.username, room);
         let paused = self.room_playback_states.get(room).is_none_or(|s| s.paused);
         let epoch = self.room_playlists.get(room).map_or(0, |p| p.epoch);
+        let revision = self.cast_revision(room);
         let service = self.casting.as_mut().unwrap();
         let request = serde_json::from_value(value);
         if matches!(request, Ok(Request::Status)) {
             let mut status = json!({"status":true, "room":room});
-            if let Some(active) = service.rooms.get(room) {
+            if let Some(active) = service.rooms.get(room).filter(|c| c.starting.is_none()) {
+                status["id"] = json!(active.id);
                 status["presenter"] = json!(self.sessions[&active.owner].username);
             }
             let msg = cast::message(status);
@@ -119,27 +165,23 @@ impl ServerRuntime {
             );
         }
         let result = match request {
-            Ok(command) => service.apply(command, id, room, can_present, paused, epoch),
+            Ok(command) => service.apply(command, id, room, can_present, revision, epoch),
             Err(_) => Err("Invalid casting command."),
         };
         let mut reply = json!({"room":room,"canPresent":can_present,"paused":paused});
         if let Err(err) = result {
             reply["error"] = json!(err);
         }
-        if let Some(c) = service.rooms.get_mut(room) {
+        if let Some(c) = service
+            .rooms
+            .get_mut(room)
+            .filter(|c| c.starting.is_none() || c.owner == id)
+        {
             reply["id"] = json!(c.id);
             reply["presenter"] = json!(self.sessions[&c.owner].username);
             let participant = if id == c.owner {
                 reply["role"] = json!("presenter");
-                let mut viewers = Vec::with_capacity(c.viewers.len());
-                for (client, viewer) in &c.viewers {
-                    viewers.push(json!({
-                        "ticket": viewer.ticket,
-                        "name": self.sessions[client].username,
-                        "approved": viewer.approved,
-                    }));
-                }
-                reply["viewers"] = Value::Array(viewers);
+                reply["viewerCount"] = json!(c.viewers.len());
                 Some(&mut c.presenter)
             } else {
                 c.viewers.get_mut(id)
@@ -147,22 +189,20 @@ impl ServerRuntime {
             if let Some(p) = participant {
                 p.heartbeat = Instant::now();
                 if id != c.owner {
-                    reply["role"] = json!(if p.link.is_some() {
-                        "viewer"
-                    } else if p.approved {
-                        "approved"
-                    } else {
-                        "waiting"
-                    });
+                    reply["role"] = json!("viewer");
                 }
                 if let Some(link) = p.link.as_mut() {
                     link.renew();
                     if let Some(answer) = link.answer() {
+                        if id == c.owner && c.starting.take().is_some() {
+                            reply["paused"] = json!(true);
+                        }
                         reply["answer"] = Value::String(answer)
                     }
                 }
             }
         }
+        let start = reply["role"] == "presenter" && reply["answer"].is_string();
         let msg = cast::message(reply);
         if !message_fits_line_limit(&msg, session.capabilities.frame_limit())? {
             self.drop_cast_member(id);
@@ -171,7 +211,13 @@ impl ServerRuntime {
                 cast::message(json!({"error":"Casting response too large."})),
             )]);
         }
-        Ok(vec![DirectedProtocolMessage::new(id, msg)])
+        let mut out = if start {
+            self.pause_for_cast(id, &room.clone(), &session.username.clone())?
+        } else {
+            Vec::new()
+        };
+        out.push(DirectedProtocolMessage::new(id, msg));
+        Ok(out)
     }
 }
 
@@ -202,7 +248,7 @@ impl Service {
         client: &str,
         room: &str,
         can_present: bool,
-        paused: bool,
+        revision: u64,
         epoch: u64,
     ) -> Result<(), &'static str> {
         let now = Instant::now();
@@ -222,9 +268,6 @@ impl Service {
                 if !can_present {
                     return Err("Only a controller can present here.");
                 }
-                if !paused {
-                    return Err("Pause room playback before sharing.");
-                }
                 if self.rooms.contains_key(room) {
                     return Err("Someone is already sharing.");
                 }
@@ -240,9 +283,8 @@ impl Service {
                         id,
                         owner: client.into(),
                         epoch,
+                        starting: Some(revision),
                         presenter: Participant {
-                            ticket: 0,
-                            approved: true,
                             heartbeat: now,
                             link: Some(link),
                         },
@@ -251,7 +293,7 @@ impl Service {
                 );
                 return Ok(());
             }
-            Request::Watch { id } | Request::Decide { id, .. } | Request::Join { id, .. } => id,
+            Request::Join { id, .. } => id,
         };
         let c = self
             .rooms
@@ -259,56 +301,24 @@ impl Service {
             .filter(|c| c.id == id)
             .ok_or("This share has ended.")?;
         match request {
-            Request::Watch { .. } => {
+            Request::Join { offer, .. } => {
+                if c.starting.is_some() {
+                    return Err("This share has not started yet.");
+                }
                 if c.owner == client || c.viewers.contains_key(client) {
                     return Err("Already participating.");
                 }
                 if c.viewers.len() >= MAX_VIEWERS {
                     return Err("The viewer list is full.");
                 }
-                self.next += 1;
-                c.viewers.insert(
+                let link = self.offer(client, id, false, offer)?;
+                self.rooms.get_mut(room).unwrap().viewers.insert(
                     client.into(),
                     Participant {
-                        ticket: self.next,
-                        approved: false,
                         heartbeat: now,
-                        link: None,
+                        link: Some(link),
                     },
                 );
-            }
-            Request::Decide { ticket, allow, .. } => {
-                if c.owner != client {
-                    return Err("Only the presenter can approve viewers.");
-                }
-                let key = c
-                    .viewers
-                    .iter()
-                    .find(|(_, p)| p.ticket == ticket)
-                    .map(|(k, _)| k.clone())
-                    .ok_or("Viewer left.")?;
-                if allow {
-                    c.viewers.get_mut(&key).unwrap().approved = true;
-                } else {
-                    c.viewers.remove(&key);
-                }
-            }
-            Request::Join { offer, .. } => {
-                if !c
-                    .viewers
-                    .get(client)
-                    .is_some_and(|v| v.approved && v.link.is_none())
-                {
-                    return Err("Presenter approval required.");
-                }
-                let link = self.offer(client, id, false, offer)?;
-                self.rooms
-                    .get_mut(room)
-                    .unwrap()
-                    .viewers
-                    .get_mut(client)
-                    .unwrap()
-                    .link = Some(link);
             }
             Request::Leave { .. } => {
                 if c.owner == client {

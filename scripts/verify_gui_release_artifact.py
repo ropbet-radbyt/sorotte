@@ -106,7 +106,9 @@ def payloads_for_version(version: str) -> set[str]:
     match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].+)?", version)
     if match and tuple(map(int, match.groups())) < (0, 2, 28):
         return payloads
-    return payloads | CAST_PAYLOADS
+    if match and tuple(map(int, match.groups())) < (0, 2, 29):
+        return payloads | CAST_PAYLOADS
+    return payloads | CAST_PAYLOADS | {"casting/ui/audio.js"}
 
 
 PACKAGE_FILES = PACKAGE_PAYLOADS | {INSTALL_MANIFEST}

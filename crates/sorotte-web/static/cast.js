@@ -39,9 +39,10 @@ function stop(stream) {
     stream?.getTracks().forEach(t => t.stop());
 }
 
-export function castPanel(root, send, dismiss, minimize) {
+export function castPanel(root, send, dismiss, { watchId, windowAudio } = {}) {
     let state = {}, generation = 0, stream, peer, busy = false, closed = false;
-    let lastReply = performance.now(), previous, previousViewers;
+    let captureTimer, audioSource;
+    let lastReply = performance.now(), previous;
     function node(tag, text = "") {
         const n = document.createElement(tag);
         n.textContent = text;
@@ -56,7 +57,7 @@ export function castPanel(root, send, dismiss, minimize) {
     const heading = node("h2", "Room casting");
     const status = node("p", "Checking room…");
     status.setAttribute("role", "status");
-    const hint = node("p", "Room playback stays paused. Resuming playback or changing the shared playlist ends the cast.");
+    const hint = node("p", "Sharing pauses the playlist. Resuming playback or changing the playlist ends the cast.");
     hint.className = "cast-hint";
     const warning = node("p");
     warning.setAttribute("role", "alert");
@@ -64,15 +65,18 @@ export function castPanel(root, send, dismiss, minimize) {
     video.playsInline = true;
     video.autoplay = true;
     video.hidden = true;
-    const actions = node("div"), viewers = node("div");
+    const actions = node("div");
     root.classList.add("cast-panel");
     const close = button("Close", dismiss);
-    const back = button("Back to room", minimize);
-    root.replaceChildren(heading, status, warning, video, actions, viewers, hint, back, close);
+    root.replaceChildren(heading, status, warning, video, actions, hint, close);
 
     function reset() {
         generation++;
+        clearTimeout(captureTimer);
+        warning.textContent = "";
         busy = false;
+        audioSource?.stop();
+        audioSource = null;
         stop(stream);
         stream = null;
         peer?.close();
@@ -89,32 +93,59 @@ export function castPanel(root, send, dismiss, minimize) {
         render();
         send({ op: "poll" });
     }
-    async function pick() {
+    async function pick(withAudio, tab = false) {
+        const browserAudio = withAudio && !windowAudio;
         const token = generation;
         busy = true;
         warning.textContent = "";
         render();
         try {
+            // The browser does not distinguish a slow choice from a stuck
+            // application-audio lookup. Keep the picker valid in either case.
+            captureTimer = setTimeout(() => {
+                warning.textContent = withAudio
+                    ? "If the picker closed without a preview, close and reopen Cast. Try Choose without audio, or share a tab with audio in Sorotte web."
+                    : "If the picker closed without a preview, close and reopen Cast and try another visible window.";
+            }, 10000);
             const selection = await navigator.mediaDevices.getDisplayMedia({
-                video: { displaySurface: "window", width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 } },
-                audio: { echoCancellation: false, autoGainControl: false, noiseSuppression: false },
-                windowAudio: "window", systemAudio: "exclude", monitorTypeSurfaces: "exclude", selfBrowserSurface: "exclude"
+                video: { displaySurface: tab ? "browser" : "window", width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 } },
+                audio: browserAudio ? { echoCancellation: false, autoGainControl: false, noiseSuppression: false } : false,
+                windowAudio: browserAudio && !tab ? "window" : "exclude",
+                systemAudio: "exclude", monitorTypeSurfaces: "exclude", selfBrowserSurface: "exclude"
             });
             if (token !== generation) return stop(selection);
+            clearTimeout(captureTimer);
+            warning.textContent = "";
             stream = selection;
+            if (!browserAudio) {
+                for (const track of stream.getAudioTracks()) {
+                    track.stop();
+                    stream.removeTrack(track);
+                }
+            }
             const surface = stream.getVideoTracks()[0]?.getSettings().displaySurface;
             if (!["window", "browser"].includes(surface)) throw Error("Choose a window or tab.");
             stream.getVideoTracks()[0].onended = () => {
-                if (token === generation) leave("Capture ended.");
+                if (token === generation) dismiss();
             };
+            render();
+            captureTimer = setTimeout(() => leave("Capture did not start. Keep the source visible or try without audio."), 10000);
+            if (windowAudio && withAudio) {
+                audioSource = windowAudio(stream.getVideoTracks()[0], () => {
+                    if (token === generation) leave("Application audio failed. Try video only or share a tab in Sorotte web.");
+                });
+                const track = await audioSource.ready;
+                if (token !== generation) return track?.stop();
+                stream.addTrack(track);
+            }
             video.muted = true;
             video.controls = false;
             video.srcObject = stream;
             video.hidden = false;
             await video.play();
             if (token !== generation) return;
-            busy = false;
-            render();
+            clearTimeout(captureTimer);
+            await connect();
         } catch (e) {
             if (token === generation) leave(e.name === "NotAllowedError" ? "Capture cancelled or blocked." : e.message);
         }
@@ -165,48 +196,26 @@ export function castPanel(root, send, dismiss, minimize) {
         previous = key;
         heading.textContent = state.room ? "Cast · " + state.room : "Room casting";
         actions.replaceChildren();
-        back.hidden = !minimize || !state.role;
-        close.hidden = !!state.role && !!minimize;
+        close.hidden = !!state.role;
         root.dataset.role = state.role || "";
         root.dataset.live = peer?.connectionState === "connected" ? "yes" : "no";
-        // ICE state can change between pressing and releasing Allow. Keep
-        // the actual controls mounted until the ticket list changes.
-        const tickets = JSON.stringify([state.id, state.viewers]);
-        if (tickets !== previousViewers) {
-            previousViewers = tickets;
-            viewers.replaceChildren();
-            const id = state.id;
-            for (const viewer of state.viewers || []) {
-                const row = node("div");
-                row.className = "cast-viewer";
-                row.append(node("span", viewer.name), node("small", viewer.approved ? "Approved" : "Wants to watch"));
-                const decide = allow => send({ op: "decide", id, ticket: viewer.ticket, allow });
-                if (!viewer.approved) row.append(button("Allow", () => decide(true)));
-                row.append(button(viewer.approved ? "Remove" : "Decline", () => decide(false)));
-                viewers.append(row);
-            }
-        }
         if (!state.room) status.textContent = "Checking room…";
-        else if (state.role === "presenter") {
-            status.textContent = peer?.connectionState === "connected" ? `Sharing · ${state.viewers?.filter(v => v.approved).length || 0} approved · ${state.viewers?.filter(v => !v.approved).length || 0} waiting` : "Connecting…";
-            actions.append(button("Stop sharing", () => leave()));
-        } else if (state.role) {
-            status.textContent = state.role === "waiting" ? "Waiting for " + state.presenter + " to approve…" :
-                (peer?.connectionState === "connected" ? "Watching " + state.presenter : "Connecting…");
-            actions.append(button(state.role === "waiting" ? "Cancel request" : "Leave cast", () => leave()));
+        else if (state.role) {
+            const sharing = state.role === "presenter";
+            status.textContent = peer?.connectionState === "connected" ?
+                (sharing ? "Sharing with the room" : "Watching " + state.presenter) : "Connecting…";
+            actions.append(button(sharing ? "Stop sharing" : "Leave cast", dismiss));
+        } else if (busy) {
+            status.textContent = peer ? "Connecting…" : stream ? "Starting capture…" : "Choose a window in the picker.";
         } else if (state.id) {
             status.textContent = state.presenter + " is sharing.";
-            actions.append(button("Ask to watch", () => send({ op: "watch", id: state.id })));
-        } else if (!state.paused) status.textContent = "Pause room playback before sharing.";
-        else if (!state.canPresent) status.textContent = "Only controllers can share in this room.";
-        else if (busy) status.textContent = stream ? "Connecting…" : "Choose a window in the picker.";
-        else if (stream) {
-            status.textContent = stream.getAudioTracks().length ?
-                "Private preview with sound. Other windows of the same app may be heard." : "Private preview · Video only.";
-            actions.append(button("Start sharing", connect), button("Cancel", () => leave()));
-        } else if (navigator.mediaDevices?.getDisplayMedia) {
-            status.textContent = "Keep the window visible. Sharing audio may include other windows of that app. You can preview before sharing.";
-            actions.append(button("Choose window", pick));
+            actions.append(button("Watch", connect));
+        } else if (!state.canPresent) status.textContent = "Only controllers can share in this room.";
+        else if (navigator.mediaDevices?.getDisplayMedia) {
+            status.textContent = "Selecting a source starts sharing immediately with everyone in this room. Application audio may include other windows of the same app.";
+            if (!windowAudio) actions.append(button("Choose tab", () => pick(true, true)));
+            actions.append(button(windowAudio ? "Window with app audio" : "Choose window", () => pick(true)),
+                button("Choose without audio", () => pick(false)));
         } else status.textContent = "Waiting for a presenter. This browser cannot share windows.";
     }
     const timer = setInterval(() => {
@@ -219,15 +228,18 @@ export function castPanel(root, send, dismiss, minimize) {
             if (closed) return;
             lastReply = performance.now();
             const lost = state.role && (next.id !== state.id || !next.role);
-            if (lost || ((stream || busy) && !next.role && (next.id || !next.paused || !next.canPresent)) ||
+            if (lost && !error) return dismiss();
+            if (lost || (busy && !next.role && (stream || !peer) && (next.id || !next.canPresent)) ||
                 (error && busy) || (state.room && next.room !== state.room)) reset();
-            if (lost) warning.textContent = "Sharing ended or access was withdrawn.";
             if (error) warning.textContent = error;
             state = next;
-            if (error && state.role === "approved") return leave(error);
-            // A new panel must never inherit a previous panel's media session.
-            if (!peer && ["presenter", "viewer"].includes(state.role)) return leave();
-            if (state.role === "approved" && !peer && !error) connect();
+            if (!peer && state.role) return leave();
+            if (watchId) {
+                const expected = watchId;
+                watchId = null;
+                if (state.id === expected && !error) return connect();
+                warning.textContent = "That cast has ended.";
+            }
             if (answer && peer) {
                 const pc = peer;
                 busy = false;

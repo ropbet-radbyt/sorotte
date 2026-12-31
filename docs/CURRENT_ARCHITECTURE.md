@@ -2,7 +2,7 @@
 
 Generated from [coverage/current-architecture.toml](../coverage/current-architecture.toml). Update that catalog, then run `python scripts/architecture_index.py --write`.
 
-Release 0.2.28; landed base `d792695fb2163fd7c5775402b99a7b4305d15dcf`; fixing commit **pending**; hosted evidence **pending**. The v0.2.28 candidate adds room casting on Windows and the web with individual viewer approval, adaptive quality and attached mpv playback.
+Release 0.2.29; landed base `207091250a658b2793a9eec3e0a9c5bc5eb6faf6`; fixing commit **pending**; hosted evidence **pending**. The v0.2.29 candidate adds direct room casting, automatic playlist pause, in-player viewing and Windows application audio recovery.
 
 ## Authority flow
 

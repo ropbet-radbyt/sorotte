@@ -7,25 +7,27 @@ import { createFolders } from "./folders.js";
 import { languageCode } from "./tracks.js";
 
 const el = id => document.getElementById(id);
-let panel, castSupported = false;
-const castRequest = request => send({ Set: { sorotteCastV1: request } });
+let panel, castSupported = false, liveCast;
+const castRequest = request => send({ Set: { sorotteCastV2: request } });
 function showCastHeader(info = {}) {
     const enabled = !remote && preferences.castingEnabled !== false;
     const live = enabled && castSupported && !!info.presenter;
     el("cast").hidden = !enabled || live;
     el("cast").disabled = !castSupported;
     el("cast").title = castSupported ? "Share a window with this room" : "Casting is unavailable on this server or connection";
-    el("castLive").hidden = !live || el("castDialog").open;
+    const previous = liveCast;
+    liveCast = live ? info : null;
+    if (previous?.id !== liveCast?.id || previous?.role !== liveCast?.role) renderPeople();
+    el("castLive").hidden = !live;
     if (!live) return;
     const sharing = info.role === "presenter";
     const watching = info.role === "viewer";
-    const pending = info.viewers?.filter(v => !v.approved).length || 0;
-    const status = sharing ? "You are sharing" + (pending ? " · " + pending + " waiting" : "") :
+    const status = sharing ? "You are sharing · " + info.viewerCount + " watching" :
         watching ? "Watching " + info.presenter : info.presenter + " is sharing";
     if (el("castWho").textContent !== status) el("castWho").textContent = status;
-    el("castManage").textContent = sharing ? "Manage viewers" : watching ? "Show cast" : info.role ? "View request" : "Watch";
+    el("castManage").hidden = !!info.role;
     el("castStop").hidden = !info.role;
-    el("castStop").textContent = sharing ? "Stop sharing" : watching ? "Leave cast" : "Cancel request";
+    el("castStop").textContent = sharing ? "Stop sharing" : "Leave cast";
 }
 function discoverCast() {
     if (!panel && castSupported && !remote && preferences.castingEnabled !== false && connected()) {
@@ -36,21 +38,24 @@ setInterval(discoverCast, 3000);
 function closeCast() {
     panel?.close();
     panel = null;
-    el("castDialog").close();
+    el("castSurface").hidden = true;
     showCastHeader();
+    discoverCast();
 }
-el("castDialog").oncancel = closeCast;
+function openCast(watchId) {
+    if (!connected() || !castSupported || remote || preferences.castingEnabled === false || switching) return;
+    const surface = el("castSurface");
+    if (panel && watchId && !liveCast?.role) {
+        panel.close();
+        panel = null;
+    }
+    surface.hidden = false;
+    panel ??= castPanel(surface, castRequest, closeCast, { watchId });
+    el("stage").scrollIntoView({ block: "nearest" });
+}
 el("castStop").onclick = closeCast;
-el("castManage").onclick = el("cast").onclick = () => {
-    if (!connected() || !castSupported || remote || preferences.castingEnabled === false) return;
-    const dialog = el("castDialog");
-    panel ??= castPanel(dialog, castRequest, closeCast, () => {
-        dialog.close();
-        el("castLive").hidden = false;
-    });
-    el("castLive").hidden = true;
-    dialog.showModal();
-};
+el("castManage").onclick = () => openCast(liveCast?.id);
+el("cast").onclick = () => openCast();
 const note = text => { el("notice").textContent = text; };
 function read(storage, key) {
     try { return JSON.parse(window[storage].getItem(key)); } catch { return null; }
@@ -698,7 +703,7 @@ function textNode(tag, text, className) {
     return node;
 }
 
-function roster() {
+function renderPeople() {
     el("people").replaceChildren();
     el("count").textContent = el("memberCount").textContent = members.size;
     for (const [name, member] of members) {
@@ -717,8 +722,20 @@ function roster() {
             button.onclick = () => send(call("userReady", { name, ready: !member.isReady }));
             row.lastChild.replaceWith(button);
         }
+        if (liveCast?.presenter === name) {
+            const id = liveCast.id;
+            const live = textNode("button", " Live", "streaming");
+            live.prepend(el("cast").querySelector("svg").cloneNode(true));
+            live.title = liveCast.role ? "Show live video" : "Watch " + name;
+            live.setAttribute("aria-label", live.title);
+            live.onclick = () => openCast(id);
+            person.firstElementChild.append(live);
+        }
         el("people").append(row);
     }
+}
+function roster() {
+    renderPeople();
     if (!player.selection) {
         describeSelection();
         resolveCurrent();
@@ -1397,18 +1414,17 @@ function connect() {
         if (socket !== current) return;
         let events;
         try {
-            if (event.data.includes('"sorotteCastV1"')) {
+            if (event.data.includes('"sorotteCastV2"')) {
                 const frame = JSON.parse(event.data);
-                if (frame.Hello) castSupported = frame.Hello.features?.sorotteCastV1 === true;
-                if (frame.Set?.sorotteCastV1 && Object.keys(frame.Set).length === 1) {
-                    const reply = frame.Set.sorotteCastV1;
+                if (frame.Hello) castSupported = frame.Hello.features?.sorotteCastV2 === true;
+                if (frame.Set?.sorotteCastV2 && Object.keys(frame.Set).length === 1) {
+                    const reply = frame.Set.sorotteCastV2;
                     if (switching || (reply.room && reply.room !== identity.room)) return;
                     if (reply.status) {
                         if (!panel) showCastHeader(reply);
                     } else if (panel) {
                         showCastHeader(reply);
                         panel.receive(reply);
-                        if (!reply.role && !el("castDialog").open) closeCast();
                     } else if (reply.role) {
                         castRequest({ op: "leave", id: reply.id });
                     }
@@ -1845,7 +1861,7 @@ el("full").onclick = async () => {
 document.addEventListener("keyup", event => heldControls.delete(event.key));
 document.addEventListener("keydown", event => {
     const slider = event.target === scrubber;
-    if (!connected() || (!remote && !player.media) || document.querySelector("dialog[open]") ||
+    if (panel || !connected() || (!remote && !player.media) || document.querySelector("dialog[open]") ||
         event.altKey || event.ctrlKey || event.metaKey || (!slider && event.target.closest("input,button,select,a"))) return;
     if (![" ", "ArrowLeft", "ArrowRight"].includes(event.key) &&
         !(slider && ["ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key))) return;

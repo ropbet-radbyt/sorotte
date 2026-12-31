@@ -67,9 +67,9 @@ function synthetic() {
     };
 }
 async function checkMedia(page) {
-    await page.waitForFunction(() => document.querySelector("#castDialog video").currentTime > 1);
+    await page.waitForFunction(() => document.querySelector("#stage #castSurface video").currentTime > 1);
     const sample = await page.evaluate(async () => {
-        const video = document.querySelector("#castDialog video");
+        const video = document.querySelector("#stage #castSurface video");
         const audio = new AudioContext({ sampleRate: 48000 });
         const splitter = audio.createChannelSplitter(2);
         audio.createMediaStreamSource(video.srcObject).connect(splitter);
@@ -115,6 +115,43 @@ function plainOpus() {
         return caps;
     };
 }
+async function checkPickerRecovery(sender, click) {
+    await sender.evaluate(() => {
+        const capture = navigator.mediaDevices.getDisplayMedia;
+        navigator.mediaDevices.getDisplayMedia = options => {
+            window.options = options;
+            if (!options.audio) return capture();
+            return new Promise(resolve => {
+                window.finishPick = async () => {
+                    window.late = await capture();
+                    resolve(late);
+                };
+            });
+        };
+    });
+    await click(sender, "Choose window");
+    await sender.getByText(/If the picker closed/).waitFor({ timeout: 16000 });
+    assert.equal(await sender.evaluate(() => options.windowAudio), "window");
+    assert.equal(await sender.getByText("Start sharing").count(), 0);
+    await click(sender, "Close");
+    await sender.click("#cast");
+    await sender.evaluate(() => window.finishPick());
+    await sender.waitForFunction(() => late.getTracks().every(t => t.readyState === "ended"));
+    assert.ok(await sender.evaluate(() => !window.publisher));
+    await sender.evaluate(() => {
+        document.querySelector("#stage #castSurface video").play = () => new Promise(() => {});
+    });
+    await click(sender, "Choose without audio");
+    await sender.getByText(/Starting capture/).waitFor();
+    assert.deepEqual(await sender.evaluate(() => [
+        options.audio, options.windowAudio, source.getAudioTracks().length
+    ]), [false, "exclude", 0]);
+    await sender.getByText(/Capture did not start/).waitFor({ timeout: 16000 });
+    assert.ok(await sender.evaluate(() => source.getTracks().every(t => t.readyState === "ended")));
+    await sender.evaluate(() => { delete document.querySelector("#stage #castSurface video").play; });
+    await sender.evaluate(synthetic);
+    console.log("Stalled picker, late capture and preview timeout passed.");
+}
 async function run() {
     const { url } = await start();
     const sender = await join(url, "Sender");
@@ -131,6 +168,7 @@ async function run() {
     await receiver.evaluate(plainOpus);
     await sender.evaluate(synthetic);
     const click = (page, name) => page.getByRole("button", { name, exact: true }).click();
+    await checkPickerRecovery(sender, click);
     await click(receiver, "Close");
     for (const enabled of [false, true]) {
         await receiver.click("#settingsButton");
@@ -140,17 +178,34 @@ async function run() {
         await click(receiver, "Save settings");
         await receiver.locator("#cast").waitFor({ state: enabled ? "visible" : "hidden" });
     }
+    const clip = process.env.SOROTTE_CAST_TEST_CLIP;
+    if (clip) {
+        const { chooseFiles } = require("./web-sources.cjs");
+        await click(sender, "Close");
+        await chooseFiles(sender, clip);
+        await receiver.locator("#items button[aria-current=true]").waitFor();
+        await chooseFiles(receiver, clip);
+        for (const p of [sender, receiver]) {
+            await p.waitForFunction(() => document.querySelector("#video").readyState >= 2);
+            await p.evaluate(() => { window.original = document.querySelector("#video"); });
+        }
+        await sender.click("#toggle");
+        for (const p of [sender, receiver]) await p.waitForFunction(() => !original.paused && original.currentTime > 1);
+        await sender.click("#cast");
+    }
     await click(sender, "Choose window");
-    await sender.getByText(/Private preview/).waitFor();
-    assert.equal(await receiver.getByText("Ask to watch").count(), 0);
-    await click(sender, "Start sharing");
     await receiver.getByText("Sender is sharing", {exact:true}).waitFor();
-    await receiver.click("#castManage");
-    await click(receiver, "Ask to watch");
-    await sender.getByText("Allow", { exact: true }).waitFor();
-    assert.equal(await receiver.locator("#castDialog video").evaluate(v => !!v.srcObject), false);
-    await click(sender, "Allow");
+    assert.equal(await receiver.locator("#stage #castSurface video").count(), 0);
+    await receiver.locator("#people .streaming").click();
     await checkMedia(receiver);
+    if (clip) {
+        for (const p of [sender, receiver]) {
+            assert.ok(await p.evaluate(() => original.paused && original.currentTime > 0.5));
+            await p.evaluate(() => { window.frozen = original.currentTime; });
+            await p.locator("#video").waitFor({ state: "hidden" });
+            await p.locator("#stage #castSurface video").waitFor();
+        }
+    }
     await sender.waitForFunction(async () => {
         const stats = await window.publisher.getStats();
         const video = Array.from(stats.values()).filter(r =>
@@ -158,24 +213,42 @@ async function run() {
         return video.some(r => r.mid === "0" && r.frameHeight === 720) &&
             video.some(r => r.mid === "2" && r.frameHeight === 360);
     });
-    await click(sender, "Back to room");
-    await sender.getByText("You are sharing", {exact:true}).waitFor();
-    await sender.click("#castManage");
-    await click(sender, "Remove");
-    await receiver.getByText("Ask to watch").waitFor();
-    assert.equal(await receiver.locator("#castDialog video").evaluate(v => !!v.srcObject), false);
-    await click(sender, "Stop sharing");
-    await receiver.getByText("Choose window").waitFor();
+    await sender.locator("#castWho").getByText(/1 watching/).waitFor();
+    await receiver.click("#castStop");
+    await receiver.locator("#castSurface").waitFor({state:"hidden"});
+    await sender.locator("#castWho").getByText(/0 watching/).waitFor();
+    await sender.click("#castStop");
+    await receiver.locator("#cast").waitFor();
     assert.ok(await sender.evaluate(() => source.getTracks().every(t => t.readyState === "ended")));
+    if (clip) {
+        for (const p of [sender, receiver]) {
+            await p.locator("#video").waitFor();
+            assert.ok(await p.evaluate(() => original === document.querySelector("#video") &&
+                original.paused && Math.abs(original.currentTime - frozen) < 0.2));
+        }
+        await sender.click("#toggle");
+        for (const p of [sender, receiver]) await p.waitForFunction(() => !original.paused && original.currentTime > frozen + 0.5);
+        console.log("Playlist paused during casting and resumed on the same clip.");
+    }
+    await sender.click("#cast");
     await sender.evaluate(() => { window.videoOnly = true; });
-    await click(sender, "Choose window");
-    await sender.getByText(/Video only/).waitFor();
-    await click(sender, "Start sharing");
-    await click(receiver, "Ask to watch");
-    await click(sender, "Allow");
-    await receiver.waitForFunction(() => document.querySelector("#castDialog video").videoWidth >= 640);
+    await click(sender, "Choose without audio");
+    await receiver.click("#castManage");
+    await receiver.waitForFunction(() => document.querySelector("#stage #castSurface video").videoWidth >= 640);
+    await sender.evaluate(() => source.getVideoTracks()[0].dispatchEvent(new Event("ended")));
+    for (const page of [sender, receiver]) {
+        await page.locator("#castSurface").waitFor({state:"hidden"});
+        await page.locator("#people .streaming").waitFor({state:"detached"});
+    }
+    assert.ok(await sender.evaluate(() => source.getTracks().every(t => t.readyState === "ended")));
+    // The relay limits repeated offers from a single session for two seconds.
+    await sender.waitForTimeout(2100);
+    await sender.click("#cast");
+    await click(sender, "Choose without audio");
+    await receiver.click("#castManage");
+    await receiver.waitForFunction(() => document.querySelector("#stage #castSurface video").videoWidth >= 640);
     await sender.close();
-    await receiver.getByText("Choose window").waitFor();
+    await receiver.locator("#castSurface").waitFor({state:"hidden"});
     console.log("Video-only cast and presenter disconnect passed.");
 }
 async function cleanup() {

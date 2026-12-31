@@ -568,6 +568,27 @@ impl GuiWidgetEguiRenderer {
                                 let name = egui::RichText::new(&user_node.label)
                                     .strong()
                                     .color(Self::palette_for_ui(ui).neutral_text);
+                                if let Some(watch) = user_node
+                                    .children
+                                    .iter()
+                                    .find(|n| n.id == "main-window:watch-stream")
+                                {
+                                    let response = ui.add_enabled(
+                                        watch.enabled,
+                                        egui::Button::new(
+                                            egui::RichText::new("▶ Live")
+                                                .small()
+                                                .strong()
+                                                .color(egui::Color32::from_rgb(129, 228, 203)),
+                                        )
+                                        .fill(egui::Color32::from_rgb(20, 43, 48))
+                                        .corner_radius(6),
+                                    );
+                                    Self::register_automation_id(ui, &response, watch);
+                                    if response.on_hover_text(&watch.label).clicked() {
+                                        self.handle_button_node_click(state, watch);
+                                    }
+                                }
                                 let icon_width = if is_controller {
                                     24.0 + ui.spacing().item_spacing.x
                                 } else {

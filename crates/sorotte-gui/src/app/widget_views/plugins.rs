@@ -96,9 +96,9 @@ impl SorotteGuiShellAppState {
                     ).with_tooltip("Show casting in the room header. Turning this off stops your current cast."),
                     status("plugins:casting:room", "Room controls", instructions),
                     status("plugins:casting:playlist", "Playlist",
-                        "Pause before sharing. Resuming playback or editing the shared playlist ends the cast."),
+                        "Sharing pauses playback. Resuming playback or editing the shared playlist ends the cast."),
                     status("plugins:casting:privacy", "Privacy",
-                        "Choose a window each time and approve viewers individually. Application audio may include other windows."),
+                        "Selecting a window shares it with the room immediately. Application audio may include other windows."),
                 ])
             }
         };

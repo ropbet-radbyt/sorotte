@@ -13,7 +13,7 @@ const id = Date.now();
 const dir = path.resolve("target", "mpv-stress-" + (baseline ? "webview-" : "attached-") + id);
 const helper = path.join(dir, "helper");
 const mpv = process.env.SOROTTE_MPV_SMOKE_BIN || "C:/Program Files/mpv/mpv.exe";
-const jobs = [], roots = {}, players = [], tickets = new Set();
+const jobs = [], roots = {}, players = [];
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 function launch(file, args, env = process.env) {
     const child = spawn(file, args, { env, windowsHide: true, stdio: ["pipe","pipe","inherit"] });
@@ -84,28 +84,23 @@ async function endpoint(name, i, tcp, serverPort, route) {
     const interval = setInterval(() => send({State:{ping:{clientLatencyCalculation:Date.now()/1000}}}),3000);
     jobs.push(() => clearInterval(interval));
     const env = {...process.env, WEBVIEW2_USER_DATA_FOLDER:path.join(dir,"profile-"+name),
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--force-renderer-accessibility --mute-audio"};
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--force-renderer-accessibility --mute-audio --autoplay-policy=no-user-gesture-required"};
     delete env.SOROTTE_CAST_MPV_PIPE;
+    if (i) env.SOROTTE_CAST_WATCH = "1";
     if (!baseline) env.SOROTTE_CAST_MPV_PIPE = pipe;
     const panel = launch(path.join(helper,"SorotteCast.exe"),[],env);
     roots[panel.pid] = name + ".helper";
     let role, current, version;
     const tell = message => panel.stdin.write(JSON.stringify(message)+"\n");
-    const cast = message => send({Set:{sorotteCastV1:message}});
+    const cast = message => send({Set:{sorotteCastV2:message}});
     createInterface({input:wire}).on("line", line => {
-        const r = JSON.parse(line).Set?.sorotteCastV1;
+        const r = JSON.parse(line).Set?.sorotteCastV2;
         if (!r) return;
         if (r.error) log(name, r.error);
         if (route && r.answer) r.answer = r.answer.replace(/^(a=candidate:\S+ \d+ udp \d+ 127\.0\.0\.1 )(\d+) /gim,
             (_,prefix,original) => prefix + (+original === serverPort ? route.port : original) + " ");
         role = r.role;
         tell(r);
-        for (const v of r.viewers || []) {
-            if (!v.approved && /^[A-F]$/.test(v.name) && !tickets.has(v.ticket)) {
-                tickets.add(v.ticket);
-                cast({op:"decide",id:r.id,ticket:v.ticket,allow:true});
-            }
-        }
     });
     createInterface({input:panel.stdout}).on("line", line => {
         const r = JSON.parse(line);
@@ -146,10 +141,6 @@ async function run() {
     const monitor = launch("pwsh",["-NoProfile","-File",path.join(__dirname,"monitor.ps1"),manifest]);
     const counters = path.join(dir,"resources.jsonl");
     monitor.stdout.on("data",chunk => fs.appendFileSync(counters,chunk));
-    await Promise.all(viewers.map(async v => {
-        const ask = launch("pwsh",["-NoProfile","-File",path.join(__dirname,"pick.ps1"),v.pid,"viewer"]);
-        if ((await once(ask,"exit"))[0]) throw Error("Viewer could not request access");
-    }));
     let ok = false;
     for (let i=0; i<65; i++) {
         await sleep(500);

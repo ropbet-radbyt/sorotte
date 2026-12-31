@@ -11,14 +11,19 @@
 .cast-panel [role=alert]:empty { display: none; }
 .cast-panel video { border-radius: 8px; margin-bottom: 8px; }
 .cast-panel[data-live=yes] [role=status] { color: #81e4cb; }
-.cast-panel .cast-viewer, #castLive { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
-.cast-viewer { padding: 8px 0; border-bottom: 1px solid #344054; }
-.cast-viewer span, #castWho { flex: 1 1 10rem; overflow-wrap: anywhere; }
-.cast-viewer small { color: #a4b2c7; }
-.cast-panel .cast-viewer button { margin:0; }
+#castLive { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+#castWho { flex: 1 1 10rem; overflow-wrap: anywhere; }
 #castLive { padding: 10px 14px; margin: 0 0 14px; border: 1px solid #31655d; border-radius: 10px; background: #142b30; }
 #castLive strong { font-size: .76rem; letter-spacing: .09em; color: #81e4cb; }
-#castManage, .cast-panel .cast-viewer button:first-of-type:not(:only-of-type) { background:#81e4cb; color:#0c1e22; }
-#castStop, .cast-panel[data-role=presenter] video + div > button:first-child { color:#ffc1c6; background:#462531; }
-#castDialog { max-height: 90vh; overflow: auto; }
+#castManage { background:#81e4cb; color:#0c1e22; }
+#castStop { color:#ffc1c6; background:#462531; }
+#people .streaming { display:inline-flex; align-items:center; vertical-align:middle; gap:4px; margin-left:6px; border-color:#31655d; background:#142b30; color:#81e4cb; }
+#stage:has(#castSurface:not([hidden])) > :is(#video,#youtubePlayer,#empty,#transport) { display:none !important; }
+#castSurface { box-sizing:border-box; width:100%; padding:18px; overflow:auto; flex:1; }
+#castSurface[data-role]:not([data-role=""]) { padding:0; position:relative; aspect-ratio:16/9; overflow:hidden; }
+#castSurface[data-role]:not([data-role=""]) video { display:block; width:100%; height:100%; max-height:none; margin:0; border-radius:0; }
+#castSurface[data-role]:not([data-role=""]) > :is(h2,div,.cast-hint),
+#castSurface[data-live=yes] > [role=status] { display:none; }
+#castSurface [role=alert]:not(:empty) { padding:8px; background:#142033; }
+#castSurface[data-role]:not([data-role=""]) [role=alert] { position:absolute; top:0; z-index:1; }
 #roomActions { flex-wrap:wrap; }

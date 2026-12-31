@@ -17,6 +17,8 @@ activate	settings.connection.server_password.remove
 assert-value	settings.connection.server_password.status	No password is configured.
 activate	plugins-root
 activate	plugins:list:casting
+assert-value	plugins:casting:playlist	Sharing pauses playback. Resuming playback or editing the shared playlist ends the cast.
+assert-value	plugins:casting:privacy	Selecting a window shares it with the room immediately. Application audio may include other windows.
 assert-value	plugins:casting:enabled	yes
 activate	plugins:casting:enabled
 assert-value	plugins:casting:enabled	no

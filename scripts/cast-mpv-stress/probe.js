@@ -9,6 +9,7 @@ window.RTCPeerConnection = class extends RTCPeerConnection {
     }
 };
 window.chrome.webview.addEventListener("message", async event => {
+    if (event.data.startsWith("audio:")) return;
     const msg = JSON.parse(event.data);
     if (msg.mpvVolume !== undefined) {
         const now = performance.now();
