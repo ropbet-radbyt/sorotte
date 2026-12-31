@@ -8,6 +8,8 @@ const { createInterface } = require("node:readline");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { start } = require("../web-casting.cjs");
 const { socket, link, sample, measure, verify, finish } = require("../cast-stress.cjs");
+const feed = process.argv.includes("--web-feed");
+const fit = feed || process.argv.includes("--fit");
 const baseline = process.argv.includes("--baseline");
 const id = Date.now();
 const dir = path.resolve("target", "mpv-stress-" + (baseline ? "webview-" : "attached-") + id);
@@ -27,18 +29,20 @@ function prep() {
     const host = path.join(helper,"ui","host.js");
     const instrument = fs.readFileSync(path.join(__dirname, "probe.js"), "utf8");
     const js = fs.readFileSync(host, "utf8")
-        .replace("if (waiting) continue;", "if (waiting) { stressBusy++; continue; }")
+        .replace("skipped++;", "skipped++; stressBusy++;")
         .replace("await frame.copyTo", "stressSubmitted = performance.now(); stressBytes += width*height*4; stressHeight = height; await frame.copyTo");
     if (!js.includes("stressSubmitted")) throw Error("Update instrumentation for host.js");
-    fs.writeFileSync(host, sample.toString() + "\n" + instrument + "\n" + js);
+    const preset = fit ? 'localStorage.setItem("sorotte.cast.Resolution","1080");localStorage.setItem("sorotte.cast.Frame rate","60");' : "";
+    fs.writeFileSync(host, preset + sample.toString() + "\n" + instrument + "\n" + js);
 }
 async function player(name, i) {
     const pipe = "\\\\.\\pipe\\SorotteStress" + id + name;
     const pos = i === 0 ? [1280,0] : [((i-1)%3)*640,720+Math.floor((i-1)/3)*360];
     const child = launch(mpv, ["--no-config","--no-terminal","--no-resume-playback","--load-scripts=no",
         "--no-border","--idle=yes","--force-window=yes","--pause","--mute=no","--no-audio",
-        "--geometry=640x360+" + pos.join("+"),"--input-ipc-server=" + pipe,
-        "av://lavfi:color=c=black:size=640x360:rate=30"]);
+        ...(fit ? ["--no-keepaspect-window","--geometry=860x480+" + pos.join("+")] : ["--geometry=640x360+" + pos.join("+")]),
+        "--input-ipc-server=" + pipe,
+        fit ? "av://lavfi:color=c=blue:size=480x480:rate=30" : "av://lavfi:color=c=black:size=640x360:rate=30"]);
     roots[child.pid] = name + ".mpv";
     for (let n = 0; n < 50; n++) {
         await sleep(100);
@@ -62,14 +66,19 @@ async function player(name, i) {
             });
             ipc.write(JSON.stringify({command,request_id}) + "\n");
         });
-        players.push(async () => {
+        players.push(async (step = "") => {
+            if (step === "key") return cmd("keypress","Ctrl+i");
             // This is a dedicated test player. Only its generated pattern is sampled.
             if (!(await cmd("get_property","pause")) || await cmd("get_property","time-pos") !== 0)
                 throw Error("Paused clip moved in " + name);
-            const shot = path.join(dir,name+".png");
+            const shot = path.join(dir,name+step+".png");
             await cmd("screenshot-to-file",shot,"window");
-            if (!baseline && fs.statSync(shot).size < 10000) throw Error("Blank mpv " + name);
+            if (!fit && !baseline && fs.statSync(shot).size < 10000) throw Error("Blank mpv " + name);
         });
+        if (fit && !feed) {
+            await sleep(500);
+            await players[i]("before");
+        }
         return pipe;
     }
     throw Error("Could not connect to " + name);
@@ -97,7 +106,7 @@ async function endpoint(name, i, tcp, serverPort, route) {
         const r = JSON.parse(line).Set?.sorotteCastV2;
         if (!r) return;
         if (r.error) log(name, r.error);
-        if (route && r.answer) r.answer = r.answer.replace(/^(a=candidate:\S+ \d+ udp \d+ 127\.0\.0\.1 )(\d+) /gim,
+        if (route && r.answer) r.answer = r.answer.replace(/^a=candidate:.* tcp .*\r\n/gim, "").replace(/^(a=candidate:\S+ \d+ udp \d+ 127\.0\.0\.1 )(\d+) /gim,
             (_,prefix,original) => prefix + (+original === serverPort ? route.port : original) + " ");
         role = r.role;
         tell(r);
@@ -121,18 +130,99 @@ async function run() {
     log(dir);
     const reserve = await socket(), port = reserve.address().port;
     reserve.close();
-    const {tcp} = await start(port);
+    const {tcp, url} = await start(fit ? 0 : port);
+    if (feed) {
+        // Supply a paced 60 fps stream independently of the Windows picker,
+        // display refresh and Desktop Window Manager sampling cadence.
+        const {join, synthetic} = require("../web-casting.cjs");
+        const sender = await join(url, "Web");
+        await sender.evaluate(synthetic);
+        await sender.evaluate(() => {
+            window.patternWidth = 1920;
+            window.patternHeight = 1080;
+            window.patternFps = 60;
+        });
+        await sender.getByLabel("Resolution").selectOption("1080");
+        await sender.getByLabel("Frame rate").selectOption("60");
+        await sender.getByRole("button", {name:"Choose window", exact:true}).click();
+        await sender.locator("#castStop").waitFor();
+        const viewer = await endpoint("V",1,tcp,port);
+        for (let n = 0; n < 40; n++) {
+            await sleep(500);
+            if (viewer.active() && (await viewer.evaluate()).drawHeight === 1080) break;
+        }
+        const a = await viewer.evaluate();
+        const since = performance.now();
+        await sleep(8000);
+        const b = await viewer.evaluate();
+        const seconds = (performance.now() - since) / 1000;
+        const decoded = (b.frames - a.frames) / seconds;
+        const drawn = (b.submitted - a.submitted) / seconds;
+        const latencies = b.draws.map(d => d[0]).sort((x,y) => x - y);
+        log("Web to mpv", {decoded, drawn, skipped:b.busy - a.busy, height:b.drawHeight,
+            medianMs:latencies[Math.floor(latencies.length / 2)], p95Ms:latencies[Math.floor(latencies.length * 0.95)]});
+        if (b.drawHeight !== 1080 || !(decoded > 50 && drawn > 50) || !(b.samples > a.samples))
+            throw Error("Expected 1080p high-frame-rate playback with audio on a capable host");
+        await sender.click("#castStop");
+        return;
+    }
     const title = "SorotteStress"+id;
     const source = launch(mpv,["--no-config","--no-resume-playback","--load-scripts=no","--no-ytdl",
-        "--no-terminal","--no-border","--geometry=1280x720+0+0","--title="+title,"--length=180",
+        "--no-terminal","--no-border",fit ? "--geometry=1920x1080+0+0" : "--geometry=1280x720+0+0","--title="+title,"--length=180",
         "--audio-file=av://lavfi:aevalsrc=0.0018*sin(2*PI*750*t)|0.0018*sin(2*PI*1500*t):s=48000",
-        "av://lavfi:testsrc2=size=1280x720:rate=30"]);
+        fit ? "av://lavfi:testsrc2=size=1920x1080:rate=60" : "av://lavfi:testsrc2=size=1280x720:rate=30"]);
     roots[source.pid] = "pattern";
     const presenter = await endpoint("P",0,tcp,port);
     const picker = launch("pwsh",["-NoProfile","-File",path.join(__dirname,"pick.ps1"),presenter.pid,title]);
     if ((await once(picker,"exit"))[0]) throw Error("Could not select generated window");
     for (let i=0; i<50 && !presenter.active(); i++) await sleep(200);
     if (!presenter.active()) throw Error("Presenter failed to start");
+    if (fit) {
+        const viewer = await endpoint("V",1,tcp,port);
+        const check = step => Promise.all(players.map(player => player(step)));
+        let ready = false;
+        for (let i = 0; i < 48; i++) {
+            await sleep(500);
+            if (!viewer.active()) continue;
+            const v = await viewer.evaluate();
+            if (v.decoded === 1080 && v.drawHeight === 1080 && v.time > 1) { ready = true; break; }
+        }
+        if (!ready) throw Error("Expected a 1080p viewer");
+        await check("live");
+        const read = () => Promise.all([presenter.evaluate(), viewer.evaluate()]);
+        const before = await read();
+        const since = performance.now();
+        await sleep(8000);
+        const after = await read();
+        const seconds = (performance.now() - since) / 1000;
+        for (const [i, end] of after.entries()) {
+            const begin = before[i];
+            const source = v => i ? v.frames : v.encoders["0"].frames;
+            const drawTimes = end.draws.map(d => d[0]).sort((a,b) => a - b);
+            const fps = (end.submitted - begin.submitted) / seconds;
+            log(i ? "Viewer" : "Presenter", {
+                ...(!i && {captureFps: ((end.capture - begin.capture) / seconds).toFixed(1)}),
+                mediaFps: ((source(end) - source(begin)) / seconds).toFixed(1),
+                overlayFps: fps.toFixed(1), skipped: end.busy - begin.busy,
+                medianMs: drawTimes[Math.floor(drawTimes.length / 2)],
+                p95Ms: drawTimes[Math.floor(drawTimes.length * 0.95)]
+            });
+            if (end.drawHeight !== 1080 || !(fps > 30)) throw Error("Expected moving HD video above 30 fps");
+        }
+        await check("key");
+        await sleep(3000);
+        await check("stats");
+        await check("key");
+        await sleep(800);
+        await check("off");
+        source.kill();
+        await sleep(4000);
+        await check("after");
+        const verify = launch("pwsh",["-NoProfile","-File",path.join(__dirname,"verify-fit.ps1"),dir]);
+        if ((await once(verify,"exit"))[0]) throw Error("mpv fit checks failed");
+        log("Both 1080p overlays filled the old gutters and restored the paused players");
+        return;
+    }
     const routes = [];
     for (let i=0;i<6;i++) routes.push(await link(port,500+i));
     const viewers = await Promise.all(routes.map((route,i) => endpoint("ABCDEF"[i],i+1,tcp,port,route)));

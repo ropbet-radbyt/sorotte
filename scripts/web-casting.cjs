@@ -21,34 +21,46 @@ function launch(name, args, settings) {
         env: { ...env, ...settings }, stdio: ["ignore", "ignore", "inherit"] });
     jobs.push(p);
 }
-async function join(url, name, room = "Casting") {
+async function join(url, name, room = "Casting", context) {
     const { chromium } = require(path.join(modules, "playwright"));
-    const browser = await chromium.launch({ executablePath: process.env.CAST_BROWSER, args: [
+    const browser = context || await chromium.launch({ executablePath: process.env.CAST_BROWSER, args: [
         "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling"
     ] });
     browsers.push(browser);
+    if (context) await context.pages()[0].waitForTimeout(5000);
     const page = await browser.newPage();
     page.setDefaultTimeout(12000);
     page.on("pageerror", e => console.error(e.message));
     await page.goto(url);
-    await page.fill("#name", name);
-    await page.fill("#room", room);
-    await page.click("#connect");
-    await page.click("#cast");
+    // A fresh portable Helium profile can reload its first tab during startup.
+    // Retry login only if the browser actually replaced the document.
+    for (let attempt = 0; ; attempt++) {
+        await page.locator("#startup").waitFor({state:"hidden"});
+        await page.evaluate(() => { window.testLogin = true; });
+        try {
+            await page.fill("#name", name);
+            await page.fill("#room", room);
+            await page.click("#connect");
+            await page.click("#cast");
+            break;
+        } catch (error) {
+            if (!context || attempt || await page.evaluate(() => window.testLogin)) throw error;
+        }
+    }
     return page;
 }
 function synthetic() {
     navigator.mediaDevices.getDisplayMedia = async () => {
         const canvas = document.createElement("canvas");
-        canvas.width = 1280;
-        canvas.height = 720;
+        canvas.width = window.patternWidth || 1280;
+        canvas.height = window.patternHeight || 720;
         const ctx = canvas.getContext("2d");
         let n = 0;
         setInterval(() => {
             ctx.fillStyle = "hsl(" + (++n % 360) + " 80% 45%)";
             ctx.fillRect(0, 0, canvas.width, canvas.height);
-        }, 33);
-        const stream = canvas.captureStream(30);
+        }, window.patternFps === 60 ? 16 : 33);
+        const stream = canvas.captureStream(window.patternFps || 30);
         const track = stream.getVideoTracks()[0];
         track.getSettings = () => ({ displaySurface: "window" });
         const audio = new AudioContext({ sampleRate: 48000 });
@@ -198,6 +210,33 @@ async function run() {
     assert.equal(await receiver.locator("#stage #castSurface video").count(), 0);
     await receiver.locator("#people .streaming").click();
     await checkMedia(receiver);
+    const live = receiver.locator("#castSurface video");
+    const playlistSound = await receiver.locator("#volume").inputValue();
+    await receiver.click("#playbackStats");
+    await receiver.locator("#statsInfo pre").filter({hasText:/Relay +UDP/}).waitFor();
+    assert.match(await receiver.locator("#statsInfo pre").innerText(), /1280 × 720/);
+    await receiver.click("#statsClose");
+    await receiver.click("#castMute");
+    assert.ok(await live.evaluate(v => v.muted));
+    await receiver.locator("#castVolume").fill("0.35");
+    assert.deepEqual(await live.evaluate(v => [v.volume, v.muted]), [0.35, false]);
+    await receiver.click("#castPause");
+    assert.ok(await live.evaluate(v => v.paused));
+    await receiver.click("#castPause");
+    assert.ok(await live.evaluate(v => !v.paused));
+    await receiver.click("#theater");
+    await receiver.locator("#session.theater #castControls").waitFor();
+    await receiver.click("#full");
+    await receiver.locator("#stage.fullscreen #castSurface").waitFor();
+    assert.equal(await live.evaluate(v => getComputedStyle(v).objectFit), "fill");
+    await receiver.click("#castAspect");
+    assert.equal(await live.evaluate(v => getComputedStyle(v).objectFit), "contain");
+    await receiver.click("#full");
+    await receiver.locator("#stage:not(.fullscreen)").waitFor();
+    await receiver.click("#theater");
+    assert.equal(await receiver.locator("#volume").inputValue(), playlistSound);
+    assert.ok(await sender.locator("#castVolume").isHidden());
+    console.log("Live pause, volume, mute, theater and fullscreen passed.");
     if (clip) {
         for (const p of [sender, receiver]) {
             assert.ok(await p.evaluate(() => original.paused && original.currentTime > 0.5));
@@ -216,6 +255,7 @@ async function run() {
     await sender.locator("#castWho").getByText(/1 watching/).waitFor();
     await receiver.click("#castStop");
     await receiver.locator("#castSurface").waitFor({state:"hidden"});
+    assert.equal(await receiver.locator("#transport #theater").count(), 1);
     await sender.locator("#castWho").getByText(/0 watching/).waitFor();
     await sender.click("#castStop");
     await receiver.locator("#cast").waitFor();
@@ -226,15 +266,28 @@ async function run() {
             assert.ok(await p.evaluate(() => original === document.querySelector("#video") &&
                 original.paused && Math.abs(original.currentTime - frozen) < 0.2));
         }
+        await receiver.click("#playbackStats");
+        await receiver.locator("#statsInfo pre").filter({hasText:/Buffer/}).waitFor();
+        await receiver.click("#statsClose");
         await sender.click("#toggle");
         for (const p of [sender, receiver]) await p.waitForFunction(() => !original.paused && original.currentTime > frozen + 0.5);
         console.log("Playlist paused during casting and resumed on the same clip.");
     }
     await sender.click("#cast");
-    await sender.evaluate(() => { window.videoOnly = true; });
+    await sender.evaluate(() => { window.videoOnly = true; window.patternWidth = 960; });
     await click(sender, "Choose without audio");
     await receiver.click("#castManage");
     await receiver.waitForFunction(() => document.querySelector("#stage #castSurface video").videoWidth >= 640);
+    for (const page of [sender, receiver]) {
+        await page.waitForFunction(() => {
+            const video = document.querySelector("#castSurface video");
+            const stage = document.querySelector("#stage");
+            const {width, height} = document.querySelector("#castSurface").getBoundingClientRect();
+            return video.videoWidth > 0 && Math.abs(width / height - 4/3) < .015 &&
+                Math.abs(video.clientHeight - height) < 2 && Math.abs(video.clientWidth - width) < 2 &&
+                getComputedStyle(stage).borderRadius === "0px" && getComputedStyle(video).borderRadius === "0px";
+        });
+    }
     await sender.evaluate(() => source.getVideoTracks()[0].dispatchEvent(new Event("ended")));
     for (const page of [sender, receiver]) {
         await page.locator("#castSurface").waitFor({state:"hidden"});

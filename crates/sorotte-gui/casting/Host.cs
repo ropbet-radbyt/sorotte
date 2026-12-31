@@ -14,7 +14,6 @@ sealed class Host : Form
 
     MpvSurface surface;
     CoreWebView2SharedBuffer buffer;
-    readonly byte[] pixels = new byte[MpvSurface.Capacity];
     bool writing;
     WindowAudio audio;
     int queuedAudio;
@@ -97,28 +96,47 @@ sealed class Host : Form
             if (e.Source != Page) return;
             var message = e.TryGetWebMessageAsString();
             if (message.StartsWith("audio:", StringComparison.Ordinal)) { StartAudio(message.Substring(6)); return; }
+            if (message.StartsWith("stats:", StringComparison.Ordinal) && surface != null)
+            {
+                if (message.Length <= 1024) surface.Stats = message.Substring(6);
+                return;
+            }
             if (message == "hide") { if (surface != null) Hide(); return; }
             if (message == "show" && surface != null) { Show(); return; }
             if (message == "display-error") { DisplayFailed(); return; }
-            if (message.StartsWith("frame:") && surface != null && !writing)
+            if (message.StartsWith("connection-error:", StringComparison.Ordinal))
+            {
+                Close();
+                MessageBox.Show(message.Substring("connection-error:".Length), "Sorotte");
+                return;
+            }
+            bool redraw = message.StartsWith("redraw:", StringComparison.Ordinal);
+            if ((message.StartsWith("frame:", StringComparison.Ordinal) || redraw) && surface != null && !writing)
             {
                 writing = true;
                 try
                 {
                     var parts = message.Split(':');
-                    int w = Int32.Parse(parts[1]), h = Int32.Parse(parts[2]);
-                    if (w <= 0 || w > 1280 || h <= 0 || h > 720) throw new InvalidDataException();
-                    using (var data = buffer.OpenStream())
+                    bool preserve = parts[parts.Length - 1] == "keep";
+                    double volume;
+                    if (redraw) volume = await Task.Run(() => surface.Present(false, preserve));
+                    else
                     {
-                        int length = w * h * 4;
-                        if (data.Read(pixels, 0, length) != length) throw new EndOfStreamException();
+                        int w = Int32.Parse(parts[1]), h = Int32.Parse(parts[2]);
+                        if (w <= 0 || w > MpvSurface.MaxWidth || h <= 0 || h > MpvSurface.MaxHeight) throw new InvalidDataException();
+                        // Access the WebView2 object on its UI thread. The buffer
+                        // is disposed only after the in-flight write finishes.
+                        var pixels = buffer.Buffer;
+                        volume = await Task.Run(() => surface.Draw(pixels, w, h, preserve));
                     }
-                    double volume = await Task.Run(() => surface.Draw(pixels, w, h));
                     if (!IsDisposed)
-                        core.PostWebMessageAsString("{\"mpvVolume\":" + volume.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}");
+                        core.PostWebMessageAsString((surface.TakeStatsToggle() ? "{\"toggleStats\":true,\"mpvVolume\":" : "{\"mpvVolume\":") + volume.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}");
                 }
                 catch (Exception) { if (!IsDisposed) DisplayFailed(); }
-                finally { writing = false; }
+                finally {
+                    writing = false;
+                    if (IsDisposed) { surface.Dispose(); buffer.Dispose(); }
+                }
                 return;
             }
             if (message == "close") { Close(); return; }
@@ -149,7 +167,7 @@ sealed class Host : Form
     {
         StartAudio("stop");
         if (surface != null && !writing) surface.Dispose();
-        if (buffer != null) buffer.Dispose();
+        if (buffer != null && !writing) buffer.Dispose();
         base.OnFormClosed(e);
     }
 

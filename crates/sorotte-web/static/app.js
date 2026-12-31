@@ -22,7 +22,9 @@ function showCastHeader(info = {}) {
     if (!live) return;
     const sharing = info.role === "presenter";
     const watching = info.role === "viewer";
-    const status = sharing ? "You are sharing · " + info.viewerCount + " watching" :
+    const connecting = info.role && el("castSurface").dataset.live !== "yes";
+    const status = connecting ? (watching ? "Connecting to " + info.presenter + "…" : "Connecting to the relay…") :
+        sharing ? "You are sharing · " + info.viewerCount + " watching" :
         watching ? "Watching " + info.presenter : info.presenter + " is sharing";
     if (el("castWho").textContent !== status) el("castWho").textContent = status;
     el("castManage").hidden = !!info.role;
@@ -36,6 +38,7 @@ function discoverCast() {
 }
 setInterval(discoverCast, 3000);
 function closeCast() {
+    if (panel) showStats(false);
     panel?.close();
     panel = null;
     el("castSurface").hidden = true;
@@ -49,8 +52,9 @@ function openCast(watchId) {
         panel.close();
         panel = null;
     }
+    showStats(false);
     surface.hidden = false;
-    panel ??= castPanel(surface, castRequest, closeCast, { watchId });
+    panel ??= castPanel(surface, castRequest, closeCast, { watchId, onPlayback: castPlayback });
     el("stage").scrollIntoView({ block: "nearest" });
 }
 el("castStop").onclick = closeCast;
@@ -1423,8 +1427,8 @@ function connect() {
                     if (reply.status) {
                         if (!panel) showCastHeader(reply);
                     } else if (panel) {
-                        showCastHeader(reply);
                         panel.receive(reply);
+                        if (panel) showCastHeader(reply);
                     } else if (reply.role) {
                         castRequest({ op: "leave", id: reply.id });
                     }
@@ -1774,9 +1778,162 @@ el("volume").oninput = event => {
     el("mute").textContent = "Mute";
 };
 const stage = el("stage");
+let statsTimer, statsGeneration = 0;
+function showStats(visible) {
+    const box = el("statsInfo"), generation = ++statsGeneration;
+    clearTimeout(statsTimer);
+    box.hidden = !visible;
+    el("playbackStats").setAttribute("aria-pressed", String(visible));
+    const output = box.querySelector("pre");
+    output.textContent = "";
+    if (!visible) return;
+    let last;
+    async function update() {
+        let lines;
+        try {
+            if (castVideo) lines = await panel.stats();
+            else {
+                const video = el("video");
+                const { totalVideoFrames: frames, droppedVideoFrames: dropped } = video.getVideoPlaybackQuality();
+                const now = performance.now();
+                const rate = last && frames >= last.frames ?
+                    ((frames - last.frames) * 1000 / (now - last.now)).toFixed(1) : "…";
+                last = { frames, now };
+                let buffer = 0;
+                for (let i = 0; i < video.buffered.length; i++) {
+                    if (video.buffered.start(i) <= video.currentTime && video.currentTime <= video.buffered.end(i))
+                        buffer = video.buffered.end(i) - video.currentTime;
+                }
+                lines = video.videoWidth && !video.hidden ? [
+                    "Video   " + video.videoWidth + " × " + video.videoHeight + "   " + rate + " fps",
+                    "Frames " + frames + "   Dropped " + dropped,
+                    "Buffer " + buffer.toFixed(1) + " s   Speed " + video.playbackRate.toFixed(2) + "×"
+                ] : ["No local video data available."];
+            }
+        } catch { lines = ["Playback data unavailable."]; }
+        if (generation !== statsGeneration) return;
+        const video = castVideo || el("video");
+        lines.push("Player   " + video.clientWidth + " × " + video.clientHeight);
+        output.textContent = lines.join("\n");
+        statsTimer = setTimeout(update, 1000);
+    }
+    update();
+}
+el("playbackStats").onclick = () => showStats(el("statsInfo").hidden);
+el("statsClose").onclick = () => { showStats(false); el("playbackStats").focus(); };
+// The cast has its own media element. Only layout controls move between
+// the two players. Local actions must never issue a playlist command.
+let castVideo, previousTheater, castEvents;
+const layoutControls = [el("playbackStats"), el("sideView"), el("theater"), el("full")];
+const castWatching = () => castVideo && el("castSurface").dataset.role === "viewer";
+function castPlayback(video, role) {
+    if (video && video === castVideo) {
+        updateCastSound();
+        return;
+    }
+    if (castVideo) {
+        showStats(false);
+        castEvents.abort();
+        if (document.pictureInPictureElement === castVideo) document.exitPictureInPicture().catch(() => {});
+        el("castControls").hidden = true;
+        el("volume").after(...layoutControls);
+        theater(previousTheater && !el("transport").hidden);
+        if (document.fullscreenElement === stage) document.exitFullscreen().catch(() => {});
+        showFullscreen(false);
+        castVideo = null;
+    }
+    if (!video) return;
+    castVideo = video;
+    previousTheater = el("session").classList.contains("theater");
+    castEvents = new AbortController();
+    const options = { signal: castEvents.signal };
+    el("castActions").append(...layoutControls);
+    el("castControls").hidden = false;
+    el("castAspect").setAttribute("aria-pressed", String(preferences.castAspect === true));
+    el("castPause").hidden = role !== "viewer";
+    el("castPip").hidden = !document.pictureInPictureEnabled || !video.requestPictureInPicture;
+    if (role === "viewer") {
+        video.volume = Number.isFinite(preferences.castVolume) ? Math.max(0, Math.min(1, preferences.castVolume)) : 1;
+        video.muted = preferences.castMuted === true;
+    }
+    function size() {
+        el("castSize").textContent = video.videoHeight ? video.videoWidth + " × " + video.videoHeight : "";
+    }
+    function playback() {
+        const action = video.paused ? "Resume live" : "Pause locally";
+        el("castPause").setAttribute("aria-label", action);
+        el("castPause").title = action + " (Space)";
+        el("castPause").querySelector("path").setAttribute("d", video.paused ? "M6 4l13 8-13 8z" : "M8 5v14M16 5v14");
+        if (!video.paused) {
+            const warning = el("castSurface").querySelector("[role=alert]");
+            if (warning?.textContent.startsWith("Press play")) warning.textContent = "";
+        }
+    }
+    video.addEventListener("resize", size, options);
+    video.addEventListener("play", playback, options);
+    video.addEventListener("pause", playback, options);
+    video.addEventListener("dblclick", () => el("full").click(), options);
+    size();
+    playback();
+    updateCastSound();
+}
+function updateCastSound() {
+    const sound = castWatching() && castVideo.srcObject?.getAudioTracks().length;
+    el("castMute").hidden = el("castVolume").hidden = !sound;
+    if (!sound) return;
+    const muted = castVideo.muted || !castVideo.volume;
+    const label = muted ? "Unmute stream" : "Mute stream";
+    el("castMute").title = label + " (M)";
+    el("castMute").setAttribute("aria-label", label);
+    el("castSound").setAttribute("d", muted ? "M16 9l6 6M22 9l-6 6" : "M16 8q4 4 0 8M19 5q7 7 0 14");
+    el("castVolume").value = muted ? 0 : castVideo.volume;
+}
+function castSound(volume, muted) {
+    if (!castWatching()) return;
+    castVideo.volume = volume;
+    castVideo.muted = muted;
+    savePreferences({ castVolume: volume, castMuted: muted });
+    updateCastSound();
+}
+el("castMute").onclick = () => {
+    if (castWatching()) castSound(castVideo.volume || 1, !castVideo.muted && castVideo.volume > 0);
+};
+el("castVolume").oninput = event => castSound(Number(event.target.value), false);
+el("castPause").onclick = () => {
+    if (!castWatching()) return;
+    if (castVideo.paused) castVideo.play().catch(() => note("Could not resume the stream. Leave and rejoin the cast."));
+    else castVideo.pause();
+};
+el("castAspect").onclick = () => {
+    const keep = el("castAspect").getAttribute("aria-pressed") !== "true";
+    el("castAspect").setAttribute("aria-pressed", String(keep));
+    savePreferences({ castAspect: keep });
+};
+el("castPip").onclick = async () => {
+    if (!castVideo) return;
+    try {
+        if (document.pictureInPictureElement === castVideo) await document.exitPictureInPicture();
+        else await castVideo.requestPictureInPicture();
+    } catch { note("Picture in picture is unavailable. Try fullscreen."); }
+};
+document.addEventListener("keydown", event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.repeat ||
+        document.querySelector("dialog[open]") || event.target.closest("input,textarea,select,a,[contenteditable]")) return;
+    if (event.target.closest("button") && (event.key === " " || !event.target.closest("#stage"))) return;
+    if (event.key.toLowerCase() === "i" && el("playbackStats").getClientRects().length) {
+        event.preventDefault();
+        el("playbackStats").click();
+        return;
+    }
+    if (!castVideo) return;
+    const shortcut = { f:"full", t:"theater", m:"castMute", " ":"castPause" }[event.key.toLowerCase()];
+    if (!shortcut || el(shortcut).hidden) return;
+    event.preventDefault();
+    el(shortcut).click();
+});
 function showTransport(visible) {
     el("transport").hidden = !visible;
-    if (!visible) theater(false);
+    if (!visible && !castVideo) { theater(false); showStats(false); }
     const ready = el("ready");
     if (visible && ready.parentElement === el("roomActions")) el("toggle").after(ready);
     if (!visible && ready.parentElement !== el("roomActions")) el("invite").before(ready);
@@ -1837,13 +1994,13 @@ stage.addEventListener("pointermove", event => {
     }
 });
 stage.addEventListener("pointerdown", event => {
-    touchedVideo = event.target === el("video") && event.pointerType === "touch";
-    if (stage.classList.contains("fullscreen") && event.target !== el("video")) revealControls();
+    touchedVideo = event.target === (castVideo || el("video")) && event.pointerType === "touch";
+    if (stage.classList.contains("fullscreen") && event.target !== (castVideo || el("video"))) revealControls();
 });
 // A tap on the picture operates the fullscreen controls, never the room clock.
 // The video element is replaced on every load, so intercept before its handler.
 stage.addEventListener("click", event => {
-    if (!stage.classList.contains("fullscreen") || event.target !== el("video") ||
+    if (!stage.classList.contains("fullscreen") || event.target !== (castVideo || el("video")) ||
         !(touchedVideo || event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents)) return;
     event.stopPropagation();
     if (stage.classList.contains("idle")) revealControls();
