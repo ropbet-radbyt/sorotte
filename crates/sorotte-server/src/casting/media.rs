@@ -1,6 +1,7 @@
-//! Single UDP socket, one independent WebRTC connection per authorized participant.
+//! UDP and passive TCP on the same port, one independent WebRTC connection per authorized participant.
 //! All RTC mutations and pacing stay on this thread. Room revocation does not
 //! have to wait for space in the signaling queue.
+use super::tcp;
 use std::{
     collections::BTreeMap,
     collections::VecDeque,
@@ -9,7 +10,7 @@ use std::{
     net::UdpSocket,
     sync::mpsc,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -20,7 +21,7 @@ use str0m::{
     bwe::Bitrate,
     change::SdpOffer,
     media::{KeyframeRequestKind, MediaTime, Mid, Rid},
-    net::{Protocol, Receive},
+    net::{Protocol, Receive, TcpType},
 };
 use str0m::{
     format::{Codec, FormatParams},
@@ -88,6 +89,7 @@ impl Recovery {
 struct Peer {
     rtc: Rtc,
     split_video: bool,
+    full_hd: bool,
     current: Option<Rid>,
     target: Rid,
     last_pli: Instant,
@@ -149,13 +151,13 @@ fn select_layer(
 }
 
 #[derive(Debug)]
-struct State {
+pub(super) struct State {
     up: AtomicBool,
     created: Instant,
     renewed: AtomicU64,
 }
 impl State {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         self.up.load(Ordering::Acquire)
             && self
                 .created
@@ -192,6 +194,7 @@ impl Drop for Link {
 struct Job {
     cast: u64,
     publish: bool,
+    full_hd: bool,
     sdp: String,
     state: Arc<State>,
     reply: tokio::sync::oneshot::Sender<String>,
@@ -200,7 +203,7 @@ struct Job {
 pub(super) struct Worker(mpsc::SyncSender<Job>);
 impl Worker {
     pub(super) fn bind(bind: SocketAddr, advertised: Option<SocketAddr>) -> io::Result<Self> {
-        let socket = UdpSocket::bind(bind)?;
+        let (socket, tcp) = tcp::Listener::bind_media(bind)?;
         let addr = advertised.unwrap_or(socket.local_addr()?);
         if addr.ip().is_unspecified()
             || addr.port() == 0
@@ -215,13 +218,14 @@ impl Worker {
         let (tx, rx) = mpsc::sync_channel(16);
         thread::Builder::new()
             .name("cast-media".into())
-            .spawn(move || run(socket, addr, rx))?;
+            .spawn(move || run(socket, tcp, addr, rx))?;
         Ok(Self(tx))
     }
     pub(super) fn connect(
         &self,
         cast: u64,
         publish: bool,
+        full_hd: bool,
         sdp: String,
     ) -> Result<Link, &'static str> {
         let state = Arc::new(State {
@@ -234,6 +238,7 @@ impl Worker {
             .try_send(Job {
                 cast,
                 publish,
+                full_hd,
                 sdp,
                 state: state.clone(),
                 reply: tx,
@@ -248,7 +253,7 @@ impl Peer {
             && self.rtc.is_alive()
             && (self.rtc.is_connected() || self.state.created.elapsed() < Duration::from_secs(15))
     }
-    fn new(job: Job, addr: SocketAddr) -> Option<Self> {
+    fn new(job: Job, addr: SocketAddr, tcp: bool) -> Option<Self> {
         if !job.state.valid() {
             return None;
         }
@@ -309,17 +314,28 @@ impl Peer {
         }
         let mut rtc = config.build(Instant::now());
         rtc.add_local_candidate(Candidate::host(addr, "udp").ok()?)?;
+        if tcp {
+            rtc.add_local_candidate(
+                Candidate::builder()
+                    .tcp()
+                    .host(addr)
+                    .tcptype(TcpType::Passive)
+                    .build()
+                    .ok()?,
+            )?;
+        }
         let answer = rtc.sdp_api().accept_offer(offer).ok()?;
         if !job.publish {
             rtc.direct_api().set_red_send(Mid::from("1"), false);
             rtc.bwe()
-                .set_bitrate(Bitrate::kbps(100), Bitrate::kbps(6500));
+                .set_bitrate(Bitrate::kbps(100), Bitrate::kbps(13000));
         }
 
         job.reply.send(answer.to_sdp_string()).ok()?;
         Some(Self {
             rtc,
             split_video,
+            full_hd: job.full_hd,
             state: job.state,
             current: None,
             target: HIGH.into(),
@@ -333,10 +349,16 @@ impl Peer {
     }
 }
 
-fn advance(peers: &mut [Peer], socket: &UdpSocket, next: &mut Instant) {
+fn advance(
+    peers: &mut [Peer],
+    socket: &UdpSocket,
+    tcp: &mut Option<tcp::Listener>,
+    next: &mut Instant,
+) {
     let owner = peers[0].state.clone();
     let vid = Mid::from("0");
     let split = peers[0].split_video;
+    let full_hd = peers[0].full_hd;
     let mut queue = VecDeque::new();
     for (id, p) in peers.iter_mut().enumerate().skip(1) {
         if p.current != Some(p.target) && p.last_pli.elapsed() > Duration::from_millis(650) {
@@ -358,7 +380,11 @@ fn advance(peers: &mut [Peer], socket: &UdpSocket, next: &mut Instant) {
                     }
                     Output::Transmit(t) => {
                         if p.live() && owner.valid() {
-                            let _ = socket.send_to(&t.contents, t.destination);
+                            if t.proto == Protocol::Udp {
+                                let _ = socket.send_to(&t.contents, t.destination);
+                            } else if let Some(tcp) = tcp {
+                                tcp.send(t.destination, &t.contents);
+                            }
                         }
                     }
                     Output::Event(e) => match e {
@@ -374,6 +400,9 @@ fn advance(peers: &mut [Peer], socket: &UdpSocket, next: &mut Instant) {
                                 let protect =
                                     protect_audio(&mut p.protect_audio_until, now, estimate, loss);
                                 p.rtc.direct_api().set_red_send(Mid::from("1"), protect);
+                                if full_hd && !p.full_hd {
+                                    continue;
+                                }
                                 let target = select_layer(
                                     p.target,
                                     &mut p.threshold_since,
@@ -480,9 +509,44 @@ fn advance(peers: &mut [Peer], socket: &UdpSocket, next: &mut Instant) {
     }
 }
 
-fn run(socket: UdpSocket, addr: SocketAddr, rx: mpsc::Receiver<Job>) {
+fn deliver(
+    rooms: &mut BTreeMap<u64, Vec<Peer>>,
+    proto: Protocol,
+    source: SocketAddr,
+    destination: SocketAddr,
+    packet: &[u8],
+    bound: Option<&Weak<State>>,
+) -> Option<Weak<State>> {
+    let contents = packet.try_into().ok()?;
+    let input = Input::Receive(
+        Instant::now(),
+        Receive {
+            proto,
+            source,
+            destination,
+            contents,
+        },
+    );
+    let p = rooms.values_mut().flatten().find(|p| {
+        bound.is_none_or(|b| std::ptr::eq(b.as_ptr(), Arc::as_ptr(&p.state)))
+            && p.rtc.accepts(&input)
+    })?;
+    if p.rtc.handle_input(input).is_err() {
+        p.rtc.disconnect();
+        return None;
+    }
+    Some(Arc::downgrade(&p.state))
+}
+
+fn run(
+    socket: UdpSocket,
+    mut tcp: Option<tcp::Listener>,
+    addr: SocketAddr,
+    rx: mpsc::Receiver<Job>,
+) {
     let mut rooms = BTreeMap::<u64, Vec<Peer>>::new();
     let mut buf = [0; 4096];
+    let mut nonblocking = false;
     loop {
         rooms.retain(|_, peers| {
             if !peers[0].live() {
@@ -495,12 +559,16 @@ fn run(socket: UdpSocket, addr: SocketAddr, rx: mpsc::Receiver<Job>) {
         match rx.try_recv() {
             Ok(job) => {
                 let (cast, publish) = (job.cast, job.publish);
-                if let Some(p) = Peer::new(job, addr) {
+                if let Some(mut p) = Peer::new(job, addr, tcp.is_some()) {
                     if publish {
                         rooms.insert(cast, vec![p]);
                     } else if let Some(peers) = rooms.get_mut(&cast)
                         && peers.len() <= super::MAX_VIEWERS
                     {
+                        // The 0.2.29 desktop overlay only has a 720p buffer.
+                        if peers[0].full_hd && !p.full_hd {
+                            p.target = LOW.into();
+                        }
                         peers.push(p);
                     }
                 }
@@ -510,37 +578,39 @@ fn run(socket: UdpSocket, addr: SocketAddr, rx: mpsc::Receiver<Job>) {
         }
         let mut next = Instant::now() + Duration::from_millis(20);
         for peers in rooms.values_mut() {
-            advance(peers, &socket, &mut next);
+            advance(peers, &socket, &mut tcp, &mut next);
         }
-        if next > Instant::now() {
-            if socket
+        // A busy TCP publisher must not starve UDP, and vice versa.
+        // Drain one packet per stream per turn, blocking only when idle.
+        let received = tcp.as_mut().is_some_and(|listener| {
+            listener.poll(&mut next, |source, packet, bound| {
+                deliver(&mut rooms, Protocol::Tcp, source, addr, packet, bound)
+            })
+        });
+        let immediate = received || next <= Instant::now();
+        if immediate != nonblocking {
+            if socket.set_nonblocking(immediate).is_err() {
+                return;
+            }
+            nonblocking = immediate;
+        }
+        if !immediate
+            && socket
                 .set_read_timeout(Some(
                     next.saturating_duration_since(Instant::now())
                         .max(Duration::from_millis(1)),
                 ))
                 .is_err()
-            {
-                return;
-            }
-            if let Ok((n, source)) = socket.recv_from(&mut buf)
-                && let Ok(contents) = buf[..n].try_into()
-            {
-                let input = Input::Receive(
-                    Instant::now(),
-                    Receive {
-                        proto: Protocol::Udp,
-                        source,
-                        destination: addr,
-                        contents,
-                    },
-                );
-                if let Some(p) = rooms.values_mut().flatten().find(|p| p.rtc.accepts(&input)) {
-                    if p.rtc.handle_input(input).is_err() {
-                        p.rtc.disconnect();
-                    }
-                    continue;
-                }
-            }
+        {
+            return;
+        }
+        if let Ok((n, source)) = socket.recv_from(&mut buf)
+            && deliver(&mut rooms, Protocol::Udp, source, addr, &buf[..n], None).is_some()
+        {
+            continue;
+        }
+        if received {
+            continue;
         }
         let now = Instant::now();
         for p in rooms.values_mut().flatten() {

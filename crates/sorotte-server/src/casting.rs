@@ -1,8 +1,9 @@
-//! The room actor owns membership and playback. Only the media thread processes SDP or UDP.
+//! The room actor owns membership and playback. Only the media thread processes SDP or media.
 use super::*;
 use sorotte_protocol::cast::{self, Request};
 use std::{net::SocketAddr, time::Duration};
 mod media;
+mod tcp;
 #[cfg(test)]
 mod tests;
 
@@ -168,7 +169,7 @@ impl ServerRuntime {
             Ok(command) => service.apply(command, id, room, can_present, revision, epoch),
             Err(_) => Err("Invalid casting command."),
         };
-        let mut reply = json!({"room":room,"canPresent":can_present,"paused":paused});
+        let mut reply = json!({"room":room,"fullHd":true,"canPresent":can_present,"paused":paused});
         if let Err(err) = result {
             reply["error"] = json!(err);
         }
@@ -227,6 +228,7 @@ impl Service {
         id: &str,
         cast: u64,
         publish: bool,
+        full_hd: bool,
         sdp: String,
     ) -> Result<media::Link, &'static str> {
         if sdp.len() > cast::MAX_OFFER || sdp.is_empty() {
@@ -240,13 +242,13 @@ impl Service {
             return Err("Please wait before connecting again.");
         }
         self.last_offer.insert(id.into(), Instant::now());
-        self.worker.connect(cast, publish, sdp)
+        self.worker.connect(cast, publish, full_hd, sdp)
     }
     fn apply(
         &mut self,
         request: Request,
         client: &str,
-        room: &str,
+        current_room: &str,
         can_present: bool,
         revision: u64,
         epoch: u64,
@@ -256,19 +258,23 @@ impl Service {
             Request::Status | Request::Poll => return Ok(()),
             // Closing a peer may reach the media thread before its Leave arrives.
             Request::Leave { id } => {
-                if self.rooms.get(room).is_none_or(|c| c.id != id) {
+                if self.rooms.get(current_room).is_none_or(|c| c.id != id) {
                     return Ok(());
                 }
                 id
             }
-            Request::Start { room: name, offer } => {
-                if room != name {
+            Request::Start {
+                room,
+                offer,
+                full_hd,
+            } => {
+                if room != current_room {
                     return Err("Room changed.");
                 }
                 if !can_present {
                     return Err("Only a controller can present here.");
                 }
-                if self.rooms.contains_key(room) {
+                if self.rooms.contains_key(current_room) {
                     return Err("Someone is already sharing.");
                 }
                 if self.rooms.len() >= MAX_ROOMS {
@@ -276,9 +282,9 @@ impl Service {
                 }
                 self.next += 1;
                 let id = self.next;
-                let link = self.offer(client, id, true, offer)?;
+                let link = self.offer(client, id, true, full_hd, offer)?;
                 self.rooms.insert(
-                    room.into(),
+                    room,
                     Cast {
                         id,
                         owner: client.into(),
@@ -297,11 +303,11 @@ impl Service {
         };
         let c = self
             .rooms
-            .get_mut(room)
+            .get_mut(current_room)
             .filter(|c| c.id == id)
             .ok_or("This share has ended.")?;
         match request {
-            Request::Join { offer, .. } => {
+            Request::Join { offer, full_hd, .. } => {
                 if c.starting.is_some() {
                     return Err("This share has not started yet.");
                 }
@@ -311,8 +317,8 @@ impl Service {
                 if c.viewers.len() >= MAX_VIEWERS {
                     return Err("The viewer list is full.");
                 }
-                let link = self.offer(client, id, false, offer)?;
-                self.rooms.get_mut(room).unwrap().viewers.insert(
+                let link = self.offer(client, id, false, full_hd, offer)?;
+                self.rooms.get_mut(current_room).unwrap().viewers.insert(
                     client.into(),
                     Participant {
                         heartbeat: now,
@@ -322,7 +328,7 @@ impl Service {
             }
             Request::Leave { .. } => {
                 if c.owner == client {
-                    self.rooms.remove(room);
+                    self.rooms.remove(current_room);
                 } else {
                     c.viewers.remove(client);
                 }

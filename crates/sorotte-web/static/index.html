@@ -57,7 +57,29 @@
       <div class="workspace">
         <div class="screen">
           <div id="stage">
+            <section id="statsInfo" hidden aria-label="Playback stats">
+              <strong>Playback stats</strong><button id="statsClose" aria-label="Close playback stats">×</button>
+              <pre></pre>
+            </section>
             <section id="castSurface" aria-label="Room casting" hidden></section>
+            <div id="castControls" class="controls" hidden>
+              <div id="castActions" class="actions">
+                <button id="castPause" class="quiet" aria-label="Pause locally" title="Pause locally (Space)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
+                </button>
+                <button id="castMute" class="quiet" aria-label="Mute stream" title="Mute stream (M)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path id="castSound" d="M16 8q4 4 0 8M19 5q7 7 0 14"/></svg>
+                </button>
+                <input type="range" id="castVolume" aria-label="Stream volume" min="0" max="1" step="0.05" value="1">
+                <span id="castSize"></span>
+                <button id="castAspect" class="quiet" aria-label="Keep original proportions" title="Keep original proportions" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="1"/><path d="M7 4v16M17 4v16"/></svg>
+                </button>
+                <button id="castPip" class="quiet" hidden aria-label="Picture in picture" title="Picture in picture">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="11" y="11" width="8" height="6" rx="1" fill="currentColor"/></svg>
+                </button>
+              </div>
+            </div>
             <video id="video" playsinline hidden></video>
             <div id="empty" class="art">
               <h2 id="waiting">Choose what to watch</h2>
@@ -86,6 +108,7 @@
                   <span id="clock"></span>
                   <button id="mute" class="quiet">Mute</button>
                   <input type="range" id="volume" aria-label="Volume" min="0" max="1" step="0.05" value="1">
+                  <button id="playbackStats" class="quiet" title="Playback stats (I)" aria-pressed="false" aria-label="Playback stats" aria-controls="statsInfo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19v-6M10 19V5M16 19V9M22 19V3"/></svg></button>
                   <button id="sideView" class="quiet" aria-pressed="false" title="Keep sidebar beside the video" aria-label="Keep sidebar beside the video"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
                   <button id="theater" class="quiet" aria-pressed="false" title="Theater mode" aria-label="Theater mode"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="1"/></svg></button>
                   <button id="full" class="quiet" aria-label="Toggle fullscreen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15"/></svg></button>

@@ -76,6 +76,18 @@ impl Endpoint {
             reply = request(runtime, client, json!({"op":"poll"}));
         }
         let sdp = rename_mids(reply["answer"].as_str().unwrap(), &mids, false);
+        let passive = sdp
+            .lines()
+            .find(|line| line.contains("tcptype passive"))
+            .expect("TCP fallback");
+        let udp = sdp
+            .lines()
+            .find(|line| line.starts_with("a=candidate:") && line.contains(" udp "))
+            .unwrap();
+        assert_eq!(
+            passive.split_whitespace().nth(5),
+            udp.split_whitespace().nth(5)
+        );
         let answer = SdpAnswer::from_sdp_string(&sdp).unwrap();
         rtc.sdp_api().accept_answer(pending, answer).unwrap();
         assert!(request(runtime, client, json!({"op":"poll"}))["answer"].is_null());

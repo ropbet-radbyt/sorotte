@@ -52,7 +52,7 @@ async function link(serverPort, seed) {
     return path;
 }
 
-// The only SDP change is the port of the single loopback server candidate.
+// Keep this UDP shaping trial on its proxy. TCP fallback is covered in cast-transport.cjs.
 function observe({ port, serverPort }) {
     window.RTCPeerConnection = class extends RTCPeerConnection {
         constructor(...args) {
@@ -60,7 +60,7 @@ function observe({ port, serverPort }) {
             window.receiver = this;
         }
         setRemoteDescription(answer) {
-            const sdp = answer.sdp.replace(/^(a=candidate:\S+ \d+ udp \d+ 127\.0\.0\.1 )(\d+) /gim,
+            const sdp = answer.sdp.replace(/^a=candidate:.* tcp .*\r\n/gim, "").replace(/^(a=candidate:\S+ \d+ udp \d+ 127\.0\.0\.1 )(\d+) /gim,
                 (_, prefix, original) => prefix + (Number(original) === serverPort ? port : original) + " ");
             return super.setRemoteDescription({ type: answer.type, sdp });
         }
@@ -229,7 +229,7 @@ async function run() {
     const { url, tcp, viewers } = await setup(count);
     if (desktop) {
         console.log("Join room Casting at 127.0.0.1:" + tcp + " with the Windows client.");
-        console.log("Share a 1280x720 moving window with audio via /cast and allow ViewerA through ViewerF.");
+        console.log("Share a 1280x720 moving window with audio via /cast. ViewerA through ViewerF will join.");
         await Promise.all(viewers.map(p => p.locator("#castManage").click({ timeout: 120000 })));
         await Promise.all(viewers.map(p => p.getByText("Leave cast").waitFor({ timeout: 120000 })));
         await ready(viewers);

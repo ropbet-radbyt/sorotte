@@ -23,13 +23,14 @@ window.chrome.webview.addEventListener("message", async event => {
     const encoders = {};
     if (stressPc && root.dataset.role === "presenter") {
         for (const r of (await stressPc.getStats()).values()) {
+            if (r.type === "media-source" && r.kind === "video") probe.capture = r.frames;
             if (r.type === "outbound-rtp" && r.kind === "video")
                 encoders[r.mid] = { frames: r.framesEncoded, height: r.frameHeight, bytes: r.bytesSent,
                     seconds: r.totalEncodeTime, limit: r.qualityLimitationReason };
         }
     }
     Object.assign(probe, { paused: video.paused, encoders, draws: stressDraws, busy: stressBusy, bgra: stressBytes,
-        drawHeight: stressHeight, browser: navigator.userAgent.match(/Edg\/[^ ]+/)?.[0] });
+        submitted, drawHeight: stressHeight, browser: navigator.userAgent.match(/Edg\/[^ ]+/)?.[0] });
     stressDraws = [];
     post(JSON.stringify({ probe }));
 });
