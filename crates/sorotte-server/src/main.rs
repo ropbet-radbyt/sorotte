@@ -217,11 +217,15 @@ async fn run_server(config: ServerRunConfig) -> anyhow::Result<()> {
         let bind = bind
             .parse()
             .context("invalid SOROTTE_CAST_BIND socket address")?;
-        let advertised = env::var("SOROTTE_CAST_ADVERTISE")
-            .ok()
-            .map(|v| v.parse())
-            .transpose()
-            .context("invalid SOROTTE_CAST_ADVERTISE socket address")?;
+        let advertised = match env::var("SOROTTE_CAST_ADVERTISE") {
+            Ok(address) => Some(
+                address
+                    .parse()
+                    .context("invalid SOROTTE_CAST_ADVERTISE socket address")?,
+            ),
+            Err(env::VarError::NotPresent) => None,
+            Err(error) => return Err(error).context("invalid SOROTTE_CAST_ADVERTISE"),
+        };
         app.runtime_mut()
             .enable_casting(bind, advertised)
             .context("starting casting relay")?;

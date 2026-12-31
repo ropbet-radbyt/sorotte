@@ -274,12 +274,13 @@ impl Peer {
             return None;
         }
         // ICE-lite only needs the browser's authenticated checks, not remote addresses in SDP.
-        let sdp = job
-            .sdp
-            .lines()
-            .filter(|l| !l.starts_with("a=candidate:"))
-            .map(|l| format!("{l}\r\n"))
-            .collect::<String>();
+        let mut sdp = String::with_capacity(job.sdp.len());
+        for line in job.sdp.lines() {
+            if !line.starts_with("a=candidate:") {
+                sdp.push_str(line);
+                sdp.push_str("\r\n");
+            }
+        }
         let offer = SdpOffer::from_sdp_string(&sdp).ok()?;
         let mut config = Rtc::builder()
             .set_ice_lite(true)

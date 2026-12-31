@@ -165,11 +165,11 @@ fn gui_semantic_driver_runs_runtime_snapshot_chat_scenario_without_platform_ui()
     assert_eq!(chat_rows[3].message, "/undo");
     assert_eq!(chat_rows[4].sender, "system");
     assert_eq!(chat_rows[4].message, "Undo seek requested.");
-    let last_chat = chat_rows
-        .last()
-        .expect("literal slash chat completion should append a row");
-    assert_eq!(last_chat.sender, "smoke-user");
-    assert_eq!(last_chat.message, "/literal");
+    assert_eq!(chat_rows[5].sender, "smoke-user");
+    assert_eq!(chat_rows[5].message, "/literal");
+    assert_eq!(chat_rows[6].sender, "system");
+    assert_eq!(chat_rows[6].message, "/cast");
+    assert_eq!(chat_rows.len(), 7);
 }
 
 #[test]

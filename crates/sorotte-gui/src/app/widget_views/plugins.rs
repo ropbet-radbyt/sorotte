@@ -58,14 +58,11 @@ impl SorotteGuiShellAppState {
                     "plugins:list:casting",
                     "Casting",
                     GuiWidgetKind::ListItem,
-                    Some(
-                        if casting_enabled {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        }
-                        .to_owned(),
-                    ),
+                    Some(if casting_enabled {
+                        "enabled".to_owned()
+                    } else {
+                        "disabled".to_owned()
+                    }),
                     true,
                     self.selected_plugin == GuiPluginSelection::Casting,
                 ),

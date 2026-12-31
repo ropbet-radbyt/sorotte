@@ -388,6 +388,10 @@ REQUIRED_TESTS = {
         "tests::ipc_process_fault_tests::external_mpv_partial_response_and_early_exit_fail_terminally_and_boundedly",
     ),
     "media-tool-process": (
+        "app::runtime_stack::client_session::casting::process_fault_tests::casting_cleanup_only_removes_the_reserved_mpv_overlays",
+        "app::runtime_stack::client_session::casting::process_fault_tests::casting_discovery_uses_the_room_session_without_joining_and_stops_when_disabled",
+        "app::runtime_stack::client_session::casting::process_fault_tests::panel_exit_leaves_once_without_forwarding_malformed_input",
+        "app::runtime_stack::client_session::casting::process_fault_tests::stopping_a_panel_reaps_it_and_declines_late_membership",
         "app::helper_tools::process_fault_tests::bounded_probe_rejects_flood_and_reaps_cancelled_tool",
         "app::helper_tools::process_fault_tests::probes_validate_each_tool_and_preserve_exit_failure",
         "app::media_match_support::process_fault_tests::version_probe_preserves_nonzero_exit_status",

@@ -207,6 +207,7 @@ async function mobileFixture(url) {
             await phone.tap("#connect");
         } else await page.click("#connect");
         await page.waitForSelector("#session");
+        await waitForFilePicker(page);
         await page.setInputFiles("#file", sources);
         await page.waitForSelector("#toggle:enabled");
     }
@@ -386,6 +387,7 @@ async function completionFixture(url) {
         await page.fill("#name", page === first ? "First" : "Second");
         await page.click("#connect");
         await page.waitForSelector("#session");
+        await waitForFilePicker(page);
         await page.setInputFiles("#file", files);
         await page.waitForSelector("#toggle:enabled");
     }
@@ -1507,6 +1509,7 @@ async function retryAudioFixture(url) {
             await page.fill("#room", "Audio-" + asset + attempt);
             await page.click("#connect");
             await page.waitForSelector("#session");
+            await waitForFilePicker(page);
             await page.setInputFiles("#file", mkv);
             await page.waitForFunction(() => document.querySelector("#audioStatus").textContent);
             const status = await page.innerText("#audioStatus");
@@ -1538,6 +1541,7 @@ async function trackFixture(url) {
     await page.goto(url + "/#room=Tracks");
     await page.click("#connect");
     await page.waitForSelector("#session");
+    await waitForFilePicker(page);
     await page.setInputFiles("#file", file);
     await page.waitForSelector("#audioTrack:enabled");
     await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length > 1);
@@ -1698,6 +1702,12 @@ async function trackFixture(url) {
     console.log("Alternate audio, embedded and private external subtitles passed.");
 }
 
+// The session appears before the first roster. A file chosen without a
+// confirmed roster is intentionally restricted to local playback.
+async function waitForFilePicker(page) {
+    await page.waitForSelector("#choose:enabled, #replace:enabled", { state: "attached" });
+}
+
 async function audioFixture(url, label = "E-AC-3") {
     const page = await newPage();
     page.setDefaultTimeout(7000);
@@ -1706,6 +1716,7 @@ async function audioFixture(url, label = "E-AC-3") {
     await page.goto(url + "/#room=Sound" + label);
     await page.click("#connect");
     await page.waitForSelector("#session");
+    await waitForFilePicker(page);
     await page.setInputFiles("#file", label === "AC-3" ? ac3 : mkv);
     await page.click("#toggle:enabled");
     await page.waitForFunction(() => window.level?.() > 0.05).catch(async error => {
@@ -1740,6 +1751,7 @@ function disconnectable(page) {
 
 async function checkScrubRelease(page) {
     try {
+        await waitForFilePicker(page);
         await page.setInputFiles("#file", video);
         // Releasing back at the original position may produce input without change.
         const seekbar = page.locator("#position");
@@ -1906,6 +1918,7 @@ async function viewingFixture(url) {
         await page.goto(url + "/#room=Film%20night");
         await page.click("#connect:enabled");
         await page.waitForSelector("#session");
+        await waitForFilePicker(page);
         await page.setInputFiles("#file", video);
         await page.waitForSelector("#toggle:enabled");
         assert.equal(await page.locator("#transport #ready").count(), 1);
@@ -2001,6 +2014,7 @@ async function sharedSettingsFixture(url) {
         await first.click("#preferences .primary");
         await first.click("#connect");
         await first.waitForSelector("#session");
+        await waitForFilePicker(first);
         await first.setInputFiles("#file", video);
         await first.waitForSelector("#mute");
         const levels = () => first.evaluate(() => [
@@ -2060,6 +2074,7 @@ async function sharedSettingsFixture(url) {
         assert.deepEqual([saved.muted, saved.offset, saved.seekStep], [true, "2", "13"]);
         await first.reload();
         await first.waitForSelector("#session");
+        await waitForFilePicker(first);
         await first.setInputFiles("#file", video);
         await first.waitForSelector("#mute");
         assert.deepEqual([initialLevels, saved.volume, await levels()], [[1, 1], 0.25, [0.25, 0.25]],
@@ -2909,6 +2924,7 @@ async function roomFixture(url, web, tcp) {
     await watching.fill("#name", "Watching");
     await watching.click("#connect");
     await watching.waitForSelector("#session");
+    await waitForFilePicker(watching);
     await watching.setInputFiles("#file", [video, next]);
     await watching.waitForSelector("#toggle:enabled");
     await controller.fill("#message", "/room Returning");

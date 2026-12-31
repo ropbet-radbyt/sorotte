@@ -1,5 +1,7 @@
 use super::*;
 
+mod loopback;
+
 fn login(runtime: &mut ServerRuntime, id: &str, room: &str) -> bool {
     let lines = runtime
         .handle_line(
@@ -57,6 +59,21 @@ fn discovery_is_room_scoped_and_never_renews_a_cast_or_exposes_tickets() {
     );
     request(&mut r, "owner", json!({"op":"leave","id":1}));
     assert!(request(&mut r, "guest", json!({"op":"status"}))["presenter"].is_null());
+}
+
+#[test]
+fn mixed_room_and_cast_commands_are_ignored_in_either_order() {
+    let mut runtime = presenting();
+    for line in [
+        r#"{"Set":{"sorotteCastV1":{"op":"leave","id":1},"room":{"name":"two"}}}"#,
+        r#"{"Set":{"room":{"name":"two"},"sorotteCastV1":{"op":"leave","id":1}}}"#,
+    ] {
+        assert!(runtime.handle_line("owner", line).unwrap().is_empty());
+        assert_eq!(
+            request(&mut runtime, "owner", json!({"op":"status"})),
+            json!({"room":"one","status":true,"presenter":"owner"})
+        );
+    }
 }
 
 // Keep the control-plane tests independent of ICE timers and SDP.

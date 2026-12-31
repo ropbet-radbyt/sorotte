@@ -106,14 +106,14 @@ impl GuiClientSession {
 
 impl Panel {
     fn launch(ipc_path: &str) -> std::io::Result<Self> {
-        #[cfg(not(test))]
         let file = std::env::current_exe()?
             .with_file_name("casting")
             .join("SorotteCast.exe");
-        #[cfg(test)]
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/debug/casting/SorotteCast.exe");
-        let mut child = Command::new(file)
+        Self::spawn(Command::new(file), ipc_path)
+    }
+
+    fn spawn(mut command: Command, ipc_path: &str) -> std::io::Result<Self> {
+        let mut child = command
             .env("SOROTTE_CAST_MPV_PIPE", ipc_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -216,12 +216,14 @@ impl Casting {
         }
         if let Some(panel) = self.panel.as_mut() {
             self.role = reply["role"].as_str().map(str::to_owned);
-            self.watch_requests = reply["viewers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|v| v["approved"] == false)
-                .count();
+            self.watch_requests = 0;
+            if let Some(viewers) = reply["viewers"].as_array() {
+                for viewer in viewers {
+                    if viewer["approved"] == false {
+                        self.watch_requests += 1;
+                    }
+                }
+            }
             panel.was_active |= matches!(self.role.as_deref(), Some("presenter" | "viewer"));
             panel.membership = reply["role"].as_str().and_then(|_| reply["id"].as_u64());
             if panel.outgoing.try_send(reply.to_string()).is_err() {
@@ -260,83 +262,204 @@ impl Casting {
     }
 }
 
-#[tokio::test]
-async fn casting_cleanup_only_removes_the_reserved_mpv_overlays() {
-    use tokio::io::AsyncReadExt;
-    use tokio::net::windows::named_pipe::ServerOptions;
-    let path = format!(r"\\.\pipe\sorotte-cleanup-test-{}", std::process::id());
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .create(&path)
+#[cfg(test)]
+mod process_fault_tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+
+    fn header(session: &mut GuiClientSession) -> crate::app::SorotteGuiShellAppState {
+        use crate::app::{SorotteGuiShellAppState, testing::support::runtime_state_for_shell};
+        let mut shell = SorotteGuiShellAppState::from_stored_settings(&Default::default());
+        let snapshot = session
+            .main_window_runtime_snapshot(&runtime_state_for_shell(&shell))
+            .unwrap();
+        assert!(shell.apply_main_window_runtime_snapshot(snapshot));
+        shell
+    }
+
+    fn connected() -> GuiClientSession {
+        let mut session = GuiClientSession::new("alice", "one");
+        assert!(session.open_casting("").is_err());
+        session.deliver_outbound_protocol_lines().unwrap();
+        session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV1":true}}}"#).unwrap();
+        session
+    }
+
+    fn with_panel() -> GuiClientSession {
+        // One poll, wait for a reply, then send a malformed frame and exit.
+        // Use anonymous pipes just like the WebView2 process, with no desktop.
+        let mut command = Command::new("cmd.exe");
+        command
+            .creation_flags(0x08000000)
+            .raw_arg(r#"/d /q /c echo {"op":"poll"}&set /p reply=&echo invalid"#);
+        let mut session = connected();
+        session.casting.panel = Some(Panel::spawn(command, "").unwrap());
+        assert_eq!(wait_for_op(&mut session, "poll"), json!({"op":"poll"}));
+        session
+    }
+
+    fn wait_for_op(session: &mut GuiClientSession, op: &str) -> Value {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            for line in session.deliver_outbound_protocol_lines().unwrap() {
+                let mut frame: Value = serde_json::from_str(&line).unwrap();
+                let message = &mut frame["Set"][cast::KEY];
+                if message["op"] == op {
+                    return message.take();
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("missing panel command {op}");
+    }
+
+    #[test]
+    fn panel_exit_leaves_once_without_forwarding_malformed_input() {
+        let mut session = with_panel();
+        session.apply_message_json(r#"{"Set":{"sorotteCastV1":{"room":"one","role":"presenter","id":9,"viewers":[{"approved":false},{"approved":true}]}}}"#).unwrap();
+        let status = session.cast_status();
+        assert_eq!(status.role.as_deref(), Some("presenter"));
+        assert_eq!(status.watch_requests, 1);
+        let tree = header(&mut session).main_window_widget_tree();
+        assert_eq!(tree.find("main-window:cast").unwrap().label, "Viewers (1)");
+        assert_eq!(
+            tree.find("main-window:cast-stop").unwrap().label,
+            "Stop sharing"
+        );
+        assert_eq!(
+            wait_for_op(&mut session, "leave"),
+            json!({"op":"leave","id":9})
+        );
+        assert!(!session.cast_status().panel_open);
+        let tree = header(&mut session).main_window_widget_tree();
+        assert!(tree.find("main-window:cast-stop").is_none());
+        assert_eq!(tree.find("main-window:cast").unwrap().label, "Cast");
+        assert!(
+            session
+                .deliver_outbound_protocol_lines()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn stopping_a_panel_reaps_it_and_declines_late_membership() {
+        let mut session = with_panel();
+        session.open_casting("").unwrap();
+        session.stop_casting();
+        assert!(!session.cast_status().panel_open);
+        session
+            .apply_message_json(
+                r#"{"Set":{"sorotteCastV1":{"room":"one","role":"viewer","id":7}}}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            wait_for_op(&mut session, "leave"),
+            json!({"op":"leave","id":7})
+        );
+        let mut session = with_panel();
+        session
+            .apply_message_json(
+                r#"{"Set":{"sorotteCastV1":{"room":"one","role":"viewer","id":8}}}"#,
+            )
+            .unwrap();
+        let tree = header(&mut session).main_window_widget_tree();
+        assert_eq!(
+            tree.find("main-window:cast-stop").unwrap().label,
+            "Leave cast"
+        );
+        session.set_casting_enabled(false);
+        assert_eq!(
+            wait_for_op(&mut session, "leave"),
+            json!({"op":"leave","id":8})
+        );
+        assert!(!session.cast_status().panel_open);
+        session.set_casting_enabled(true);
+        session.set_room("two".into()).unwrap();
+        assert!(session.casting.next_line(true).is_none());
+    }
+
+    #[tokio::test]
+    async fn casting_cleanup_only_removes_the_reserved_mpv_overlays() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let path = format!(r"\\.\pipe\sorotte-cleanup-test-{}", std::process::id());
+        let mut server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&path)
+            .unwrap();
+        let client = thread::spawn(move || clear_mpv_overlays(&path));
+        let mut bytes = [0; 128];
+        let n = tokio::time::timeout(Duration::from_secs(3), async {
+            server.connect().await.unwrap();
+            server.read(&mut bytes).await.unwrap()
+        })
+        .await
         .unwrap();
-    let client = thread::spawn(move || clear_mpv_overlays(&path));
-    let mut bytes = [0; 128];
-    let n = tokio::time::timeout(Duration::from_secs(3), async {
-        server.connect().await.unwrap();
-        server.read(&mut bytes).await.unwrap()
-    })
-    .await
-    .unwrap();
-    client.join().unwrap();
-    let commands: Vec<Value> = std::str::from_utf8(&bytes[..n])
-        .unwrap()
-        .lines()
-        .map(|s| serde_json::from_str(s).unwrap())
-        .collect();
-    assert_eq!(
-        commands,
-        [
-            json!({"command":["overlay-remove",61]}),
-            json!({"command":["overlay-remove",60]})
-        ]
-    );
+        client.join().unwrap();
+        let commands: Vec<Value> = std::str::from_utf8(&bytes[..n])
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                json!({"command":["overlay-remove",61]}),
+                json!({"command":["overlay-remove",60]})
+            ]
+        );
+    }
+
+    #[test]
+    fn casting_discovery_uses_the_room_session_without_joining_and_stops_when_disabled() {
+        let mut session = GuiClientSession::new("alice", "one");
+        session.deliver_outbound_protocol_lines().unwrap();
+        session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV1":true}}}"#).unwrap();
+        assert!(
+            session
+                .deliver_outbound_protocol_lines()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("\"op\":\"status\""))
+        );
+        assert!(
+            session
+                .deliver_outbound_protocol_lines()
+                .unwrap()
+                .is_empty()
+        );
+        session
+            .apply_message_json(
+                r#"{"Set":{"sorotteCastV1":{"room":"other","status":true,"presenter":"other"}}}"#,
+            )
+            .unwrap();
+        assert_eq!(session.cast_status().presenter, None);
+        session
+            .apply_message_json(
+                r#"{"Set":{"sorotteCastV1":{"room":"one","status":true,"presenter":"bob"}}}"#,
+            )
+            .unwrap();
+        assert_eq!(session.cast_status().presenter.as_deref(), Some("bob"));
+        let tree = header(&mut session).main_window_widget_tree();
+        assert_eq!(tree.find("main-window:cast").unwrap().label, "Watch bob");
+        assert!(!session.cast_status().panel_open);
+        session.set_casting_enabled(false);
+        assert!(!session.cast_status().supported);
+        assert!(
+            session
+                .deliver_outbound_protocol_lines()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(session.open_casting("").is_err());
+        session.set_casting_enabled(true);
+        assert!(session.cast_status().supported);
+        assert_eq!(session.cast_status().presenter, None);
+    }
 }
 
-#[test]
-fn casting_discovery_uses_the_room_session_without_joining_and_stops_when_disabled() {
-    let mut session = GuiClientSession::new("alice", "one");
-    session.deliver_outbound_protocol_lines().unwrap();
-    session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV1":true}}}"#).unwrap();
-    assert!(
-        session
-            .deliver_outbound_protocol_lines()
-            .unwrap()
-            .iter()
-            .any(|s| s.contains("\"op\":\"status\""))
-    );
-    assert!(
-        session
-            .deliver_outbound_protocol_lines()
-            .unwrap()
-            .is_empty()
-    );
-    session
-        .apply_message_json(
-            r#"{"Set":{"sorotteCastV1":{"room":"other","status":true,"presenter":"other"}}}"#,
-        )
-        .unwrap();
-    assert_eq!(session.cast_status().presenter, None);
-    session
-        .apply_message_json(
-            r#"{"Set":{"sorotteCastV1":{"room":"one","status":true,"presenter":"bob"}}}"#,
-        )
-        .unwrap();
-    assert_eq!(session.cast_status().presenter.as_deref(), Some("bob"));
-    assert!(!session.cast_status().panel_open);
-    session.set_casting_enabled(false);
-    assert!(!session.cast_status().supported);
-    assert!(
-        session
-            .deliver_outbound_protocol_lines()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(session.open_casting("").is_err());
-    session.set_casting_enabled(true);
-    assert!(session.cast_status().supported);
-    assert_eq!(session.cast_status().presenter, None);
-}
-
+#[cfg(test)]
 #[test]
 #[ignore = "requires scripts/build-cast-panel.ps1 and an interactive Windows desktop"]
 fn casting_panel_uses_the_existing_session_and_stops_on_room_switch() {
@@ -344,6 +467,9 @@ fn casting_panel_uses_the_existing_session_and_stops_on_room_switch() {
     assert!(session.open_casting("").is_err());
     session.deliver_outbound_protocol_lines().unwrap();
     session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV1":true}}}"#).unwrap();
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/casting/SorotteCast.exe");
+    session.casting.panel = Some(Panel::spawn(Command::new(file), "").unwrap());
     session.open_casting("").unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(12);
     for _ in 0..2 {

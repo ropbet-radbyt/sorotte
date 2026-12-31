@@ -377,7 +377,7 @@ impl GuiSemanticDriver {
             match step {
                 GuiSemanticStep::ApplyMainWindowRuntimeSnapshot(snapshot) => {
                     self.apply_actions([GuiShellAction::ApplyMainWindowRuntimeSnapshot(
-                        snapshot.clone(),
+                        snapshot.as_ref().clone(),
                     )]);
                 }
                 GuiSemanticStep::ApplyMainWindowReadinessPresentation(readiness) => {

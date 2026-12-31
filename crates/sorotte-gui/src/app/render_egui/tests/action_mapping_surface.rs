@@ -91,6 +91,19 @@ fn gui_widget_egui_renderer_maps_plugin_enablement_checkboxes_to_shell_actions()
         })
     );
 
+    assert!(state.apply(GuiShellAction::SelectPlugin(GuiPluginSelection::Casting)));
+    let plugins = state.plugins_widget_tree();
+    let toggle = plugins.find("plugins:casting:enabled").unwrap();
+    assert!(plugins.find("plugins:casting:privacy").is_some());
+    assert!(plugins.find("plugins:casting:playlist").is_some());
+    assert_eq!(
+        GuiWidgetEguiRenderer::action_for_checkbox_node(&state, toggle, false),
+        Some(GuiShellAction::SetPluginEnabled {
+            plugin: GuiPluginSelection::Casting,
+            enabled: false,
+        })
+    );
+
     assert!(state.apply(GuiShellAction::SelectPlugin(GuiPluginSelection::Plex)));
     let plugins = state.plugins_widget_tree();
     let plex_enabled = plugins

@@ -118,9 +118,10 @@ impl ServerRuntime {
                 },
             );
         }
-        let result = request
-            .map_err(|_| "Invalid casting command.")
-            .and_then(|request| service.apply(request, id, room, can_present, paused, epoch));
+        let result = match request {
+            Ok(command) => service.apply(command, id, room, can_present, paused, epoch),
+            Err(_) => Err("Invalid casting command."),
+        };
         let mut reply = json!({"room":room,"canPresent":can_present,"paused":paused});
         if let Err(err) = result {
             reply["error"] = json!(err);
@@ -130,9 +131,15 @@ impl ServerRuntime {
             reply["presenter"] = json!(self.sessions[&c.owner].username);
             let participant = if id == c.owner {
                 reply["role"] = json!("presenter");
-                reply["viewers"]=Value::Array(c.viewers.iter().map(|(client,p)|json!({
-                    "ticket":p.ticket,"name":self.sessions[client].username,"approved":p.approved
-                })).collect());
+                let mut viewers = Vec::with_capacity(c.viewers.len());
+                for (client, viewer) in &c.viewers {
+                    viewers.push(json!({
+                        "ticket": viewer.ticket,
+                        "name": self.sessions[client].username,
+                        "approved": viewer.approved,
+                    }));
+                }
+                reply["viewers"] = Value::Array(viewers);
                 Some(&mut c.presenter)
             } else {
                 c.viewers.get_mut(id)
@@ -202,14 +209,14 @@ impl Service {
         let id = match request {
             Request::Status | Request::Poll => return Ok(()),
             // Closing a peer may reach the media thread before its Leave arrives.
-            Request::Leave { id } if self.rooms.get(room).is_none_or(|c| c.id != id) => {
-                return Ok(());
+            Request::Leave { id } => {
+                if self.rooms.get(room).is_none_or(|c| c.id != id) {
+                    return Ok(());
+                }
+                id
             }
-            Request::Start {
-                room: expected,
-                offer,
-            } => {
-                if room != expected {
+            Request::Start { room: name, offer } => {
+                if room != name {
                     return Err("Room changed.");
                 }
                 if !can_present {
@@ -244,10 +251,7 @@ impl Service {
                 );
                 return Ok(());
             }
-            Request::Watch { id }
-            | Request::Decide { id, .. }
-            | Request::Join { id, .. }
-            | Request::Leave { id } => id,
+            Request::Watch { id } | Request::Decide { id, .. } | Request::Join { id, .. } => id,
         };
         let c = self
             .rooms
