@@ -126,7 +126,7 @@ export function castPanel(root, send, dismiss, { watchId, windowAudio } = {}) {
             const surface = stream.getVideoTracks()[0]?.getSettings().displaySurface;
             if (!["window", "browser"].includes(surface)) throw Error("Choose a window or tab.");
             stream.getVideoTracks()[0].onended = () => {
-                if (token === generation) leave("Capture ended.");
+                if (token === generation) dismiss();
             };
             render();
             captureTimer = setTimeout(() => leave("Capture did not start. Keep the source visible or try without audio."), 10000);

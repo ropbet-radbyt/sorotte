@@ -235,6 +235,18 @@ async function run() {
     await click(sender, "Choose without audio");
     await receiver.click("#castManage");
     await receiver.waitForFunction(() => document.querySelector("#stage #castSurface video").videoWidth >= 640);
+    await sender.evaluate(() => source.getVideoTracks()[0].dispatchEvent(new Event("ended")));
+    for (const page of [sender, receiver]) {
+        await page.locator("#castSurface").waitFor({state:"hidden"});
+        await page.locator("#people .streaming").waitFor({state:"detached"});
+    }
+    assert.ok(await sender.evaluate(() => source.getTracks().every(t => t.readyState === "ended")));
+    // The relay limits repeated offers from a single session for two seconds.
+    await sender.waitForTimeout(2100);
+    await sender.click("#cast");
+    await click(sender, "Choose without audio");
+    await receiver.click("#castManage");
+    await receiver.waitForFunction(() => document.querySelector("#stage #castSurface video").videoWidth >= 640);
     await sender.close();
     await receiver.locator("#castSurface").waitFor({state:"hidden"});
     console.log("Video-only cast and presenter disconnect passed.");
