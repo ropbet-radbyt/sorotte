@@ -396,8 +396,16 @@ impl ServerRuntime {
         if !message_fits_line_limit(&message, MAX_PROTOCOL_LINE_BYTES)? {
             return Err(frame_limits::frame_capacity_error());
         }
+        if let ProtocolMessage::Set(set) = &message
+            && let Some(request) = set.set.extra.get(sorotte_protocol::cast::KEY)
+        {
+            if set.set.command_order.len() > 1 {
+                return Ok(vec![]);
+            }
+            return self.cast_request(client_id, request.clone());
+        }
         let normalized = normalize_server_protocol_message(message);
-        match normalized {
+        let result = match normalized {
             ServerInboundCommand::Hello(hello) => {
                 self.handle_hello_for_peer(client_id, hello, peer_ip)
             }
@@ -407,7 +415,9 @@ impl ServerRuntime {
             ServerInboundCommand::Tls(start_tls) => self.handle_tls(client_id, start_tls),
             ServerInboundCommand::Chat(message) => self.handle_chat(client_id, message),
             ServerInboundCommand::Ignore => Ok(Vec::new()),
-        }
+        };
+        self.prune_casts();
+        result
     }
 
     pub(crate) fn handle_chat(
@@ -540,6 +550,12 @@ impl ServerRuntime {
                 self.max_chat_message_length,
                 self.max_username_length,
             ));
+        if self.casting.is_some()
+            && self.cast_transport
+            && let Some(Value::Object(features)) = &mut response.features
+        {
+            features.insert(sorotte_protocol::cast::KEY.into(), Value::Bool(true));
+        }
         response
             .extra
             .insert("motd".to_owned(), Value::String(motd));
@@ -1338,6 +1354,7 @@ impl ServerRuntime {
                         Disposition::Submitted,
                         &[("membership-epoch", previous_membership_epoch)],
                     );
+                    self.drop_cast_member(client_id);
                     self.clear_participant_status_for_client(client_id);
                     outbound_messages.extend(self.detach_readiness_membership(client_id, false)?);
                     outbound_messages.extend(self.mark_playback_barrier_participant_disconnected(

@@ -131,6 +131,14 @@ impl GuiShellDispatchPlan {
                             .push(GuiRuntimeRequest::ApplyStagedUpdate(staged_update));
                     }
                 }
+                #[cfg(windows)]
+                GuiShellAction::RoomCasting { close } => {
+                    plan.runtime_requests.push(if close {
+                        GuiRuntimeRequest::CloseCasting
+                    } else {
+                        GuiRuntimeRequest::OpenCasting
+                    });
+                }
                 GuiShellAction::RetryPlayerLaunch => {
                     plan.runtime_requests
                         .push(GuiRuntimeRequest::RetryPlayerLaunch);
@@ -428,6 +436,11 @@ fn plan_chat_submit(state: &SorotteGuiShellAppState, message: String) -> GuiShel
         runtime_requests: Vec::new(),
     };
 
+    #[cfg(windows)]
+    if command_text.trim() == "cast" {
+        plan.runtime_requests.push(GuiRuntimeRequest::OpenCasting);
+        return plan;
+    }
     let Some(command) = parse_local_input_command(&command_text) else {
         return plan;
     };

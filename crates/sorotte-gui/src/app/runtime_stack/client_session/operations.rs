@@ -178,6 +178,8 @@ impl GuiClientSession {
             default_room_fallback,
         }) {
             Ok(true) => {
+                #[cfg(windows)]
+                self.casting.close();
                 self.pending_room_for_next_hello =
                     self.latest_outbound_room_target_for_next_hello();
                 Ok(())
@@ -1562,6 +1564,8 @@ impl GuiClientSession {
         now_seconds: f64,
         retries: u32,
     ) -> Result<(), String> {
+        #[cfg(windows)]
+        self.casting.disconnect();
         self.runtime
             .run_disconnect(now_seconds)
             .map_err(|error| format!("Client-core session runtime disconnect failed: {error}"))?;
@@ -1584,6 +1588,8 @@ impl GuiClientSession {
     }
 
     pub(in crate::app) fn disconnect_session(&mut self, now_seconds: f64) -> Result<(), String> {
+        #[cfg(windows)]
+        self.casting.disconnect();
         self.runtime
             .run_disconnect(now_seconds)
             .map_err(|error| format!("Client-core session runtime disconnect failed: {error}"))

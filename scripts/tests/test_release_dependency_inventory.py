@@ -44,6 +44,22 @@ class ReleaseDependencyInventoryTests(unittest.TestCase):
                         with self.assertRaisesRegex(module.artifact.VerificationError, expected):
                             builder.verify()
 
+    def test_gui_casting_requires_complete_helper_and_assets_from_0_2_28(self) -> None:
+        self.assertFalse(gui.artifact.CAST_PAYLOADS & gui.artifact.payloads_for_version("0.2.27"))
+        for missing in (None, "casting/SorotteCast.exe", "casting/ui/cast.js", "casting/WebView2Loader.dll"):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp, mock.patch.object(gui, "VERSION", "0.2.28"):
+                builder = gui.GuiArtifactBuilder(pathlib.Path(tmp))
+                builder.payloads.update({p: b"fixture" for p in gui.artifact.CAST_PAYLOADS if p != missing})
+                builder.payloads["THIRD-PARTY-NOTICES.txt"] = b"fixture"
+                builder.payloads["DEPENDENCIES.json"] = inventory_bytes(
+                    builder.payloads, package="sorotte-gui", target="x86_64-pc-windows-msvc", source_sha=gui.SOURCE_SHA)
+                builder.write()
+                if missing:
+                    with self.assertRaisesRegex(gui.artifact.VerificationError, "inventory"):
+                        builder.verify()
+                else:
+                    self.assertEqual(builder.verify()["status"], "verified")
+
     def test_versioned_legacy_package_inventory_remains_explicit(self) -> None:
         for version in ("0.2.3", "0.2.4", "0.2.8", "0.2.8-dev.1"):
             self.assertEqual(server.artifact.dependency_files_for_version(version), set())

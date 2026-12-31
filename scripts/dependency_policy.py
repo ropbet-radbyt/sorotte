@@ -78,7 +78,7 @@ def inputs(root: pathlib.Path) -> list[dict]:
     paths = {root / name for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml", POLICY, "scripts/dependency_policy.py", "scripts/artifact_input.py", "coverage/native-components.toml")}
     paths.update((root / "crates").glob("*/Cargo.toml"))
     paths.update((root / "requirements").glob("*.txt"))
-    for extra in (".cargo/config.toml", "Dockerfile.server", "scripts/package-gui-release.ps1", "scripts/package-server-release.ps1"):
+    for extra in (".cargo/config.toml", "Dockerfile.server", "scripts/package-gui-release.ps1", "scripts/build-cast-panel.ps1", "scripts/package-server-release.ps1"):
         if (root / extra).is_file():
             paths.add(root / extra)
     return [{"path": path.relative_to(root).as_posix(), "sha256": digest(path)} for path in sorted(paths)]

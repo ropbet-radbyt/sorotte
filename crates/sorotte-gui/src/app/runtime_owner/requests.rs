@@ -108,6 +108,13 @@ impl GuiPersistedConfigRuntimeOwner {
         plugin: GuiPluginSelection,
     ) {
         match plugin {
+            GuiPluginSelection::Casting =>
+            {
+                #[cfg(windows)]
+                if let Some(session) = self.session.as_mut() {
+                    session.set_casting_enabled(false);
+                }
+            }
             GuiPluginSelection::StreamSupport => {
                 self.stream_helper_worker = None;
                 self.stream_helper_probe_scope = None;
@@ -196,6 +203,13 @@ impl GuiPersistedConfigRuntimeOwner {
             self.stop_disabled_plugin_runtime_work(handle, projected_state, plugin);
         }
         let mut actions = Vec::new();
+        #[cfg(windows)]
+        if enabled
+            && plugin == GuiPluginSelection::Casting
+            && let Some(session) = self.session.as_mut()
+        {
+            session.set_casting_enabled(true);
+        }
         if enabled && plugin == GuiPluginSelection::MediaMatching {
             actions.push(GuiShellAction::ApplyGuiMediaMatchRuntimeSnapshot(
                 self.refresh_media_match_runtime_snapshot(
@@ -503,6 +517,64 @@ impl GuiPersistedConfigRuntimeOwner {
                     index,
                     provider_id,
                 );
+            }
+            #[cfg(windows)]
+            GuiRuntimeRequest::CloseCasting => {
+                if let Some(session) = self.session.as_mut() {
+                    session.stop_casting();
+                }
+                return true;
+            }
+            #[cfg(windows)]
+            GuiRuntimeRequest::OpenCasting => {
+                if !projected_state.settings.plugin_enablement.casting_enabled {
+                    Self::push_plugin_disabled_notification(
+                        handle,
+                        projected_state,
+                        GuiPluginSelection::Casting,
+                    );
+                    return true;
+                }
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.cast_status().supported)
+                {
+                    self.ensure_configured_player_attached_for_active_session();
+                }
+                let pipe = self
+                    .managed_mpv_process
+                    .as_ref()
+                    .map(|guard| guard.ipc_path.as_str())
+                    .or(match &self.player_launch_state {
+                        GuiPlayerLaunchRuntimeState::ExplicitMpvIpc { ipc_path, .. } => {
+                            Some(ipc_path.as_str())
+                        }
+                        _ => None,
+                    });
+                let result = self
+                    .session
+                    .as_mut()
+                    .ok_or_else(|| "Join a room first.".to_owned())
+                    .and_then(|session| {
+                        if !session.cast_status().supported {
+                            return Err(
+                                "Join a room on a casting-enabled server over TLS or loopback."
+                                    .to_owned(),
+                            );
+                        }
+                        let pipe = pipe.filter(|p| !p.is_empty()).ok_or_else(|| {
+                            "Connect mpv in Player Settings before casting.".to_owned()
+                        })?;
+                        session.open_casting(pipe)
+                    });
+                if let Err(message) = result {
+                    handle.push_action(GuiShellAction::PushTransientNotification {
+                        level: GuiTransientNotificationLevel::Error,
+                        message,
+                    });
+                }
+                return true;
             }
             GuiRuntimeRequest::SendChatMessage(message) => {
                 return self.handle_send_chat_message_request(handle, projected_state, message);

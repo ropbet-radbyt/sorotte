@@ -52,6 +52,7 @@ impl MainWindowShellState {
         Self {
             room_name: room_name.clone(),
             room_control_status: Self::room_control_status_without_session(),
+            casting: Default::default(),
             shared_playlist_enabled,
             controlled_room_active,
             hide_empty_rooms: false,

@@ -16,6 +16,12 @@ enter-text	settings.connection.host	false	draft-only.example
 activate	settings.connection.server_password.remove
 assert-value	settings.connection.server_password.status	No password is configured.
 activate	plugins-root
+activate	plugins:list:casting
+assert-value	plugins:casting:enabled	yes
+activate	plugins:casting:enabled
+assert-value	plugins:casting:enabled	no
+activate	plugins:casting:enabled
+assert-value	plugins:casting:enabled	yes
 activate	plugins:list:plex
 activate	plugins:plex:enabled
 assert-value	plugins:plex:enabled	no

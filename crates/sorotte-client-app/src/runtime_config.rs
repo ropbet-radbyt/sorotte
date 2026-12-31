@@ -1019,6 +1019,7 @@ pub struct PluginConfig {
     pub stream_support_enabled: bool,
     pub media_matching_enabled: bool,
     pub plex_enabled: bool,
+    pub casting_enabled: bool,
 }
 
 impl Default for PluginConfig {
@@ -1027,6 +1028,7 @@ impl Default for PluginConfig {
             stream_support_enabled: true,
             media_matching_enabled: true,
             plex_enabled: true,
+            casting_enabled: true,
         }
     }
 }
@@ -1269,6 +1271,9 @@ pub fn resolve_client_config(settings: &StoredClientSettings) -> ClientConfigRes
     config.plugins.media_matching_enabled = settings
         .media_matching_plugin_enabled
         .unwrap_or(config.plugins.media_matching_enabled);
+    config.plugins.casting_enabled = settings
+        .casting_plugin_enabled
+        .unwrap_or(config.plugins.casting_enabled);
     config.plugins.plex_enabled = settings
         .plex_plugin_enabled
         .unwrap_or(config.plugins.plex_enabled);

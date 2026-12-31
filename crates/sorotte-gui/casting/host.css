@@ -1,0 +1,7 @@
+body { margin: 24px; background: #0d111b; color: #edf3ff; font: 16px "Segoe UI", sans-serif; }
+main { margin: auto; }
+main.attached[data-live=yes] video { display: none; }
+main.attached[data-live=yes] h2::after { content: " · mpv"; color: #81e4cb; }
+button { font: inherit; color: inherit; background: #263855; padding: 8px 14px; border: 0; border-radius: 8px; cursor: pointer; }
+button:hover { background: #35517d; }
+main > div:first-of-type button:first-child { background: #345dbb; }

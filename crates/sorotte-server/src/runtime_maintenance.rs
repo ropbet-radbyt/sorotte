@@ -652,6 +652,7 @@ impl ServerRuntime {
     }
 
     fn remove_session_tracking(&mut self, client_id: &str) {
+        self.drop_cast_member(client_id);
         let Some(session) = self.sessions.get(client_id) else {
             return;
         };

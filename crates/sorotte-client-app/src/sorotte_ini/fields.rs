@@ -149,11 +149,11 @@ const AUTOPLAY_THRESHOLD: Codec<AutoplayThresholdOverride> = Codec {
     format: |value| Some(autoplay_threshold_override_setting_value(value)),
 };
 
-pub(super) static INI_FIELDS: LazyLock<[IniField; 107]> = LazyLock::new(ini_fields);
+pub(super) static INI_FIELDS: LazyLock<[IniField; 108]> = LazyLock::new(ini_fields);
 
 // Initialize once in the established insertion order. Ordinary typed bindings
 // keep the field codecs visible to both the compiler and coverage tools.
-fn ini_fields() -> [IniField; 107] {
+fn ini_fields() -> [IniField; 108] {
     [
         IniField::new(
             "server_data",
@@ -370,6 +370,12 @@ fn ini_fields() -> [IniField; 107] {
             "mediaMatchingEnabled",
             |settings, text| BOOL.read(&mut settings.media_matching_plugin_enabled, text),
             |settings| BOOL.write(settings.media_matching_plugin_enabled.as_ref()),
+        ),
+        IniField::new(
+            "plugins",
+            "castingEnabled",
+            |settings, text| BOOL.read(&mut settings.casting_plugin_enabled, text),
+            |settings| BOOL.write(settings.casting_plugin_enabled.as_ref()),
         ),
         IniField::new(
             "plugins",

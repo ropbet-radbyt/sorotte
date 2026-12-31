@@ -120,7 +120,7 @@ impl fmt::Debug for RedactedSecret {
 }
 
 fn json_key_is_sensitive(key: &str) -> bool {
-    sorotte_secret::key_is_sensitive(key)
+    key == crate::cast::KEY || sorotte_secret::key_is_sensitive(key)
 }
 
 pub(crate) fn text_may_contain_credentials(value: &str) -> bool {

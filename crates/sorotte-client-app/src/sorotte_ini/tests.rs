@@ -90,6 +90,9 @@ fn parse_sorotte_ini_stored_client_settings_leaves_missing_plugin_gates_unset() 
     assert_eq!(settings.stream_support_plugin_enabled, None);
     assert_eq!(settings.media_matching_plugin_enabled, None);
     assert_eq!(settings.plex_plugin_enabled, None);
+    assert_eq!(settings.casting_plugin_enabled, None);
+    let disabled = parse_sorotte_ini_stored_client_settings("[plugins]\ncastingEnabled = false\n");
+    assert_eq!(disabled.casting_plugin_enabled, Some(false));
 }
 
 #[test]

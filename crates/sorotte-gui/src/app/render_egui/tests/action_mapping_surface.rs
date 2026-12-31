@@ -1,5 +1,50 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn casting_room_actions_follow_membership_and_plugin_preference() {
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings::default());
+    state.main_window.room_name = "demo".into();
+    let tree = state.main_window_widget_tree();
+    assert!(!tree.find("main-window:cast").unwrap().enabled);
+    state.main_window.casting.supported = true;
+    state.main_window.casting.presenter = Some("Bob".to_owned());
+    let tree = state.main_window_widget_tree();
+    let watch = tree.find("main-window:cast").unwrap();
+    assert!(watch.enabled);
+    assert_eq!(watch.label, "Watch Bob");
+    assert_eq!(
+        GuiWidgetEguiRenderer::actions_for_button_node(&state, watch),
+        vec![GuiShellAction::RoomCasting { close: false }]
+    );
+    state.main_window.casting.panel_open = true;
+    state.main_window.casting.role = Some("presenter".into());
+    let tree = state.main_window_widget_tree();
+    let stop = tree.find("main-window:cast-stop").unwrap();
+    assert_eq!(stop.label, "Stop sharing");
+    assert_eq!(
+        GuiWidgetEguiRenderer::actions_for_button_node(&state, stop),
+        vec![GuiShellAction::RoomCasting { close: true }]
+    );
+    assert_eq!(tree.find("main-window:cast").unwrap().label, "Viewers");
+    state.main_window.casting.watch_requests = 2;
+    assert_eq!(
+        state
+            .main_window_widget_tree()
+            .find("main-window:cast")
+            .unwrap()
+            .label,
+        "Viewers (2)"
+    );
+    state.plugin_enablement.casting_enabled = false;
+    assert!(
+        state
+            .main_window_widget_tree()
+            .find("main-window:cast")
+            .is_none()
+    );
+}
+
 #[test]
 fn gui_widget_egui_renderer_maps_configuration_tab_buttons_to_shell_actions() {
     let state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings::default());

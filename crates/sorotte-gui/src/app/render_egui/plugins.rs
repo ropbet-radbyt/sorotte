@@ -118,6 +118,27 @@ impl GuiWidgetEguiRenderer {
                 self.render_stream_support_plugin_panel(ui, child, state, panel_width);
             } else if child.id == "plugins:media-matching" {
                 self.render_media_matching_plugin_panel(ui, child, state, panel_width);
+            } else if child.id == "plugins:casting" {
+                self.render_panel_shell(
+                    ui,
+                    child,
+                    state,
+                    GuiPanelShellOptions::new(panel_width),
+                    |renderer, ui, _| {
+                        renderer.render_plugin_enablement_card(
+                            ui,
+                            child,
+                            state,
+                            "plugins:casting:enabled",
+                        );
+                        ui.add_space(8.0);
+                        renderer.render_plugin_status_cards(
+                            ui,
+                            child,
+                            &["plugins:casting:enabled"],
+                        );
+                    },
+                );
             } else if child.id == "plugins:plex" {
                 self.render_plex_plugin_panel(ui, child, state, panel_width);
             } else {
@@ -594,6 +615,10 @@ impl GuiWidgetEguiRenderer {
                 );
                 let value = Self::display_status_value(node);
                 let text_color = palette.neutral_text;
+                if node.id.starts_with("plugins:casting:") {
+                    ui.add(egui::Label::new(egui::RichText::new(value).color(text_color)).wrap());
+                    return;
+                }
                 let font_id = egui::TextStyle::Body.resolve(ui.style());
                 let (display_value, truncated) = Self::truncate_single_line_text_for_width(
                     ui,

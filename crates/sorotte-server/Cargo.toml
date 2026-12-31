@@ -18,6 +18,7 @@ rustls-pki-types.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"] }
 sha1.workspace = true
 sha2.workspace = true
 sorotte-lifecycle-evidence = { path = "../sorotte-lifecycle-evidence" }

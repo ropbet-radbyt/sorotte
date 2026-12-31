@@ -266,6 +266,8 @@ Copy-ReleaseFile (Join-Path $releaseDir "sorotte-gui.exe") (Join-Path $packageRo
 Copy-ReleaseFile (Join-Path $releaseDir "sorotte-gui-updater.exe") (Join-Path $packageRoot "sorotte-gui-updater.exe")
 Copy-ReleaseFile (Join-Path $RepoRoot "README.md") (Join-Path $packageRoot "README.md")
 Copy-ReleaseFile (Join-Path $RepoRoot "LICENSE") (Join-Path $packageRoot "LICENSE")
+& (Join-Path $ScriptDir "build-cast-panel.ps1") -Profile release -PinnedSdk -Destination (Join-Path $packageRoot "casting")
+if ($LASTEXITCODE -ne 0) { throw "Casting helper packaging failed" }
 $packageResources = Join-Path $packageRoot "resources"
 New-Item -ItemType Directory -Force -Path $packageResources | Out-Null
 Copy-ReleaseFile (Join-Path $RepoRoot "resources/sorotte_syncplayintf.lua") (Join-Path $packageResources "sorotte_syncplayintf.lua")

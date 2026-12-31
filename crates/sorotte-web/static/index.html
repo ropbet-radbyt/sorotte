@@ -7,6 +7,7 @@
   <meta name="sorotte-player" content="PLAYER_ORIGIN">
   <title>Sorotte</title>
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/cast.css">
   <script type="module" src="/bootstrap.js"></script>
 </head>
 <body>
@@ -45,9 +46,14 @@
         <h1 id="roomTitle"></h1>
         <div class="actions" id="roomActions">
           <button id="ready" aria-pressed="false" disabled>Ready</button>
+          <button id="cast" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 10V5h18v14h-7M3 14a7 7 0 0 1 7 7M3 18a3 3 0 0 1 3 3"/></svg>Cast</button>
           <button id="invite">Copy invite link</button>
         </div>
       </div>
+      <section id="castLive" aria-label="Live cast" hidden>
+        <strong>LIVE</strong><span id="castWho" role="status"></span>
+        <button id="castManage">Watch</button><button id="castStop" hidden>Stop sharing</button>
+      </section>
       <div class="workspace">
         <div class="screen">
           <div id="stage">
@@ -230,6 +236,10 @@
             <label><input type="checkbox" id="sameNames"> Require the same filenames</label>
           </details>
           </fieldset>
+          <fieldset><legend>Plugins</legend>
+            <label class="check"><input type="checkbox" id="castingEnabled" checked> Casting</label>
+            <small>Show live casts and share a window. Turning this off ends your participation.</small>
+          </fieldset>
           <fieldset><legend>Browser</legend>
             <label>Seek step (seconds)<input type="number" id="seekStep" min="1" max="600" value="10" required></label>
             <label class="check"><input type="checkbox" id="notifyChat" checked> Show unread chat count</label>
@@ -313,5 +323,6 @@
     </form>
     <div id="results"></div>
   </dialog>
+  <dialog id="castDialog" aria-label="Room casting"></dialog>
 </body>
 </html>

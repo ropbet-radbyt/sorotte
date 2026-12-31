@@ -321,6 +321,10 @@ impl GuiWidgetEguiRenderer {
             "main-window:connection:disconnect" => {
                 vec![GuiShellAction::BeginSessionDisconnect]
             }
+            #[cfg(windows)]
+            "main-window:cast" | "main-window:cast-stop" => vec![GuiShellAction::RoomCasting {
+                close: node.id == "main-window:cast-stop",
+            }],
             "main-window:room-actions:toggle" => {
                 vec![GuiShellAction::ToggleMainWindowRoomChange]
             }

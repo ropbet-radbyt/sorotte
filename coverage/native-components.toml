@@ -27,6 +27,18 @@ identity = "Installed executable identity is checked by runtime tooling; package
 upstream = "https://github.com/mpv-player/mpv/security"
 
 [[component]]
+name = "Microsoft Edge WebView2"
+delivery = "Windows GUI bundles the x64 loader and .NET assemblies. Evergreen browser runtime installed separately."
+identity = "Microsoft.Web.WebView2 1.0.4402.50 NuGet archive pinned by SHA256 in scripts/build-cast-panel.ps1"
+upstream = "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50"
+
+[[component]]
+name = "AWS-LC"
+delivery = "Server linked native library through str0m and aws-lc-rs"
+identity = "Resolved aws-lc-sys crate version and checksum in Cargo.lock"
+upstream = "https://github.com/aws/aws-lc/security"
+
+[[component]]
 name = "Debian server runtime image"
 delivery = "Container only"
 identity = "Dockerfile.server pinned digest; existing Syft SPDX inventory and image-bound Cosign signatures"

@@ -60,6 +60,19 @@ fn endpoint_label(endpoint: &ServerBindEndpoint) -> &'static str {
     }
 }
 
+// A local preview can advertise its own address. A networked server needs an
+// explicit UDP endpoint, since TCP reachability says nothing about UDP or NAT.
+fn local_cast_bind(listeners: &[TcpListener]) -> Option<String> {
+    let mut addr = listeners.first()?.local_addr().ok()?;
+    for listener in listeners {
+        if !listener.local_addr().ok()?.ip().is_loopback() {
+            return None;
+        }
+    }
+    addr.set_port(0);
+    Some(addr.to_string())
+}
+
 async fn bind_server_listeners(config: &ServerRunConfig) -> anyhow::Result<Vec<TcpListener>> {
     let mut listeners = Vec::new();
     let mut failures = Vec::new();
@@ -196,6 +209,23 @@ async fn run_server(config: ServerRunConfig) -> anyhow::Result<()> {
 
     app.runtime_mut()
         .set_resource_limits(sorotte_server::ServerResourceLimits::from_environment()?)?;
+    if let Some(bind) = env::var("SOROTTE_CAST_BIND")
+        .ok()
+        .or_else(|| local_cast_bind(&listeners))
+        .filter(|value| !value.eq_ignore_ascii_case("off"))
+    {
+        let bind = bind
+            .parse()
+            .context("invalid SOROTTE_CAST_BIND socket address")?;
+        let advertised = env::var("SOROTTE_CAST_ADVERTISE")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()
+            .context("invalid SOROTTE_CAST_ADVERTISE socket address")?;
+        app.runtime_mut()
+            .enable_casting(bind, advertised)
+            .context("starting casting relay")?;
+    }
     let runtime = ServerActorHandle::spawn(std::mem::take(app.runtime_mut()));
     emit_global(
         TransitionObservation::new(
@@ -290,6 +320,14 @@ mod tests {
     use sorotte_server::{ServerActorError, ServerRuntime};
 
     use super::*;
+
+    #[tokio::test]
+    async fn casting_defaults_to_loopback_only_for_local_servers() {
+        let mut listeners = vec![TcpListener::bind("127.0.0.1:0").await.unwrap()];
+        assert_eq!(local_cast_bind(&listeners).as_deref(), Some("127.0.0.1:0"));
+        listeners.push(TcpListener::bind("0.0.0.0:0").await.unwrap());
+        assert!(local_cast_bind(&listeners).is_none());
+    }
 
     #[tokio::test]
     async fn platform_signal_selection_accepts_ctrl_c_and_ctrl_break_paths() {

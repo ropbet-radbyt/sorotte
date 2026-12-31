@@ -1,4 +1,5 @@
 import { call } from "./core.js";
+import { castPanel } from "./cast.js";
 import { createPlayer, formatTime } from "./player.js";
 import { progress, forgetProgress } from "./plex-playback.js";
 import { roomVideo } from "./plex-match.js";
@@ -6,6 +7,50 @@ import { createFolders } from "./folders.js";
 import { languageCode } from "./tracks.js";
 
 const el = id => document.getElementById(id);
+let panel, castSupported = false;
+const castRequest = request => send({ Set: { sorotteCastV1: request } });
+function showCastHeader(info = {}) {
+    const enabled = !remote && preferences.castingEnabled !== false;
+    const live = enabled && castSupported && !!info.presenter;
+    el("cast").hidden = !enabled || live;
+    el("cast").disabled = !castSupported;
+    el("cast").title = castSupported ? "Share a window with this room" : "Casting is unavailable on this server or connection";
+    el("castLive").hidden = !live || el("castDialog").open;
+    if (!live) return;
+    const sharing = info.role === "presenter";
+    const watching = info.role === "viewer";
+    const pending = info.viewers?.filter(v => !v.approved).length || 0;
+    const status = sharing ? "You are sharing" + (pending ? " · " + pending + " waiting" : "") :
+        watching ? "Watching " + info.presenter : info.presenter + " is sharing";
+    if (el("castWho").textContent !== status) el("castWho").textContent = status;
+    el("castManage").textContent = sharing ? "Manage viewers" : watching ? "Show cast" : info.role ? "View request" : "Watch";
+    el("castStop").hidden = !info.role;
+    el("castStop").textContent = sharing ? "Stop sharing" : watching ? "Leave cast" : "Cancel request";
+}
+function discoverCast() {
+    if (!panel && castSupported && !remote && preferences.castingEnabled !== false && connected()) {
+        castRequest({ op: "status" });
+    }
+}
+setInterval(discoverCast, 3000);
+function closeCast() {
+    panel?.close();
+    panel = null;
+    el("castDialog").close();
+    showCastHeader();
+}
+el("castDialog").oncancel = closeCast;
+el("castStop").onclick = closeCast;
+el("castManage").onclick = el("cast").onclick = () => {
+    if (!connected() || !castSupported || remote || preferences.castingEnabled === false) return;
+    const dialog = el("castDialog");
+    panel ??= castPanel(dialog, castRequest, closeCast, () => {
+        dialog.close();
+        el("castLive").hidden = false;
+    });
+    el("castLive").hidden = true;
+    dialog.showModal();
+};
 const note = text => { el("notice").textContent = text; };
 function read(storage, key) {
     try { return JSON.parse(window[storage].getItem(key)); } catch { return null; }
@@ -42,7 +87,7 @@ for (const [key, fallback] of Object.entries(languageDefaults)) {
 }
 let defaults = {};
 const settings = [...Object.keys(languageDefaults), "offset", "quorum", "timeout", "timeoutAction", "maxPause", "loopList", "loopOne", "initialReady",
-    "namePrivacy", "sizePrivacy", "minUsers", "countdown", "sameNames", "recovery", "notifyChat","start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "rememberRooms", "quality", "history"];
+    "namePrivacy", "sizePrivacy", "minUsers", "countdown", "sameNames", "recovery", "castingEnabled", "notifyChat","start", "buffering", "rewind", "forward", "slow", "threshold", "rewindAt", "forwardAt", "seekStep", "restore", "rememberRooms", "quality", "history"];
 function savedSetting(field) {
     const value = preferences[field.id] ?? defaults[field.id];
     if (field.type === "checkbox") return Boolean(value ?? field.defaultChecked);
@@ -64,6 +109,7 @@ function configure() {
         el(id).setAttribute("aria-label", "Seek " + id + " " + seekStep() + " seconds");
     }
     const values = Object.fromEntries(settings.map(key => [key, savedSetting(el(key))]));
+    delete values.castingEnabled;
     call("configure", { ...values, offset: remote ? 0 : values.offset, start: values.start || null,
         rewind_at: values.rewindAt, forward_at: values.forwardAt, threshold: values.threshold || defaults.threshold });
 }
@@ -100,6 +146,10 @@ el("preferences").onsubmit = event => {
 function applyPlaybackPreferences(changes) {
     const previous = { ...preferences };
     savePreferences(changes);
+    if ("castingEnabled" in changes) {
+        closeCast();
+        discoverCast();
+    }
     if (changes.rememberRooms === false) save("localStorage", recentKey, null);
     if ("rememberRooms" in changes) showRecentRooms();
     configure();
@@ -163,6 +213,7 @@ const folders = createFolders(sourcesChanged);
 let editSequence = 0, selectionGeneration = 0, switching;
 
 function beginSwitch(room) {
+    closeCast();
     // Stop all old-room effects before sending Set.room, including the
     // automatic switch returned when a controlled room is created.
     if (player.selection) send(call("publish"));
@@ -187,6 +238,7 @@ function finishSwitch() {
         (features.sharedPlaylists && !(switching.list && switching.index))) return;
     const { clock } = switching;
     switching = null;
+    discoverCast();
     clearTimeout(joining);
     if (preferences.initialReady && !remote) send(call("initialReady"));
     send(call("list"));
@@ -1178,6 +1230,8 @@ function handle(message) {
         reconnects = 0;
         if (!switching) clearTimeout(joining);
         el("roomTitle").textContent = identity.room;
+        showCastHeader();
+        discoverCast();
         // Selecting a panel also scrolls chat and marks it read on desktop.
         // A transport reconnect should leave the reader where they were.
         updateUnread(resuming ? unread : 0);
@@ -1342,12 +1396,35 @@ function connect() {
     current.onmessage = event => {
         if (socket !== current) return;
         let events;
-        try { events = call("receive", { line: event.data, now: performance.now() / 1000 }); }
+        try {
+            if (event.data.includes('"sorotteCastV1"')) {
+                const frame = JSON.parse(event.data);
+                if (frame.Hello) castSupported = frame.Hello.features?.sorotteCastV1 === true;
+                if (frame.Set?.sorotteCastV1 && Object.keys(frame.Set).length === 1) {
+                    const reply = frame.Set.sorotteCastV1;
+                    if (switching || (reply.room && reply.room !== identity.room)) return;
+                    if (reply.status) {
+                        if (!panel) showCastHeader(reply);
+                    } else if (panel) {
+                        showCastHeader(reply);
+                        panel.receive(reply);
+                        if (!reply.role && !el("castDialog").open) closeCast();
+                    } else if (reply.role) {
+                        castRequest({ op: "leave", id: reply.id });
+                    }
+                    return;
+                }
+            }
+            events = call("receive", { line: event.data, now: performance.now() / 1000 });
+        }
         catch { current.close(); return; }
         for (const message of events) handle(message);
     };
     current.onclose = () => {
         if (current !== socket) return;
+        closeCast();
+        castSupported = false;
+        el("cast").hidden = true;
         clearTimeout(joining);
         if (!joined && !reconnects) return leave("Could not join. Check the Sorotte server and try again.");
         const suspended = joined && player.media;
@@ -1378,6 +1455,9 @@ function connect() {
 }
 
 function leave(error = "") {
+    closeCast();
+    castSupported = false;
+    el("cast").hidden = true;
     theater(false);
     if (document.fullscreenElement === stage) document.exitFullscreen().catch(() => {});
     showFullscreen(false);

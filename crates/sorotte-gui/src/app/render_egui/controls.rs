@@ -840,6 +840,7 @@ impl GuiWidgetEguiRenderer {
             "config-command:clear-gui-data"
             | "config-command:confirm-clear-gui-data"
             | "config-command:disconnect"
+            | "main-window:cast-stop"
             | "main-window:connection:disconnect"
             | "main-window:room:leave"
             | "main-window:media-url-edit:cancel"

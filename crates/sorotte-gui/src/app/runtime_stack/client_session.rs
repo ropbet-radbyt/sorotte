@@ -1,6 +1,8 @@
 use super::*;
 use sorotte_secret::SecretValue;
 
+#[cfg(windows)]
+mod casting;
 mod delivery_fence;
 mod event_drain;
 mod operations;
@@ -25,6 +27,8 @@ pub(in crate::app) struct GuiClientSession {
     pub(super) last_streaming_quality_suggestion: Option<StreamingQualityDowngradeSuggestion>,
     pub(super) tracked_remote_usernames: BTreeSet<String>,
     room_clock: Option<room_clock::GuiRoomClockSample>,
+    #[cfg(windows)]
+    casting: casting::Casting,
     #[cfg(test)]
     pub(super) test_observer: Option<super::test_support::SessionObserver>,
     #[cfg(test)]
@@ -33,6 +37,8 @@ pub(in crate::app) struct GuiClientSession {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GuiClientCoreProtocolDeliverySource {
+    #[cfg(windows)]
+    Casting,
     Startup,
     Runtime,
 }
@@ -154,6 +160,8 @@ impl GuiClientSession {
             last_streaming_quality_suggestion: None,
             tracked_remote_usernames: BTreeSet::new(),
             room_clock: None,
+            #[cfg(windows)]
+            casting: Default::default(),
             #[cfg(test)]
             test_observer: None,
             #[cfg(test)]
@@ -306,6 +314,8 @@ impl GuiClientSession {
     }
 
     pub(super) fn reset_session_for_reconnect(&mut self) -> Result<(), String> {
+        #[cfg(windows)]
+        self.casting.disconnect();
         let username = self.current_username_for_next_hello();
         self.username = username.clone();
         self.baseline_room = self
@@ -354,6 +364,8 @@ impl GuiClientSession {
     }
 
     pub(super) fn prepare_transport_reconnect(&mut self) {
+        #[cfg(windows)]
+        self.casting.disconnect();
         self.staged_outbound_protocol_delivery = None;
         let _ = self
             .runtime
@@ -604,19 +616,31 @@ impl GuiClientSession {
                 if !self.runtime.session().is_active() {
                     return Ok(None);
                 }
-                let Some(pending) = self
+                let pending = self
                     .runtime
                     .pending_protocol_line()
-                    .map_err(|error| format!("Queued protocol line encoding failed: {error}"))?
-                else {
+                    .map_err(|error| format!("Queued protocol line encoding failed: {error}"))?;
+                if let Some(pending) = pending {
+                    let lease = pending.lease();
+                    (
+                        pending.into_line(),
+                        GuiClientCoreProtocolDeliverySource::Runtime,
+                        Some(lease),
+                    )
+                } else {
+                    #[cfg(windows)]
+                    {
+                        let Some(line) = self
+                            .casting
+                            .next_line(self.runtime.session().room_switch_pending())
+                        else {
+                            return Ok(None);
+                        };
+                        (line, GuiClientCoreProtocolDeliverySource::Casting, None)
+                    }
+                    #[cfg(not(windows))]
                     return Ok(None);
-                };
-                let lease = pending.lease();
-                (
-                    pending.into_line(),
-                    GuiClientCoreProtocolDeliverySource::Runtime,
-                    Some(lease),
-                )
+                }
             };
 
         let token = self.next_outbound_protocol_delivery_token;
@@ -654,6 +678,8 @@ impl GuiClientSession {
         let staged_core_lease = staged.core_lease;
 
         match staged_source {
+            #[cfg(windows)]
+            GuiClientCoreProtocolDeliverySource::Casting => {}
             GuiClientCoreProtocolDeliverySource::Startup => {
                 if self.pending_startup_protocol_lines.front() != Some(&staged_line) {
                     return Err(
@@ -706,6 +732,16 @@ impl GuiClientSession {
         received_at_seconds: f64,
     ) -> Result<(), String> {
         let inbound_is_server_hello = matches!(&message, ProtocolMessage::Hello(_));
+        #[cfg(windows)]
+        if let ProtocolMessage::Hello(_) | ProtocolMessage::Set(_) = &message
+            && self
+                .casting
+                .receive(&message, self.runtime.session().room())
+        {
+            return Ok(());
+        }
+        #[cfg(windows)]
+        let previous_room = self.casting.active_room(self.current_room_name());
         let message_updates_authoritative_local_room =
             self.message_updates_authoritative_local_room(&message);
         let message_updates_authoritative_local_ready =
@@ -766,6 +802,10 @@ impl GuiClientSession {
                 })?;
         }
         if result.is_ok() {
+            #[cfg(windows)]
+            if previous_room.is_some() && previous_room.as_deref() != self.current_room_name() {
+                self.casting.close();
+            }
             self.username = self.current_username_for_next_hello();
             if message_updates_authoritative_local_ready {
                 self.pending_ready_at_start_on_server_hello = false;

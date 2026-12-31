@@ -15,6 +15,9 @@ impl GuiWidgetEguiRenderer {
                     GuiPluginSelection::MediaMatching,
                 ));
             }
+            "plugins:list:casting" => {
+                return Some(GuiShellAction::SelectPlugin(GuiPluginSelection::Casting));
+            }
             "plugins:list:plex" => {
                 return Some(GuiShellAction::SelectPlugin(GuiPluginSelection::Plex));
             }

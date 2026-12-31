@@ -309,6 +309,17 @@ prerequisites = ["standalone mpv binary", "Windows process and IPC support"]
 operating_systems = ["windows"]
 
 [[ignored_test]]
+id = "IGN-GUI-013"
+source = "crates/sorotte-gui/src/app/runtime_stack/client_session/casting.rs"
+test = "casting_panel_uses_the_existing_session_and_stops_on_room_switch"
+source_reason = "requires scripts/build-cast-panel.ps1 and an interactive Windows desktop"
+tier = "manual"
+owner = "gui"
+rationale = "Launches the real Windows WebView2 panel and observes signaling and room-switch cleanup in the existing GUI session."
+prerequisites = ["WebView2 runtime", "debug casting helper", "interactive Windows desktop"]
+operating_systems = ["windows"]
+
+[[ignored_test]]
 id = "IGN-MPV-001"
 source = "crates/sorotte-player-mpv/src/tests/smoke_tests.rs"
 test = "real_mpv_bridge_lifecycle_over_json_ipc"

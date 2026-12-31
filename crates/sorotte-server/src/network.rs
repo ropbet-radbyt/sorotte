@@ -839,11 +839,12 @@ async fn handle_line_and_queue_peer_dispatch_after_commit(
     client_id: &str,
     inbound_line: &str,
     peer_ip: Option<&str>,
+    protected: bool,
     after_actor_commit: impl Future<Output = ()>,
 ) -> Result<OrderedClientDispatch, ServerActorError> {
     with_network_dispatch_order(&dispatch_context.dispatch_order, async {
         let (dispatch, session_exists) = runtime
-            .handle_line(client_id, inbound_line, peer_ip)
+            .handle_network_line(client_id, inbound_line, peer_ip, protected)
             .await?;
         after_actor_commit.await;
         dispatch_outbound_lines_to_clients(
@@ -871,6 +872,7 @@ async fn handle_line_and_queue_peer_dispatch(
     client_id: &str,
     inbound_line: &str,
     peer_ip: Option<&str>,
+    protected: bool,
 ) -> Result<OrderedClientDispatch, ServerActorError> {
     handle_line_and_queue_peer_dispatch_after_commit(
         runtime,
@@ -878,6 +880,7 @@ async fn handle_line_and_queue_peer_dispatch(
         client_id,
         inbound_line,
         peer_ip,
+        protected,
         std::future::ready(()),
     )
     .await
@@ -903,6 +906,7 @@ pub(crate) async fn handle_line_and_queue_peer_dispatch_after_commit_for_test(
         client_id,
         inbound_line,
         None,
+        false,
         after_actor_commit,
     )
     .await
@@ -1120,6 +1124,9 @@ async fn run_server_network_client_session_with_timeouts_until_shutdown(
                 if inbound_line.is_empty() {
                     continue;
                 }
+                let local_peer = peer_ip.as_deref()
+                    .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
+                    .is_some_and(|ip| ip.is_loopback());
                 let Some(handle_result) = run_until_shutdown(
                     &mut shutdown_rx,
                     handle_line_and_queue_peer_dispatch(
@@ -1128,6 +1135,7 @@ async fn run_server_network_client_session_with_timeouts_until_shutdown(
                         &client_id,
                         inbound_line,
                         peer_ip.as_deref(),
+                        transport.is_tls() || local_peer,
                     ),
                 )
                 .await

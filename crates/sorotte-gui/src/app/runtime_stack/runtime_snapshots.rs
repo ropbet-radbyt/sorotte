@@ -388,6 +388,8 @@ impl GuiClientSession {
         &mut self,
         state: &GuiRuntimeState,
     ) -> Option<MainWindowRuntimeSnapshot> {
+        #[cfg(windows)]
+        self.set_casting_enabled(state.settings.plugin_enablement.casting_enabled);
         let (room_position, room_position_sampled_at) = self.room_clock_position();
         let baseline_main_window =
             MainWindowShellState::from_stored_settings(&self.runtime_settings.settings);
@@ -396,6 +398,10 @@ impl GuiClientSession {
         let mut snapshot = MainWindowRuntimeSnapshot::from_shell_state(&state.playlist.main_window);
         snapshot.room_name = baseline_main_window.room_name.clone();
         snapshot.room_control_status = baseline_main_window.room_control_status.clone();
+        #[cfg(windows)]
+        {
+            snapshot.casting = self.cast_status();
+        }
         snapshot.shared_playlist_enabled =
             shared_playlist_server_supported && baseline_main_window.shared_playlist_enabled;
         snapshot.controlled_room_active = baseline_main_window.controlled_room_active;

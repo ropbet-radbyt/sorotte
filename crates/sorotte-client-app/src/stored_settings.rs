@@ -50,6 +50,7 @@ pub struct StoredClientSettings {
     pub stream_support_plugin_enabled: Option<bool>,
     pub media_matching_plugin_enabled: Option<bool>,
     pub plex_plugin_enabled: Option<bool>,
+    pub casting_plugin_enabled: Option<bool>,
     pub plex_sync_enabled: Option<bool>,
     pub plex_streaming_enabled: Option<bool>,
     pub plex_user_token: Option<SecretValue>,
@@ -292,6 +293,7 @@ impl fmt::Debug for StoredClientSettings {
                 &self.media_matching_plugin_enabled,
             )
             .field("plex_plugin_enabled", &self.plex_plugin_enabled)
+            .field("casting_plugin_enabled", &self.casting_plugin_enabled)
             .field("plex_sync_enabled", &self.plex_sync_enabled)
             .field("plex_streaming_enabled", &self.plex_streaming_enabled)
             .field("plex_user_token", &self.plex_user_token)
