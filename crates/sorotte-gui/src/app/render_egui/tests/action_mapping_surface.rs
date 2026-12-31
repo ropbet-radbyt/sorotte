@@ -7,6 +7,7 @@ fn casting_room_actions_follow_membership_and_plugin_preference() {
     state.main_window.room_name = "demo".into();
     let tree = state.main_window_widget_tree();
     assert!(!tree.find("main-window:cast").unwrap().enabled);
+    assert!(state.apply(GuiShellAction::AddMainWindowUser("Bob".into())));
     state.main_window.casting.supported = true;
     state.main_window.casting.presenter = Some("Bob".to_owned());
     let tree = state.main_window_widget_tree();
@@ -15,6 +16,12 @@ fn casting_room_actions_follow_membership_and_plugin_preference() {
     assert_eq!(watch.label, "Watch Bob");
     assert_eq!(
         GuiWidgetEguiRenderer::actions_for_button_node(&state, watch),
+        vec![GuiShellAction::RoomCasting { close: false }]
+    );
+    let live = tree.find("main-window:watch-stream").unwrap();
+    assert!(live.enabled);
+    assert_eq!(
+        GuiWidgetEguiRenderer::actions_for_button_node(&state, live),
         vec![GuiShellAction::RoomCasting { close: false }]
     );
     state.main_window.casting.panel_open = true;
@@ -26,16 +33,8 @@ fn casting_room_actions_follow_membership_and_plugin_preference() {
         GuiWidgetEguiRenderer::actions_for_button_node(&state, stop),
         vec![GuiShellAction::RoomCasting { close: true }]
     );
-    assert_eq!(tree.find("main-window:cast").unwrap().label, "Viewers");
-    state.main_window.casting.watch_requests = 2;
-    assert_eq!(
-        state
-            .main_window_widget_tree()
-            .find("main-window:cast")
-            .unwrap()
-            .label,
-        "Viewers (2)"
-    );
+    assert!(tree.find("main-window:cast").is_none());
+    assert!(!tree.find("main-window:watch-stream").unwrap().enabled);
     state.plugin_enablement.casting_enabled = false;
     assert!(
         state

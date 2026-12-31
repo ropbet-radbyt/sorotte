@@ -28,21 +28,11 @@ function Invoke-TestButton([int]$OwnerId, [string]$Name) {
     $control = Find-TestButton $OwnerId $Name
     $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
-if ($Title -eq 'viewer') {
-    Invoke-TestButton $PanelId 'Ask to watch'
-    exit
-}
 if ($Title -notmatch '^SorotteStress[0-9]+$') { throw 'Unexpected source title' }
-Invoke-TestButton $PanelId 'Choose window'
+Invoke-TestButton $PanelId 'Window with app audio'
 Start-Sleep -Milliseconds 1300
 $browser = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' AND ParentProcessId=$PanelId")
 if ($browser.Count -ne 1) { throw 'Expected a dedicated WebView2 browser' }
 $browserId = $browser[0].ProcessId
 Invoke-TestButton $browserId $Title
-$audio = Find-TestButton $browserId 'Also share app audio*'
-$toggle = $audio.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-if ($toggle.Current.ToggleState -eq 'Off') { $toggle.Toggle() }
-Start-Sleep -Milliseconds 300
-if ($toggle.Current.ToggleState -ne 'On') { throw 'Application audio unavailable' }
-Invoke-TestButton $browserId 'Share with Audio'
-Invoke-TestButton $PanelId 'Start sharing'
+Invoke-TestButton $browserId 'Share'

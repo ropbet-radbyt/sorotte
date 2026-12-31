@@ -28,6 +28,7 @@ fn request(runtime: &mut ServerRuntime, id: &str, op: Value) -> Value {
     let replies = runtime
         .handle_protocol_message_fanout(id, cast::message(op))
         .unwrap();
+    let replies: Vec<_> = replies.into_iter().filter(|r| matches!(&r.message, ProtocolMessage::Set(set) if set.set.extra.contains_key(cast::KEY))).collect();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].client_id, id);
     let ProtocolMessage::Set(set) = &replies[0].message else {
@@ -41,12 +42,12 @@ fn discovery_is_room_scoped_and_never_renews_a_cast_or_exposes_tickets() {
     let mut r = presenting();
     login(&mut r, "guest", "one");
     login(&mut r, "other", "two");
-    request(&mut r, "guest", json!({"op":"watch","id":1}));
+
     let original = r.casting.as_ref().unwrap().rooms["one"].presenter.heartbeat;
     for client in ["owner", "guest"] {
         assert_eq!(
             request(&mut r, client, json!({"op":"status"})),
-            json!({"room":"one","status":true,"presenter":"owner"})
+            json!({"room":"one","status":true,"id":1,"presenter":"owner"})
         );
     }
     assert_eq!(
@@ -65,13 +66,13 @@ fn discovery_is_room_scoped_and_never_renews_a_cast_or_exposes_tickets() {
 fn mixed_room_and_cast_commands_are_ignored_in_either_order() {
     let mut runtime = presenting();
     for line in [
-        r#"{"Set":{"sorotteCastV1":{"op":"leave","id":1},"room":{"name":"two"}}}"#,
-        r#"{"Set":{"room":{"name":"two"},"sorotteCastV1":{"op":"leave","id":1}}}"#,
+        r#"{"Set":{"sorotteCastV2":{"op":"leave","id":1},"room":{"name":"two"}}}"#,
+        r#"{"Set":{"room":{"name":"two"},"sorotteCastV2":{"op":"leave","id":1}}}"#,
     ] {
         assert!(runtime.handle_line("owner", line).unwrap().is_empty());
         assert_eq!(
             request(&mut runtime, "owner", json!({"op":"status"})),
-            json!({"room":"one","status":true,"presenter":"owner"})
+            json!({"room":"one","status":true,"id":1,"presenter":"owner"})
         );
     }
 }
@@ -88,9 +89,8 @@ fn presenting() -> ServerRuntime {
             id: 1,
             owner: "owner".into(),
             epoch,
+            starting: None,
             presenter: Participant {
-                ticket: 0,
-                approved: true,
                 heartbeat: Instant::now(),
                 link: None,
             },
@@ -126,41 +126,24 @@ fn casting_requires_opt_in_and_a_protected_authenticated_session() {
 }
 
 #[test]
-fn only_the_presenter_can_approve_a_specific_current_room_member() {
+fn only_current_room_members_can_join_the_live_cast() {
     let mut r = presenting();
     login(&mut r, "viewer", "one");
     login(&mut r, "other", "two");
-    let watch = json!({"op":"watch","id":1});
-    let join = json!({"op":"join","id":1,"offer":"bad"});
-    let poll = json!({"op":"poll"});
-    assert!(request(&mut r, "other", watch.clone())["error"].is_string());
+    for (user, id) in [("viewer", 2), ("other", 1), ("owner", 1)] {
+        let reply = request(&mut r, user, json!({"op":"join","id":id,"offer":"test"}));
+        assert!(reply["error"].is_string());
+    }
+    assert!(r.casting.as_ref().unwrap().last_offer.is_empty());
+    assert!(request(&mut r, "viewer", json!({"op":"watch","id":1}))["error"].is_string());
     assert!(
-        request(&mut r, "other", poll.clone())
-            .get("presenter")
-            .is_none()
+        request(
+            &mut r,
+            "viewer",
+            json!({"op":"decide","id":1,"ticket":2,"allow":true})
+        )["error"]
+            .is_string()
     );
-    let reply = request(&mut r, "viewer", watch.clone());
-    assert_eq!(reply["role"], "waiting");
-    assert!(reply.get("viewers").is_none());
-    assert_eq!(
-        request(&mut r, "viewer", join.clone())["error"],
-        "Presenter approval required."
-    );
-    let ticket = request(&mut r, "owner", poll.clone())["viewers"][0]["ticket"].clone();
-    let mut decide = json!({"op":"decide","id":1,"ticket":ticket,"allow":true});
-    assert!(request(&mut r, "viewer", decide.clone())["error"].is_string());
-    assert_eq!(
-        request(&mut r, "owner", decide.clone())["viewers"][0]["approved"],
-        true
-    );
-    assert_eq!(request(&mut r, "viewer", poll.clone())["role"], "approved");
-    decide["allow"] = json!(false);
-    request(&mut r, "owner", decide.clone());
-    assert!(request(&mut r, "viewer", join)["error"].is_string());
-    request(&mut r, "viewer", watch);
-    assert!(request(&mut r, "owner", decide)["error"].is_string());
-    r.handle_transport_disconnect_fanout("viewer").unwrap();
-    assert_eq!(request(&mut r, "owner", poll)["viewers"], json!([]));
 }
 
 #[test]
@@ -225,6 +208,34 @@ fn reject_invalid_start_before_submitting_media_work() {
     }
     r.room_playback_state_mut("one").paused = false;
     let start = json!({"op":"start","room":"one","offer":"test"});
-    assert!(request(&mut r, "owner", start)["error"].is_string());
-    assert!(r.casting.unwrap().last_offer.is_empty());
+    assert!(r.casting.as_ref().unwrap().last_offer.is_empty());
+    request(&mut r, "owner", start);
+    assert!(!r.room_playback_state("one").paused);
+    assert!(request(&mut r, "owner", json!({"op":"status"}))["presenter"].is_null());
+}
+
+#[test]
+fn pending_offer_cannot_override_a_newer_transport_or_playlist() {
+    for change_list in [true, false] {
+        let mut r = presenting();
+        let revision = r.cast_revision("one");
+        r.casting
+            .as_mut()
+            .unwrap()
+            .rooms
+            .get_mut("one")
+            .unwrap()
+            .starting = Some(revision);
+        r.room_playback_state_mut("one").paused = false;
+        r.prune_casts();
+        assert!(!r.casting.as_ref().unwrap().rooms.is_empty());
+        assert!(request(&mut r, "owner", json!({"op":"status"}))["presenter"].is_null());
+        if change_list {
+            r.room_playlists.entry("one".into()).or_default().epoch += 1;
+        } else {
+            r.advance_transport_authority_revision("one");
+        }
+        r.prune_casts();
+        assert!(r.casting.unwrap().rooms.is_empty());
+    }
 }

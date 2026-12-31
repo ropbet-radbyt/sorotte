@@ -4,7 +4,40 @@ const host = window.chrome.webview;
 const root = document.querySelector("main");
 const post = message => host.postMessage(message);
 let pixels, reader, attached = false, waiting = false, displayed = false;
-const panel = castPanel(root, request => post(JSON.stringify(request)), closePanel, () => post("hide"));
+let audioMessage;
+function windowAudio(track, failed) {
+    // Chromium labels captured HWNDs as window:<decimal handle>:<id>.
+    // Fail closed if this changes. Never guess by title or foreground window.
+    const match = /^window:(-?[0-9]+):[0-9]+$/.exec(track.label);
+    if (!match) throw Error("Cannot identify this window for audio. Try video only or a browser tab.");
+    const ctx = new AudioContext({ sampleRate: 48000 });
+    let closed = false;
+    const ready = (async () => {
+        await ctx.audioWorklet.addModule("./audio.js");
+        await ctx.resume();
+        if (closed) return;
+        const input = new AudioWorkletNode(ctx, "window-audio", { numberOfInputs: 0, outputChannelCount: [2] });
+        const output = ctx.createMediaStreamDestination();
+        input.connect(output);
+        return new Promise(resolve => {
+            audioMessage = chunk => {
+                if (chunk === "error") return failed();
+                if (chunk === "ready") return resolve(output.stream.getAudioTracks()[0]);
+                const data = Uint8Array.from(atob(chunk), c => c.charCodeAt(0));
+                input.port.postMessage(new Int16Array(data.buffer), [data.buffer]);
+            };
+            post("audio:" + match[1]);
+        });
+    })();
+    return { ready, stop() {
+        closed = true;
+        audioMessage = null;
+        post("audio:stop");
+        ctx.close();
+    } };
+}
+const panel = castPanel(root, request => post(JSON.stringify(request)), closePanel,
+    { watchId: window.watchCastId, windowAudio });
 const video = root.querySelector("video");
 
 function closePanel() {
@@ -54,19 +87,16 @@ host.addEventListener("sharedbufferreceived", event => {
 });
 new MutationObserver(update).observe(root, { attributes: true, attributeFilter: ["data-live", "data-role"] });
 video.addEventListener("loadeddata", update);
-let pending = "";
+
 host.addEventListener("message", event => {
+    if (event.data.startsWith("audio:")) return audioMessage?.(event.data.slice(6));
     const message = JSON.parse(event.data);
     if (message.mpvVolume !== undefined) {
         waiting = false;
         if (root.dataset.role === "viewer") video.volume = message.mpvVolume;
-        if (!displayed && !pending) post("hide");
+        if (!displayed) post("hide");
         displayed = true;
         return;
     }
-    const tickets = (message.viewers || []).filter(v => !v.approved).map(v => v.ticket).join(",");
-    if (attached && tickets && pending !== tickets) post("show");
-    if (displayed && pending && !tickets && message.role === "presenter") post("hide");
-    pending = tickets;
     panel.receive(message);
 });

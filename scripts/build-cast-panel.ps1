@@ -36,8 +36,8 @@ Copy-Item "$Sdk\LICENSE.txt","$Sdk\NOTICE.txt" $dest
 Copy-Item "$Sdk\lib\net462\Microsoft.Web.WebView2.Core.dll" $dest
 Copy-Item "$Sdk\lib\net462\Microsoft.Web.WebView2.WinForms.dll" $dest
 Copy-Item "$Sdk\runtimes\win-x64\native\WebView2Loader.dll" $dest
-Copy-Item "$source\index.html","$source\host.css","$source\host.js","$shared\cast.css","$shared\cast.js" "$dest\ui"
+Copy-Item "$source\index.html","$source\host.css","$source\host.js","$source\audio.js","$shared\cast.css","$shared\cast.js" "$dest\ui"
 & $compiler /nologo /t:winexe /platform:x64 "/out:$dest\SorotteCast.exe" `
     "/r:$dest\Microsoft.Web.WebView2.Core.dll" "/r:$dest\Microsoft.Web.WebView2.WinForms.dll" `
-    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "$source\Host.cs" "$source\MpvSurface.cs"
+    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "$source\Host.cs" "$source\WindowAudio.cs" "$source\MpvSurface.cs"
 if ($LASTEXITCODE -ne 0) { throw "WebView2 helper build failed" }

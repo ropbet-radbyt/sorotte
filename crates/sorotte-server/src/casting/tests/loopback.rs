@@ -151,18 +151,10 @@ impl Endpoint {
 }
 
 #[test]
-fn approved_viewer_receives_audio_and_video_through_the_room_relay() {
+fn room_member_receives_audio_and_video_through_the_room_relay() {
     let mut runtime = enabled();
     login(&mut runtime, "viewer", "one");
     let mut publisher = Endpoint::negotiate(&mut runtime, "owner", true);
-    request(&mut runtime, "viewer", json!({"op":"watch","id":1}));
-    let poll = request(&mut runtime, "owner", json!({"op":"poll"}));
-    let ticket = poll["viewers"][0]["ticket"].clone();
-    request(
-        &mut runtime,
-        "owner",
-        json!({"op":"decide","id":1,"ticket":ticket,"allow":true}),
-    );
     let mut viewer = Endpoint::negotiate(&mut runtime, "viewer", false);
     let start = Instant::now();
     let mut next = start;
@@ -185,12 +177,42 @@ fn approved_viewer_receives_audio_and_video_through_the_room_relay() {
         );
         thread::sleep(Duration::from_millis(2));
     }
-    request(
-        &mut runtime,
-        "owner",
-        json!({"op":"decide","id":1,"ticket":ticket,"allow":false}),
-    );
+    request(&mut runtime, "viewer", json!({"op":"leave","id":1}));
     assert!(request(&mut runtime, "viewer", json!({"op":"poll"}))["role"].is_null());
     request(&mut runtime, "owner", json!({"op":"leave","id":1}));
     assert!(runtime.casting.unwrap().rooms.is_empty());
+}
+
+#[test]
+fn accepted_offer_pauses_the_current_clock_and_preserves_selection_until_explicit_resume() {
+    for paused in [true, false] {
+        let mut r = enabled();
+        login(&mut r, "viewer", "one");
+        login(&mut r, "outsider", "two");
+        r.set_time_now_override_seconds(Some(100.0));
+        let list = r.room_playlists.entry("one".into()).or_default();
+        list.files = vec!["A".into(), "B".into()];
+        list.index = Some(1);
+        list.epoch = 7;
+        let before = list.clone();
+        let clock = r.room_playback_state_mut("one");
+        clock.updated_at_seconds = 95.0;
+        clock.position = 41.0;
+        clock.paused = paused;
+        let expected = if paused { 41.0 } else { 46.0 };
+        let _publisher = Endpoint::negotiate(&mut r, "owner", true);
+        assert!(r.room_playback_state("one").paused);
+        assert_eq!(r.room_playback_state("one").position, expected);
+        assert!(r.room_playlists["one"] == before);
+        assert_eq!(
+            request(&mut r, "viewer", json!({"op":"status"}))["presenter"],
+            "owner"
+        );
+        assert!(request(&mut r, "outsider", json!({"op":"status"}))["presenter"].is_null());
+        r.set_time_now_override_seconds(Some(112.0));
+        request(&mut r, "owner", json!({"op":"leave","id":1}));
+        assert!(r.room_playlists["one"] == before);
+        assert_eq!(r.room_playback_state_at("one", 112.0).position, expected);
+        assert!(r.room_playback_state("one").paused);
+    }
 }

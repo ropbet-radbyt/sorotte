@@ -18,7 +18,7 @@ pub(super) struct Casting {
     last_status: Option<Instant>,
     presenter: Option<String>,
     role: Option<String>,
-    watch_requests: usize,
+    stream_id: Option<u64>,
     pending_leave: Option<u64>,
     panel: Option<Panel>,
 }
@@ -71,7 +71,6 @@ impl GuiClientSession {
             presenter: self.casting.presenter.clone(),
             role: self.casting.role.clone(),
             panel_open: self.casting.panel.is_some(),
-            watch_requests: self.casting.watch_requests,
         }
     }
 
@@ -95,7 +94,7 @@ impl GuiClientSession {
                 .try_send("show".into())
                 .map_err(|_| "Casting controls are unavailable.".to_owned());
         }
-        self.casting.panel = Some(Panel::launch(ipc_path).map_err(|e| {
+        self.casting.panel = Some(Panel::launch(ipc_path, self.casting.stream_id).map_err(|e| {
             format!(
                 "Could not open the WebView2 casting helper. Check the casting installation. {e}"
             )
@@ -105,11 +104,16 @@ impl GuiClientSession {
 }
 
 impl Panel {
-    fn launch(ipc_path: &str) -> std::io::Result<Self> {
+    fn launch(ipc_path: &str, watch_id: Option<u64>) -> std::io::Result<Self> {
         let file = std::env::current_exe()?
             .with_file_name("casting")
             .join("SorotteCast.exe");
-        Self::spawn(Command::new(file), ipc_path)
+        let mut command = Command::new(file);
+        command.env_remove("SOROTTE_CAST_WATCH");
+        if let Some(id) = watch_id {
+            command.env("SOROTTE_CAST_WATCH", id.to_string());
+        }
+        Self::spawn(command, ipc_path)
     }
 
     fn spawn(mut command: Command, ipc_path: &str) -> std::io::Result<Self> {
@@ -174,7 +178,7 @@ impl Casting {
         self.last_status = None;
         self.presenter = None;
         self.role = None;
-        self.watch_requests = 0;
+        self.stream_id = None;
         self.panel = None;
     }
     pub(super) fn disconnect(&mut self) {
@@ -207,6 +211,7 @@ impl Casting {
         }
         if !self.disabled {
             self.presenter = reply["presenter"].as_str().map(str::to_owned);
+            self.stream_id = reply["id"].as_u64();
         }
         if discovery {
             return true;
@@ -216,14 +221,6 @@ impl Casting {
         }
         if let Some(panel) = self.panel.as_mut() {
             self.role = reply["role"].as_str().map(str::to_owned);
-            self.watch_requests = 0;
-            if let Some(viewers) = reply["viewers"].as_array() {
-                for viewer in viewers {
-                    if viewer["approved"] == false {
-                        self.watch_requests += 1;
-                    }
-                }
-            }
             panel.was_active |= matches!(self.role.as_deref(), Some("presenter" | "viewer"));
             panel.membership = reply["role"].as_str().and_then(|_| reply["id"].as_u64());
             if panel.outgoing.try_send(reply.to_string()).is_err() {
@@ -281,7 +278,7 @@ mod process_fault_tests {
         let mut session = GuiClientSession::new("alice", "one");
         assert!(session.open_casting("").is_err());
         session.deliver_outbound_protocol_lines().unwrap();
-        session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV1":true}}}"#).unwrap();
+        session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV2":true}}}"#).unwrap();
         session
     }
 
@@ -316,12 +313,11 @@ mod process_fault_tests {
     #[test]
     fn panel_exit_leaves_once_without_forwarding_malformed_input() {
         let mut session = with_panel();
-        session.apply_message_json(r#"{"Set":{"sorotteCastV1":{"room":"one","role":"presenter","id":9,"viewers":[{"approved":false},{"approved":true}]}}}"#).unwrap();
+        session.apply_message_json(r#"{"Set":{"sorotteCastV2":{"room":"one","role":"presenter","id":9,"viewerCount":2}}}"#).unwrap();
         let status = session.cast_status();
         assert_eq!(status.role.as_deref(), Some("presenter"));
-        assert_eq!(status.watch_requests, 1);
         let tree = header(&mut session).main_window_widget_tree();
-        assert_eq!(tree.find("main-window:cast").unwrap().label, "Viewers (1)");
+        assert!(tree.find("main-window:cast").is_none());
         assert_eq!(
             tree.find("main-window:cast-stop").unwrap().label,
             "Stop sharing"
@@ -350,7 +346,7 @@ mod process_fault_tests {
         assert!(!session.cast_status().panel_open);
         session
             .apply_message_json(
-                r#"{"Set":{"sorotteCastV1":{"room":"one","role":"viewer","id":7}}}"#,
+                r#"{"Set":{"sorotteCastV2":{"room":"one","role":"viewer","id":7}}}"#,
             )
             .unwrap();
         assert_eq!(
@@ -360,7 +356,7 @@ mod process_fault_tests {
         let mut session = with_panel();
         session
             .apply_message_json(
-                r#"{"Set":{"sorotteCastV1":{"room":"one","role":"viewer","id":8}}}"#,
+                r#"{"Set":{"sorotteCastV2":{"room":"one","role":"viewer","id":8}}}"#,
             )
             .unwrap();
         let tree = header(&mut session).main_window_widget_tree();
@@ -415,7 +411,7 @@ mod process_fault_tests {
     fn casting_discovery_uses_the_room_session_without_joining_and_stops_when_disabled() {
         let mut session = GuiClientSession::new("alice", "one");
         session.deliver_outbound_protocol_lines().unwrap();
-        session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV1":true}}}"#).unwrap();
+        session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV2":true}}}"#).unwrap();
         assert!(
             session
                 .deliver_outbound_protocol_lines()
@@ -431,13 +427,13 @@ mod process_fault_tests {
         );
         session
             .apply_message_json(
-                r#"{"Set":{"sorotteCastV1":{"room":"other","status":true,"presenter":"other"}}}"#,
+                r#"{"Set":{"sorotteCastV2":{"room":"other","status":true,"presenter":"other"}}}"#,
             )
             .unwrap();
         assert_eq!(session.cast_status().presenter, None);
         session
             .apply_message_json(
-                r#"{"Set":{"sorotteCastV1":{"room":"one","status":true,"presenter":"bob"}}}"#,
+                r#"{"Set":{"sorotteCastV2":{"room":"one","status":true,"presenter":"bob"}}}"#,
             )
             .unwrap();
         assert_eq!(session.cast_status().presenter.as_deref(), Some("bob"));
@@ -466,7 +462,7 @@ fn casting_panel_uses_the_existing_session_and_stops_on_room_switch() {
     let mut session = GuiClientSession::new("alice", "one");
     assert!(session.open_casting("").is_err());
     session.deliver_outbound_protocol_lines().unwrap();
-    session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV1":true}}}"#).unwrap();
+    session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV2":true}}}"#).unwrap();
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/debug/casting/SorotteCast.exe");
     session.casting.panel = Some(Panel::spawn(Command::new(file), "").unwrap());
@@ -487,8 +483,8 @@ fn casting_panel_uses_the_existing_session_and_stops_on_room_switch() {
             }
             thread::sleep(Duration::from_millis(30));
         }
-        session.apply_message_json(r#"{"Set":{"sorotteCastV1":{"room":"one","paused":true,"canPresent":true,"role":"waiting","id":7,"presenter":"bob"}}}"#).unwrap();
-        assert_eq!(session.casting.panel.as_ref().unwrap().membership, Some(7));
+        session.apply_message_json(r#"{"Set":{"sorotteCastV2":{"room":"one","paused":true,"canPresent":true,"id":7,"presenter":"bob"}}}"#).unwrap();
+        assert_eq!(session.casting.panel.as_ref().unwrap().membership, None);
     }
     session.set_room("two".into()).unwrap();
     assert!(session.casting.panel.is_none());

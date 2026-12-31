@@ -46,6 +46,8 @@ class ReleaseDependencyInventoryTests(unittest.TestCase):
 
     def test_gui_casting_requires_complete_helper_and_assets_from_0_2_28(self) -> None:
         self.assertFalse(gui.artifact.CAST_PAYLOADS & gui.artifact.payloads_for_version("0.2.27"))
+        self.assertNotIn("casting/ui/audio.js", gui.artifact.payloads_for_version("0.2.28"))
+        self.assertIn("casting/ui/audio.js", gui.artifact.payloads_for_version("0.2.29"))
         for missing in (None, "casting/SorotteCast.exe", "casting/ui/cast.js", "casting/WebView2Loader.dll"):
             with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp, mock.patch.object(gui, "VERSION", "0.2.28"):
                 builder = gui.GuiArtifactBuilder(pathlib.Path(tmp))

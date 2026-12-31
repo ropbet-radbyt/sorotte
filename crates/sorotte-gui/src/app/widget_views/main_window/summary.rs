@@ -586,6 +586,15 @@ impl SorotteGuiShellAppState {
                         ),
                     ],
                 )];
+                #[cfg(windows)]
+                if self.plugin_enablement.casting_enabled && self.main_window.casting.supported
+                    && self.main_window.casting.presenter.as_ref() == Some(&user.username)
+                {
+                    user_children.push(GuiWidgetNode::leaf(
+                        "main-window:watch-stream", format!("Watch {} in mpv", user.username),
+                        GuiWidgetKind::Button, None, !self.main_window.casting.panel_open && can_edit_room, false,
+                    ).with_tooltip("Live in this room"));
+                }
                 if user.is_self {
                     user_children.push(ready_button.clone());
                 }
@@ -689,33 +698,9 @@ impl SorotteGuiShellAppState {
             #[cfg(windows)]
             if self.plugin_enablement.casting_enabled {
                 let cast = &self.main_window.casting;
-                if cast.role.as_deref() == Some("presenter") {
-                    header_actions.children.insert(
-                        1,
-                        GuiWidgetNode::leaf(
-                            "main-window:cast",
-                            if cast.watch_requests == 0 {
-                                "Viewers".to_owned()
-                            } else {
-                                format!("Viewers ({})", cast.watch_requests)
-                            },
-                            GuiWidgetKind::Button,
-                            None,
-                            true,
-                            false,
-                        )
-                        .with_tooltip("Review watch requests and remove viewers."),
-                    );
-                }
                 let (label, hint) = match cast.role.as_deref() {
                     Some("presenter") => ("Stop sharing".to_owned(), "End sharing for everyone."),
-                    Some("viewer" | "approved") => {
-                        ("Leave cast".to_owned(), "Stop watching in mpv.")
-                    }
-                    Some("waiting") => (
-                        "Cancel request".to_owned(),
-                        "Withdraw your request to watch.",
-                    ),
+                    Some("viewer") => ("Leave cast".to_owned(), "Stop watching in mpv."),
                     _ if cast.panel_open => ("Close cast".to_owned(), "Close casting controls."),
                     _ if !cast.supported => (
                         "Cast".to_owned(),
@@ -724,12 +709,9 @@ impl SorotteGuiShellAppState {
                     _ => match &cast.presenter {
                         Some(name) => (
                             format!("Watch {}", name.chars().take(14).collect::<String>()),
-                            "Request access to the live cast in mpv.",
+                            "Watch the live cast in mpv.",
                         ),
-                        None => (
-                            "Cast".to_owned(),
-                            "Share a window. Pause room playback before starting.",
-                        ),
+                        None => ("Cast".to_owned(), "Share a window and pause room playback."),
                     },
                 };
                 header_actions.children.insert(

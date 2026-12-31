@@ -1,6 +1,6 @@
 # Experimental room casting
 
-A presenter can share a window with individual room members. Sorotte handles signaling over the existing login and runs an in-process str0m relay. No separate media service, reverse proxy or account is required for a local trial. The Casting plugin is enabled by default in the Windows and web clients. A server needs a media endpoint. Local previews configure one automatically.
+A presenter can share a window with the whole room. Sorotte handles signaling over the existing login and runs an in-process str0m relay. No separate media service, reverse proxy or account is required for a local trial. The Casting plugin is enabled by default in the Windows and web clients. A server needs a media endpoint. Local previews configure one automatically.
 
 ## Try it on one Windows machine
 
@@ -24,10 +24,12 @@ Connect to the preview server at `127.0.0.1:8999`. Keep the entire `casting` dir
 
 ## Share or watch
 
-1. Pause room playback and use **Cast** in the room header. On Windows it sits between **Change Room** and **Disconnect**. The `/cast` chat shortcut also works. Windows participants need an attached mpv player with a visible window. In a controlled room only controllers can present.
-2. Click **Choose window**. Select a window or browser tab. Enable application audio in the picker if available. Review the private preview and its audio indicator, then choose **Start sharing**. The preview is muted. The panel never requests the microphone.
-3. Other room members see **Watch** in the header within a few seconds. Choose **Ask to watch**. The presenter can allow, decline or remove each viewer. Use **Viewers** on Windows or **Manage viewers** on the web to reopen these controls. **Back to room** leaves the connection running. In the browser use the video controls for sound and fullscreen.
-4. Choose **Stop sharing** to end the cast for everyone. Viewers can **Leave cast** independently. Closing the Windows control window or pressing Escape in the web dialog ends your participation. Switching rooms or losing the presenter connection ends the share. Reconnecting requires a new share and new approvals.
+1. Use **Cast** in the room header. On Windows it sits between **Change Room** and **Disconnect**. The `/cast` chat shortcut also works. Windows participants need an attached mpv player with a visible window. Only controllers can present in controlled rooms.
+2. Choose **Window with app audio** or **Choose without audio** on Windows. In the web client choose a tab or window, then enable the desired audio in the browser picker. **Selecting the source starts sharing immediately.** Anyone in the room can watch, including people who join later. Use a private room if necessary.
+3. Click the **Live** icon beside the presenter in the participant list or **Watch** in the room header. Both participants see the video in their normal player. The presenter sees a muted local copy. Browser viewers can use the video controls for sound and fullscreen.
+4. **Leave cast** returns a viewer to the paused playlist. **Stop sharing** ends the stream for everyone. Switching rooms or disconnecting ends participation. Resuming playback or changing the shared playlist ends the stream for the room.
+
+Windows application audio uses process loopback for the selected window owner and its child processes. This avoids following reused parent process IDs. If the window identifier is unavailable or Windows cannot activate loopback, sharing with audio fails explicitly. Try video only or select the media tab with tab audio in Sorotte web. The web client uses the browser's own capture support. If a window picker stalls, close and reopen Cast and try **Choose tab**. Sorotte never requests the microphone.
 
 A cast never enters the playlist. Starting leaves the selected item and playhead in place. Stopping leaves the room paused. Resuming playback or changing the shared playlist revision ends the cast and lets the room action proceed.
 
@@ -35,17 +37,17 @@ To turn casting off, use **Plugins → Casting** on Windows or **Settings → Pl
 
 ### Attached mpv on Windows
 
-The picker and private preview are in a small WebView2 control window. Once connected, both participants see live video in their attached mpv window. The controls hide after the first frame, return for incoming watch requests and hide again once you have answered them. **Viewers** shows how many requests are waiting. The presenter sees the muted local source, which confirms capture but cannot confirm what a particular viewer received. Choose a different source window from the mpv window displaying your cast to avoid visual feedback.
+The WebView2 control window hides after the first frame reaches mpv. Choose a different source from the mpv window displaying the cast to avoid visual feedback. The local monitor confirms capture, not reception at another device.
 
 WebView2 decodes viewer media and plays sound, following mpv's mute and volume up to 100%. Sorotte sends video frames through a shared buffer and reuses a temporary BGRA frame file in the Windows user temp directory. Windows deletes it when the helper exits. The player renders [mpv overlays](https://mpv.io/manual/stable/#command-interface-overlay-add) 60 and 61 over the paused video. Avoid other scripts that use those IDs. No cast URL or media item is loaded in mpv.
 
-**Audio may include other windows of the selected application.** Close unrelated windows or keep audio off when that matters. The picker and operating system determine what audio is available. Minimized windows can freeze the picture while sound continues. Keep the source visible. Display names are room identities, so check who joined before approving them.
+**Audio may include other windows of the selected application.** Close unrelated windows or keep audio off when that matters. The picker and operating system determine what audio is available. Minimized windows can freeze the picture while sound continues. Keep the source visible. Check who is in your room before sharing.
 
 ## Server operation
 
 When every TCP listener is loopback-only, `sorotte-server` defaults to an ephemeral UDP port on loopback. Use `SOROTTE_CAST_BIND=off` to disable it. For other servers set `SOROTTE_CAST_BIND` explicitly to an IP and UDP port. A remote trial requires a reachable UDP socket and TLS on the existing room connection. When binding a wildcard address or forwarding a port, set `SOROTTE_CAST_ADVERTISE` to a concrete reachable IP and port of the same address family. The single advertised candidate must work for every participant. There is no TURN or TCP media fallback. A web deployment still follows the HTTPS and upstream TLS requirements in the web guide.
 
-The room server advertises `Hello.features.sorotteCastV1` only on TLS or loopback. The panel sends private `Set.sorotteCastV1` commands on that connection. An idle client checks for the presenter every three seconds. An open panel polls once per second. The server checks membership, presenter authority in controlled rooms, playback state and per-viewer tickets. It allows one presenter per room, four active rooms per server and six viewers including pending requests per room. Participants expire after about 15 seconds without signaling. Capture and viewer state are ephemeral. Closing or disconnecting revokes the media link. No second room identity is created.
+The room server advertises `Hello.features.sorotteCastV2` only on TLS or loopback. The panel sends private `Set.sorotteCastV2` commands on that connection. An idle client checks for the presenter every three seconds. An open panel polls once per second. The server checks membership, presenter authority in controlled rooms, playback state and the active cast ID. It allows one presenter per room, four active rooms per server and six concurrent viewers per room. Participants expire after about 15 seconds without signaling. Capture and viewer state are ephemeral. Closing or disconnecting revokes the media link. No second room identity is created. Both clients and the server need 0.2.29 or newer to cast. The previous approval-based protocol is no longer advertised.
 
 Media uses independent encrypted WebRTC connections to the server. **The server can access the media.** It forwards encoded frames without transcoding or recording. Keep the relay on a trusted network for initial evaluation.
 
@@ -70,7 +72,7 @@ cargo test --locked -p sorotte-server --lib casting
 cargo test --locked -p sorotte-gui --lib casting_panel_uses -- --ignored
 ```
 
-The browser smoke uses two independent browser processes and generated video and stereo tones. It checks the saved plugin toggle, discovery, minimizing and reopening controls, the approval gate, decoded frames, channel separation, removal, capture shutdown, video-only sharing and presenter disconnect. The ignored Windows test opens the installed debug helper, exchanges room messages and checks room-switch cleanup. It does not operate the picker. For a manual desktop check, pause a local clip in mpv and note the position. Share a different generated test window with application audio and approve the browser viewer. Resize mpv, verify both endpoints show motion, then use **Stop sharing**. Check that the same clip is still paused at the original position. Reverse the roles and use **Leave cast** to check that the browser can continue presenting.
+The browser smoke uses two independent browser processes and generated video and stereo tones. It checks the saved plugin toggle, discovery, direct roster joining, stalled capture recovery, decoded frames, channel separation, viewer departure, capture shutdown, video-only sharing and presenter disconnect. Set `SOROTTE_CAST_TEST_CLIP` to a local generated video lasting at least 30 seconds to test automatic pause and playback restoration in both browsers. The ignored Windows test opens the installed debug helper, exchanges room messages and checks room-switch cleanup. It does not operate the picker. For a manual desktop check, pause a local clip in mpv and note the position. Share a different generated test window with application audio and join from the browser viewer. Resize mpv, verify both endpoints show motion, then use **Stop sharing**. Check that the same clip is still paused at the original position. Reverse the roles and use **Leave cast** to check that the browser can continue presenting.
 
 ### Attached mpv performance comparison
 
@@ -85,7 +87,7 @@ node scripts/cast-mpv-stress/run.cjs --rotate
 
 Each trial prints a directory under `target/mpv-stress-*`. Pass the four completed directory paths in order to `python scripts/cast-mpv-stress/report.py` to generate `target/mpv-comparison.html` and per-run summaries. Replay an individual network check with `node scripts/cast-stress.cjs <directory>/report.json`. The directories also contain test-only WebView2 profiles, copies of the helper, test pattern screenshots and counter logs. Share the generated report instead of the profiles.
 
-Each participant has a separate WebView2 process tree, a TCP session and a paused 640×360 mpv player. The presenter captures a 1280×720, 30 fps test window using the system picker. UI Automation asks to watch. A local test adapter approves the six generated users, routes each viewer through its own shaped UDP path and collects telemetry from a private copy of the panel. Baseline trials display the video in WebView2 with mpv idle on the same clip. The attached trials enable the real shared-buffer and mpv overlay code. Audio playout is muted in the test browsers. The harness checks decoded audio progress, selected ICE routes, exact quality switches, mpv acknowledgements, player screenshots and paused positions.
+Each participant has a separate WebView2 process tree, a TCP session and a paused 640×360 mpv player. The presenter captures a 1280×720, 30 fps test window using the system picker. Six generated users join directly. A local test adapter routes each viewer through its own shaped UDP path and collects telemetry from a private copy of the panel. Baseline trials display the video in WebView2 with mpv idle on the same clip. The attached trials enable the real shared-buffer and mpv overlay code. Audio playout is muted in the test browsers. The harness checks decoded audio progress, selected ICE routes, exact quality switches, mpv acknowledgements, player screenshots and paused positions.
 
 Process measurements include the helper, WebView2 children and the test player. They exclude the Sorotte shell, pattern generator, relay and network shapers. CPU seconds per elapsed second represent logical cores. Private bytes measure committed process memory. The Windows GPU engine counters measure accumulated engine time and can overlap. The overlay timer starts at frame copy and ends when the helper reports mpv's acknowledgement. It excludes display scanout. Windows process writes include cache traffic. The optional physical write counter covers the entire machine.
 
@@ -114,7 +116,7 @@ node scripts/cast-stress.cjs --six
 node scripts/cast-stress.cjs --six --rotate
 ```
 
-The default run uses a generated moving canvas, two audio tones and four independent browser viewers. Use `--dense` for a more demanding canvas. For a real WebView2 source run `node scripts/cast-stress.cjs --desktop`, optionally with `--rotate`. Join the printed loopback address and room in the Windows client. Share a moving 1280×720 window with application audio and approve all six test viewers within two minutes. Keep the source visible until the run completes.
+The default run uses a generated moving canvas, two audio tones and four independent browser viewers. Use `--dense` for a more demanding canvas. For a real WebView2 source run `node scripts/cast-stress.cjs --desktop`, optionally with `--rotate`. Join the printed loopback address and room in the Windows client. Share a moving 1280×720 window with application audio within two minutes. Keep the source visible until the run completes.
 
 The separate `--audio` comparison uses two viewers with the same generated source. One offers RED and the other offers plain Opus. Both get 6% random packet loss and 30 ms of additional round-trip delay for about 15 seconds. The test checks decoded stereo separation, verifies redundant packets on only the RED path and reports lost packets and concealed audio for both. Loss applies per datagram, so audio loss counts can differ.
 

@@ -67,7 +67,7 @@ function observe({ port, serverPort }) {
     };
 }
 
-async function sample(selector = "#castDialog video") {
+async function sample(selector = "#castSurface video") {
     const pc = window.receiver;
     const video = document.querySelector(selector);
     if (!pc) return {};
@@ -176,6 +176,7 @@ async function setup(count) {
         const page = await join(url, "Viewer" + String.fromCharCode(65 + i));
         const path = await link(serverPort, 500 + i);
         await page.evaluate(observe, { port: path.port, serverPort });
+        await page.locator("#castSurface").getByRole("button",{name:"Close", exact:true}).click();
         viewers.push(page);
     }
     return { url, tcp, viewers };
@@ -229,7 +230,7 @@ async function run() {
     if (desktop) {
         console.log("Join room Casting at 127.0.0.1:" + tcp + " with the Windows client.");
         console.log("Share a 1280x720 moving window with audio via /cast and allow ViewerA through ViewerF.");
-        await Promise.all(viewers.map(p => p.getByText("Ask to watch").click({ timeout: 120000 })));
+        await Promise.all(viewers.map(p => p.locator("#castManage").click({ timeout: 120000 })));
         await Promise.all(viewers.map(p => p.getByText("Leave cast").waitFor({ timeout: 120000 })));
         await ready(viewers);
         verify(await measure(viewers, file));
@@ -241,19 +242,15 @@ async function run() {
     await sender.evaluate(synthetic);
     const click = (page, name) => page.getByRole("button", { name, exact: true }).click();
     await click(sender, "Choose window");
-    await click(sender, "Start sharing");
-    for (const page of viewers) {
-        await click(page, "Ask to watch");
-        await click(sender, "Allow");
-    }
+    for (const page of viewers) await page.click("#castManage");
     await ready(viewers);
     if (audio) {
         await compareAudio(viewers);
-        await click(sender, "Stop sharing");
+        await sender.click("#castStop");
         return;
     }
     const report = await measure(viewers, file);
-    await click(sender, "Stop sharing");
+    await sender.click("#castStop");
     verify(report);
 }
 module.exports = { setup, ready, measure, finish, phases, socket, link, sample, verify };
