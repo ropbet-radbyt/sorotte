@@ -1,5 +1,58 @@
 use super::*;
 
+#[test]
+fn live_button_follows_the_presenter_in_the_visible_room_at_both_widths() {
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&StoredClientSettings {
+        username: Some("Viewer".to_owned()),
+        room: Some("Room".to_owned()),
+        ..StoredClientSettings::default()
+    });
+    assert!(state.apply(GuiShellAction::AddMainWindowUser("Presenter".into())));
+    state.main_window.casting.presenter = Some("Presenter".into());
+    let id = "main-window:watch-stream";
+    assert!(state.main_window_widget_tree().find(id).is_none());
+    state.main_window.casting.supported = true;
+    let tree = state.main_window_widget_tree();
+    let panel = tree.find("main-window:connection").unwrap();
+    let people = panel.find("main-window:participants").unwrap();
+    let rows: Vec<_> = people
+        .children
+        .iter()
+        .filter(|row| row.find(id).is_some())
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, "Presenter");
+    for width in [360.0, 1280.0] {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut renderer = GuiWidgetEguiRenderer::default();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| renderer.render_combined_room_panel(ui, panel, &state),
+        );
+        output.textures_delta.clear();
+        let update = output.platform_output.accesskit_update.unwrap();
+        let live = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| (n.author_id() == Some(id)).then_some(n))
+            .unwrap();
+        assert_eq!(
+            live.description(),
+            Some("Presenter is streaming in this room")
+        );
+        assert!(!live.is_disabled());
+    }
+    state.main_window.room_name = "Other".into();
+    assert!(state.main_window_widget_tree().find(id).is_none());
+}
+
 #[cfg(windows)]
 #[test]
 fn casting_room_actions_follow_membership_and_plugin_preference() {

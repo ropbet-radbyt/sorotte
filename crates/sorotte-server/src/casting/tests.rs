@@ -218,6 +218,7 @@ fn reject_invalid_start_before_submitting_media_work() {
 fn pending_offer_cannot_override_a_newer_transport_or_playlist() {
     for change_list in [true, false] {
         let mut r = presenting();
+        login(&mut r, "guest", "one");
         let revision = r.cast_revision("one");
         r.casting
             .as_mut()
@@ -230,6 +231,10 @@ fn pending_offer_cannot_override_a_newer_transport_or_playlist() {
         r.prune_casts();
         assert!(!r.casting.as_ref().unwrap().rooms.is_empty());
         assert!(request(&mut r, "owner", json!({"op":"status"}))["presenter"].is_null());
+        let join = request(&mut r, "guest", json!({"op":"join","id":1,"offer":"early"}));
+        assert_eq!(join["error"], "This share has not started yet.");
+        assert!(join["presenter"].is_null());
+        assert!(r.casting.as_ref().unwrap().last_offer.is_empty());
         if change_list {
             r.room_playlists.entry("one".into()).or_default().epoch += 1;
         } else {

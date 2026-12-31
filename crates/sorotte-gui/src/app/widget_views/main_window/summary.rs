@@ -586,14 +586,14 @@ impl SorotteGuiShellAppState {
                         ),
                     ],
                 )];
-                #[cfg(windows)]
+                // The runtime advertises support only on compatible clients and servers.
                 if self.plugin_enablement.casting_enabled && self.main_window.casting.supported
                     && self.main_window.casting.presenter.as_ref() == Some(&user.username)
                 {
                     user_children.push(GuiWidgetNode::leaf(
                         "main-window:watch-stream", format!("Watch {} in mpv", user.username),
                         GuiWidgetKind::Button, None, !self.main_window.casting.panel_open && can_edit_room, false,
-                    ).with_tooltip("Live in this room"));
+                    ).with_tooltip(format!("{} is streaming in this room", user.username)));
                 }
                 if user.is_self {
                     user_children.push(ready_button.clone());
