@@ -145,13 +145,16 @@ async function run() {
         await sender.getByLabel("Resolution").selectOption("1080");
         await sender.getByLabel("Frame rate").selectOption("60");
         await sender.getByRole("button", {name:"Choose window", exact:true}).click();
-        await sender.locator("#castStop").waitFor();
+        await sender.locator("#castSurface[data-live=yes]").waitFor();
         const viewer = await endpoint("V",1,tcp,port);
         for (let n = 0; n < 40; n++) {
             await sleep(500);
             if (viewer.active() && (await viewer.evaluate()).drawHeight === 1080) break;
         }
+        if (!viewer.active()) throw Error("Desktop viewer did not join the live cast");
         const a = await viewer.evaluate();
+        if (a.state !== "connected" || a.drawHeight !== 1080)
+            throw Error("Expected a connected 1080p viewer, got " + a.state + " at " + a.drawHeight + "p");
         const since = performance.now();
         await sleep(8000);
         const b = await viewer.evaluate();

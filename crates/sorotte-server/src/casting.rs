@@ -248,7 +248,7 @@ impl Service {
         &mut self,
         request: Request,
         client: &str,
-        room: &str,
+        current_room: &str,
         can_present: bool,
         revision: u64,
         epoch: u64,
@@ -258,23 +258,23 @@ impl Service {
             Request::Status | Request::Poll => return Ok(()),
             // Closing a peer may reach the media thread before its Leave arrives.
             Request::Leave { id } => {
-                if self.rooms.get(room).is_none_or(|c| c.id != id) {
+                if self.rooms.get(current_room).is_none_or(|c| c.id != id) {
                     return Ok(());
                 }
                 id
             }
             Request::Start {
-                room: name,
+                room,
                 offer,
                 full_hd,
             } => {
-                if room != name {
+                if room != current_room {
                     return Err("Room changed.");
                 }
                 if !can_present {
                     return Err("Only a controller can present here.");
                 }
-                if self.rooms.contains_key(room) {
+                if self.rooms.contains_key(current_room) {
                     return Err("Someone is already sharing.");
                 }
                 if self.rooms.len() >= MAX_ROOMS {
@@ -284,7 +284,7 @@ impl Service {
                 let id = self.next;
                 let link = self.offer(client, id, true, full_hd, offer)?;
                 self.rooms.insert(
-                    room.into(),
+                    room,
                     Cast {
                         id,
                         owner: client.into(),
@@ -303,7 +303,7 @@ impl Service {
         };
         let c = self
             .rooms
-            .get_mut(room)
+            .get_mut(current_room)
             .filter(|c| c.id == id)
             .ok_or("This share has ended.")?;
         match request {
@@ -318,7 +318,7 @@ impl Service {
                     return Err("The viewer list is full.");
                 }
                 let link = self.offer(client, id, false, full_hd, offer)?;
-                self.rooms.get_mut(room).unwrap().viewers.insert(
+                self.rooms.get_mut(current_room).unwrap().viewers.insert(
                     client.into(),
                     Participant {
                         heartbeat: now,
@@ -328,7 +328,7 @@ impl Service {
             }
             Request::Leave { .. } => {
                 if c.owner == client {
-                    self.rooms.remove(room);
+                    self.rooms.remove(current_room);
                 } else {
                     c.viewers.remove(client);
                 }
