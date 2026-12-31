@@ -686,6 +686,69 @@ impl SorotteGuiShellAppState {
             .iter_mut()
             .find(|node| node.id == "main-window:room-header:actions")
         {
+            #[cfg(windows)]
+            if self.plugin_enablement.casting_enabled {
+                let cast = &self.main_window.casting;
+                if cast.role.as_deref() == Some("presenter") {
+                    header_actions.children.insert(
+                        1,
+                        GuiWidgetNode::leaf(
+                            "main-window:cast",
+                            if cast.watch_requests == 0 {
+                                "Viewers".to_owned()
+                            } else {
+                                format!("Viewers ({})", cast.watch_requests)
+                            },
+                            GuiWidgetKind::Button,
+                            None,
+                            true,
+                            false,
+                        )
+                        .with_tooltip("Review watch requests and remove viewers."),
+                    );
+                }
+                let (label, hint) = match cast.role.as_deref() {
+                    Some("presenter") => ("Stop sharing".to_owned(), "End sharing for everyone."),
+                    Some("viewer" | "approved") => {
+                        ("Leave cast".to_owned(), "Stop watching in mpv.")
+                    }
+                    Some("waiting") => (
+                        "Cancel request".to_owned(),
+                        "Withdraw your request to watch.",
+                    ),
+                    _ if cast.panel_open => ("Close cast".to_owned(), "Close casting controls."),
+                    _ if !cast.supported => (
+                        "Cast".to_owned(),
+                        "Join a room on a server with casting over TLS or loopback.",
+                    ),
+                    _ => match &cast.presenter {
+                        Some(name) => (
+                            format!("Watch {}", name.chars().take(14).collect::<String>()),
+                            "Request access to the live cast in mpv.",
+                        ),
+                        None => (
+                            "Cast".to_owned(),
+                            "Share a window. Pause room playback before starting.",
+                        ),
+                    },
+                };
+                header_actions.children.insert(
+                    1,
+                    GuiWidgetNode::leaf(
+                        if cast.panel_open {
+                            "main-window:cast-stop"
+                        } else {
+                            "main-window:cast"
+                        },
+                        label,
+                        GuiWidgetKind::Button,
+                        None,
+                        cast.panel_open || (cast.supported && has_joined_room && can_edit_room),
+                        false,
+                    )
+                    .with_tooltip(hint),
+                );
+            }
             header_actions.children.insert(
                 1,
                 GuiWidgetNode::leaf(

@@ -216,6 +216,8 @@ impl SorotteGuiShellAppState {
             | GuiShellAction::AnnounceMediaSearchDirectoryBrowsed(_)
             | GuiShellAction::BeginMissingMediaSearch
             | GuiShellAction::CompleteMissingMediaSearch(_) => self.apply_service_action(action),
+            #[cfg(windows)]
+            GuiShellAction::RoomCasting { .. } => true,
             GuiShellAction::RetryPlayerLaunch
             | GuiShellAction::RetryPlayerSettings
             | GuiShellAction::RetryChatOsdIntegration

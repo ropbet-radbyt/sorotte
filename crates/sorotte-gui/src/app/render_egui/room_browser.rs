@@ -66,7 +66,12 @@ impl GuiWidgetEguiRenderer {
             .find(|child| child.id == "main-window:participants");
         let panel_width = Self::panel_available_width(ui);
         let header_content_width = (panel_width - 24.0).max(0.0);
-        let compact = header_content_width < 720.0;
+        let action_space = match header_actions.map(|n| n.children.len()) {
+            Some(5..) => 660.0,
+            Some(4) => 560.0,
+            _ => 386.0,
+        };
+        let compact = header_content_width < action_space + 334.0;
         let header_height = if compact {
             if room_actions.is_some() && header_content_width < 360.0 {
                 238.0
@@ -113,7 +118,7 @@ impl GuiWidgetEguiRenderer {
                 } else {
                     ui.horizontal(|ui| {
                         let action_width = header_actions
-                            .map_or(0.0_f32, |_| 386.0_f32)
+                            .map_or(0.0_f32, |_| action_space)
                             .min(header_content_width);
                         let control_width = if room_control_node.is_some() {
                             42.0

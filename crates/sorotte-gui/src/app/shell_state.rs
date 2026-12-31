@@ -809,6 +809,16 @@ pub(super) enum GuiPluginSelection {
     StreamSupport,
     MediaMatching,
     Plex,
+    Casting,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::app) struct RoomCastStatus {
+    pub(in crate::app) supported: bool,
+    pub(in crate::app) presenter: Option<String>,
+    pub(in crate::app) role: Option<String>,
+    pub(in crate::app) panel_open: bool,
+    pub(in crate::app) watch_requests: usize,
 }
 
 impl GuiPluginSelection {
@@ -817,6 +827,7 @@ impl GuiPluginSelection {
             Self::StreamSupport => "Stream Support",
             Self::MediaMatching => "Media Matching",
             Self::Plex => "Plex",
+            Self::Casting => "Casting",
         }
     }
 }
@@ -923,6 +934,7 @@ impl GuiPersistedSettingsPatch {
                 GuiPluginSelection::MediaMatching => {
                     settings.media_matching_plugin_enabled = Some(*enabled);
                 }
+                GuiPluginSelection::Casting => settings.casting_plugin_enabled = Some(*enabled),
                 GuiPluginSelection::Plex => {
                     settings.plex_plugin_enabled = Some(*enabled);
                 }
@@ -986,6 +998,7 @@ pub(super) struct GuiPluginEnablementState {
     pub(super) stream_support_enabled: bool,
     pub(super) media_matching_enabled: bool,
     pub(super) plex_enabled: bool,
+    pub(super) casting_enabled: bool,
 }
 
 impl Default for GuiPluginEnablementState {
@@ -994,6 +1007,7 @@ impl Default for GuiPluginEnablementState {
             stream_support_enabled: true,
             media_matching_enabled: true,
             plex_enabled: true,
+            casting_enabled: true,
         }
     }
 }
@@ -1005,6 +1019,7 @@ impl GuiPluginEnablementState {
             stream_support_enabled: plugins.stream_support_enabled,
             media_matching_enabled: plugins.media_matching_enabled,
             plex_enabled: plugins.plex_enabled,
+            casting_enabled: plugins.casting_enabled,
         }
     }
 
@@ -1012,6 +1027,7 @@ impl GuiPluginEnablementState {
         settings.stream_support_plugin_enabled = Some(self.stream_support_enabled);
         settings.media_matching_plugin_enabled = Some(self.media_matching_enabled);
         settings.plex_plugin_enabled = Some(self.plex_enabled);
+        settings.casting_plugin_enabled = Some(self.casting_enabled);
     }
 
     pub(super) fn enabled_for(self, plugin: GuiPluginSelection) -> bool {
@@ -1019,6 +1035,7 @@ impl GuiPluginEnablementState {
             GuiPluginSelection::StreamSupport => self.stream_support_enabled,
             GuiPluginSelection::MediaMatching => self.media_matching_enabled,
             GuiPluginSelection::Plex => self.plex_enabled,
+            GuiPluginSelection::Casting => self.casting_enabled,
         }
     }
 
@@ -1027,6 +1044,7 @@ impl GuiPluginEnablementState {
             GuiPluginSelection::StreamSupport => self.stream_support_enabled = enabled,
             GuiPluginSelection::MediaMatching => self.media_matching_enabled = enabled,
             GuiPluginSelection::Plex => self.plex_enabled = enabled,
+            GuiPluginSelection::Casting => self.casting_enabled = enabled,
         }
     }
 }

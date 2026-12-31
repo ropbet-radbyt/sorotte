@@ -73,6 +73,8 @@ impl std::fmt::Debug for ManagedMpvLaunchConfig {
 #[derive(Debug)]
 pub(crate) struct ManagedMpvProcessGuard {
     child: OwnedMpvProcess,
+    #[cfg(windows)]
+    pub(crate) ipc_path: String,
     #[cfg(test)]
     drop_observer: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -96,6 +98,8 @@ impl ManagedMpvProcessGuard {
     #[cfg(test)]
     pub(crate) fn from_test_child(child: Child) -> Self {
         Self {
+            #[cfg(windows)]
+            ipc_path: String::new(),
             child: OwnedMpvProcess::from_test_child(child, None)
                 .expect("fixture child containment"),
             drop_observer: None,
@@ -108,6 +112,8 @@ impl ManagedMpvProcessGuard {
         drop_observer: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         Self {
+            #[cfg(windows)]
+            ipc_path: String::new(),
             child: OwnedMpvProcess::from_test_child(child, None)
                 .expect("fixture child containment"),
             drop_observer: Some(drop_observer),
@@ -284,6 +290,8 @@ pub(crate) fn spawn_managed_mpv_and_attach(
     })?;
     let guard = ManagedMpvProcessGuard {
         child,
+        #[cfg(windows)]
+        ipc_path: ipc_path.clone(),
         #[cfg(test)]
         drop_observer: None,
     };

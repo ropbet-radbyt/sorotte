@@ -307,6 +307,8 @@ fn router(site: Site) -> Router {
     }
     for (path, content) in [
         ("/app.css", include_str!("../static/app.css")),
+        ("/cast.css", include_str!("../static/cast.css")),
+        ("/cast.js", include_str!("../static/cast.js")),
         ("/still.svg", include_str!("../static/still.svg")),
         ("/bootstrap.js", include_str!("../static/bootstrap.js")),
         ("/app.js", include_str!("../static/app.js")),
@@ -330,7 +332,7 @@ fn router(site: Site) -> Router {
         ),
     ] {
         let mime = match path {
-            "/app.css" => "text/css; charset=utf-8",
+            "/app.css" | "/cast.css" => "text/css; charset=utf-8",
             "/still.svg" => "image/svg+xml",
             _ => "text/javascript; charset=utf-8",
         };

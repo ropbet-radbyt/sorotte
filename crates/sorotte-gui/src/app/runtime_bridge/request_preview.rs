@@ -239,6 +239,8 @@ impl GuiRuntimeRequest {
                     message: "Resolving playlist source for this client.".to_owned(),
                 }]
             }
+            #[cfg(windows)]
+            Self::OpenCasting | Self::CloseCasting => Vec::new(),
             Self::SendChatMessage(_message) => Vec::new(),
             Self::SeekToPosition(target_position_seconds) => {
                 let message = format!("Seek requested: target {target_position_seconds} seconds.");
@@ -520,6 +522,8 @@ impl GuiRuntimeRequest {
             | Self::KeepWaitingForSeekPreparation
             | Self::CancelSeekPreparation
             | Self::JoinNearestBufferedSeekPreparation => Vec::new(),
+            #[cfg(windows)]
+            Self::OpenCasting | Self::CloseCasting => Vec::new(),
             Self::SeekOffset(offset_seconds) => {
                 let message = format!("Seek requested: {offset_seconds} seconds.");
                 vec![

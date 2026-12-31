@@ -316,6 +316,7 @@ mod actor;
 mod app;
 mod auth;
 mod backpressure;
+mod casting;
 mod compat;
 mod frame_limits;
 mod inbound;
@@ -516,6 +517,8 @@ impl DirectedTransportAction {
 
 #[derive(Debug)]
 pub struct ServerRuntime {
+    casting: Option<casting::Service>,
+    cast_transport: bool,
     room_roster: RoomRoster,
     sessions: BTreeMap<String, ServerSession>,
     room_controllers: BTreeMap<String, BTreeSet<String>>,

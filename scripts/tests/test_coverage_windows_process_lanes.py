@@ -520,7 +520,8 @@ class WindowsProcessCoverageLaneTests(unittest.TestCase):
 
     def test_persisted_result_rejects_inconsistent_counts_types_and_missing_required_tests(self) -> None:
         lane = "media-tool-process"
-        for field, value in (("passed", 9), ("passed", True), ("failed", False),
+        wrong_total = len(lanes.REQUIRED_TESTS[lane]) + 1
+        for field, value in (("passed", wrong_total), ("passed", True), ("failed", False),
                              ("ignored", 1), ("filtered_out", -1), ("filtered_out", False),
                              ("skip_markers", ["missing tool"]), ("tests", ["replacement"])):
             with self.subTest(field=field, value=value):

@@ -25,6 +25,12 @@ impl GuiWidgetEguiRenderer {
                 enabled: value,
             });
         }
+        if node.id == "plugins:casting:enabled" {
+            return Some(GuiShellAction::SetPluginEnabled {
+                plugin: GuiPluginSelection::Casting,
+                enabled: value,
+            });
+        }
         if node.id == "plugins:plex:enabled" {
             return Some(GuiShellAction::SetPluginEnabled {
                 plugin: GuiPluginSelection::Plex,

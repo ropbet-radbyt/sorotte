@@ -22,6 +22,7 @@ enum ServerCommand {
         release: oneshot::Receiver<()>,
     },
     HandleLine {
+        protected: bool,
         client_id: String,
         line: String,
         peer_ip: Option<String>,
@@ -108,15 +109,28 @@ impl ServerActorHandle {
         self.outbound_backpressure_metrics.clone()
     }
 
+    #[cfg(test)]
     pub(crate) async fn handle_line(
         &self,
         client_id: &str,
         line: &str,
         peer_ip: Option<&str>,
     ) -> Result<(ServerRuntimeDispatch, bool), ServerActorError> {
+        self.handle_network_line(client_id, line, peer_ip, false)
+            .await
+    }
+
+    pub(crate) async fn handle_network_line(
+        &self,
+        client_id: &str,
+        line: &str,
+        peer_ip: Option<&str>,
+        protected: bool,
+    ) -> Result<(ServerRuntimeDispatch, bool), ServerActorError> {
         let (reply, response) = oneshot::channel();
         self.commands
             .send(ServerCommand::HandleLine {
+                protected,
                 client_id: client_id.to_owned(),
                 line: line.to_owned(),
                 peer_ip: peer_ip.map(str::to_owned),
@@ -310,16 +324,19 @@ async fn run_server_actor(runtime: &mut ServerRuntime, mut commands: Receiver<Se
                 let _ = release.await;
             }
             ServerCommand::HandleLine {
+                protected,
                 client_id,
                 line,
                 peer_ip,
                 reply,
             } => {
+                runtime.cast_transport = protected;
                 let dispatch = runtime.handle_line_fanout_with_transport_actions_for_peer(
                     &client_id,
                     &line,
                     peer_ip.as_deref(),
                 );
+                runtime.cast_transport = false;
                 let session_exists = runtime.session(&client_id).is_some();
                 let _ = reply.send(dispatch.map(|dispatch| (dispatch, session_exists)));
             }

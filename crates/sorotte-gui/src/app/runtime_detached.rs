@@ -603,6 +603,7 @@ impl GuiPersistedConfigRuntimeOwner {
     ) -> MainWindowRuntimeSnapshot {
         let mut snapshot = MainWindowRuntimeSnapshot::from_shell_state(&state.playlist.main_window);
         snapshot.room_control_status = MainWindowShellState::room_control_status_without_session();
+        snapshot.casting = Default::default();
         let player_runtime_available = self.player_runtime_available_for_actions();
         snapshot.can_toggle_pause = player_runtime_available;
         snapshot.can_seek = player_runtime_available;

@@ -113,6 +113,10 @@ pub(in crate::app) enum GuiRuntimeRequest {
     CancelPlexPlaylistJobs {
         reason: GuiPlexPlaylistJobCancellationReason,
     },
+    #[cfg(windows)]
+    OpenCasting,
+    #[cfg(windows)]
+    CloseCasting,
     SendChatMessage(String),
     SeekOffset(f64),
     SeekToPosition(f64),

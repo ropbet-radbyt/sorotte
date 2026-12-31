@@ -29,3 +29,7 @@ assert-pending	none
 assert-value	main-window:chat-input	<empty>
 push-chat-message	smoke-user	/literal
 assert-value	main-window:chat:5	/literal
+enter-text	main-window:chat-input	true	/cast
+assert-pending	none
+assert-value	main-window:chat-input	<empty>
+assert-value	main-window:chat:6	/cast

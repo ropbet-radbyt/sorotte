@@ -264,6 +264,10 @@ pub(in crate::app) enum GuiShellAction {
     RetryPlayerLaunch,
     RetryPlayerSettings,
     RetryChatOsdIntegration,
+    #[cfg(windows)]
+    RoomCasting {
+        close: bool,
+    },
     InstallStreamHelper,
     IntegrateStreamHelperDownloader(String),
     IntegrateStreamHelperJsRuntime(String),

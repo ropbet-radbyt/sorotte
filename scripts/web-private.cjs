@@ -4,7 +4,7 @@ const path = require("node:path");
 const { randomBytes } = require("node:crypto");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { chromium } = require("../crates/sorotte-web/node_modules/playwright");
-const { dropFolder } = require("./web-sources.cjs");
+const { chooseFiles, dropFolder } = require("./web-sources.cjs");
 const { origin, checkGateway, checkHosted, profile, options, settings } = require("./web-qa-profile.cjs");
 
 let stage = "configuration";
@@ -170,7 +170,7 @@ async function fromFile(local, account, target) {
     const host = await join(local, target, "QAHost");
     mark("start an empty playlist from the approved file");
     requireTrue(await host.locator("#items button").count() === 0);
-    await host.setInputFiles("#file", target.file);
+    await chooseFiles(host, target.file);
     await loaded(host, target, "Local file");
     const lateJoin = async () => {
         const guest = await join(account || local, target, "QAGuest", !account, !!account);
@@ -403,7 +403,7 @@ async function desktop(local, target) {
     const { connectMpv } = require("./web-mpv-ipc.cjs");
     const page = await join(local, target, "QAWeb");
     mark("browser playlist for desktop");
-    await page.setInputFiles("#file", target.file);
+    await chooseFiles(page, target.file);
     await loaded(page, target, "Local file");
     const pipe = "\\\\.\\pipe\\" + target.room;
     const children = [];

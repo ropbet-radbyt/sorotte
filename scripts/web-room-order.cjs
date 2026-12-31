@@ -4,6 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const { chooseFiles } = require("./web-sources.cjs");
+
 exports.check = async ({ url, newPage, video, installEditDelay, until, start, bin, port, errors }) => {
     const buffer = fs.readFileSync(video);
     const files = (...names) => names.map(name => ({ name: name + ".webm", mimeType: "video/webm", buffer }));
@@ -63,7 +65,7 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
         }
     }
     async function open(page, ...names) {
-        await page.setInputFiles("#file", files(...names));
+        await chooseFiles(page, files(...names));
         await page.waitForFunction(() => document.querySelector("#position:enabled")?.max > 49
             && document.querySelector("video").readyState >= 2);
     }
@@ -542,7 +544,7 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     const trailer = path.join(path.dirname(video), "Trailer.webm");
     require("node:child_process").execFileSync(process.env.FFMPEG || "ffmpeg",
         ["-loglevel", "error", "-i", video, "-t", "8", "-c", "copy", trailer], { windowsHide: true });
-    await alternate.setInputFiles("#file", trailer);
+    await chooseFiles(alternate, trailer);
     await alternate.waitForSelector("#toggle:enabled");
     await seek(longPlayer, 7);
     await at(longPlayer, 7, true);
@@ -630,7 +632,7 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     console.log("Personal boundaries and coordinated selection");
     const prefs = { start: "allEligible", buffering: "pauseAnyEligible", timeout: 45 };
     async function openPreparing(page) {
-        await page.setInputFiles("#file", files("One", "Two", "Three"));
+        await chooseFiles(page, files("One", "Two", "Three"));
         await page.waitForFunction(() => document.querySelector("#position:disabled")?.max > 49
             && document.querySelector("video").readyState >= 2 && document.querySelector("#ready:enabled"));
         await page.locator("#toggle:enabled").filter({ hasText: "I’m ready" }).waitFor();
@@ -845,7 +847,7 @@ exports.check = async ({ url, newPage, video, installEditDelay, until, start, bi
     assert.deepEqual(await observer.locator("#items button").allTextContents(), ["1. One.webm"]);
     await observer.close();
     const empty = await guest("Empty", "Second", { offset: -3 });
-    await empty.setInputFiles("#file", files("Two"));
+    await chooseFiles(empty, files("Two"));
     await empty.locator("#notice").getByText(/saved room limit/).waitFor();
     assert(await empty.isEnabled("#choose"));
     await full.click("#manageList");

@@ -2,7 +2,7 @@
 
 Generated from [coverage/current-architecture.toml](../coverage/current-architecture.toml). Update that catalog, then run `python scripts/architecture_index.py --write`.
 
-Release 0.2.27; landed base `99720e90437f22408e6020fd567415e3440fe3da`; fixing commit **pending**; hosted evidence **pending**. The v0.2.27 candidate fixes YouTube Radio links, desktop startup and retry failures, and premature room starts while players are still loading.
+Release 0.2.28; landed base `d792695fb2163fd7c5775402b99a7b4305d15dcf`; fixing commit **pending**; hosted evidence **pending**. The v0.2.28 candidate adds room casting on Windows and the web with individual viewer approval, adaptive quality and attached mpv playback.
 
 ## Authority flow
 

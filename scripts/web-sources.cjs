@@ -4,6 +4,14 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
+// The session appears before the initial roster. A file chosen without a
+// confirmed roster is intentionally restricted to local playback. Playwright
+// can bypass the disabled picker by writing directly to its hidden input.
+async function chooseFiles(page, files) {
+    await page.waitForSelector("#choose:enabled, #replace:enabled", { state: "attached" });
+    await page.setInputFiles("#file", files);
+}
+
 async function dropFolder(page, folder) {
     const box = await page.locator("#folderDrop").boundingBox();
     const cdp = await page.context().newCDPSession(page);
@@ -227,4 +235,4 @@ async function braveDrop(url, context, output) {
     await page.close();
 }
 
-module.exports = { dropFixture, dropFolder, plexLoginFixture, braveDrop };
+module.exports = { chooseFiles, dropFixture, dropFolder, plexLoginFixture, braveDrop };

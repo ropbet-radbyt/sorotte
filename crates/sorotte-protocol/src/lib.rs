@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sorotte_secret::SecretValue;
 
+pub mod cast;
 mod chat;
 mod codec;
 mod envelope;

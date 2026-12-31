@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sorotte · Cast performance</title>
+<style>
+*{box-sizing:border-box} body{background:#101720;color:#e7f0fa;font:15px/1.55 system-ui;margin:auto;padding:34px 5%;max-width:1170px}
+h1,h2{line-height:1.2;margin:8px 0}h1{font-size:clamp(26px,4vw,42px);letter-spacing:-.04em}h2{font-size:21px}
+small,p{color:#adbbce}small{font-size:13px}.kicker{color:#78d9bc;font-size:12px;text-transform:uppercase;letter-spacing:.14em;font-weight:700}
+section{padding:22px;background:#192431;border:1px solid #324457;border-radius:14px;margin:20px 0}
+table{font-variant-numeric:tabular-nums;text-align:right;width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{padding:9px 12px;border-bottom:1px solid #334154;font-weight:450}th{font-weight:600;color:#adbbce;font-size:13px}
+th:first-child,td:first-child{text-align:left;padding-left:0}td:nth-child(3){color:#87e0c5}
+select{background:#101720;color:white;border:1px solid #597089;padding:9px;border-radius:7px;font:inherit;max-width:100%}
+.scroll{overflow:auto}.lane{display:grid;grid-template-columns:42px 1fr;align-items:center;margin:6px 0}
+.track{height:23px;position:relative;background:#72d6b8;border-radius:4px;overflow:hidden}
+.track i{position:absolute;background:#f7b85a;height:100%}
+.axis{display:flex;justify-content:space-between;color:#b1c3d8;font-size:12px;margin-left:42px}
+#hint{font-size:14px;color:#d6e1f3;min-height:26px}.bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+</style>
+<div class="kicker">Sorotte / Windows casting</div><h1>Attached mpv performance</h1>
+<p>One presenter · Six viewers · 720p30 source · Local relay with independent UDP shaping</p>
+<section><h2>Average cost per endpoint</h2>
+<p>Paired runs keep a paused player open in both modes. CPU is measured in logical cores. Private memory includes WebView2, the helper and mpv.</p>
+<div class="scroll"><table><thead><tr><th>Role</th><th>WebView2 CPU</th><th>mpv CPU</th><th>Extra CPU</th><th>Extra MiB</th><th>Extra 3D</th><th>Frame MiB/s</th></tr></thead>
+<tbody id="overview"></tbody></table></div>
+<small>3D shows the change in GPU engine use in percentage points. Frame traffic counts BGRA bytes delivered to the helper, independent of physical disk activity.</small></section>
+<section><div class="bar"><h2>Viewer quality over time</h2><select id="run" aria-label="Choose run"></select></div>
+<p><b style="color:#72d6b8">■ 720p</b> &nbsp; <b style="color:#f7b85a">■ 360p</b> &nbsp; <span id="conditions"></span></p>
+<div id="timeline"></div><div class="axis"><span>0 s</span><span>19 s</span><span>38 s</span><span>57 s</span><span>76 s</span></div>
+<p id="hint" aria-live="polite">Move across a row to inspect the network phase and resolution.</p>
+<div class="scroll"><table><thead><tr><th>Endpoint</th><th>CPU</th><th>MiB</th><th>FPS</th><th>Draw p95</th><th>Max gap</th><th>Frozen</th><th>Concealed</th><th>Recovery</th></tr></thead>
+<tbody id="detail"></tbody></table></div>
+<p>FPS uses successful mpv acknowledgements in attached runs, decoded frames for WebView2 viewers and full-layer encoding for the WebView2 presenter. Draw time covers the frame copy through mpv's reply. The maximum gap is between replies.</p>
+<small>Frozen time comes from WebRTC. Concealment estimates missing audio covered by the decoder. Recovery starts when the restriction ends. Timings are in milliseconds except recovery in seconds. Sampling interval is about 0.49 s.</small></section>
+<p>One frame can be in flight at a time. On the 6% loss paths, compare 360p decoder FPS with mpv updates and the number of frames skipped while a previous draw was pending.</p>
+<div class="scroll"><table><thead><tr><th>Loss path</th><th>360p decoded</th><th>360p mpv</th><th>Busy skips during loss</th></tr></thead><tbody id="loss"></tbody></table></div>
+<p>All endpoints ran on one host. Measurements exclude the room GUI, test pattern generator, relay and proxy. These trials measure local processing and simulated network conditions. Display scanout and speaker output were not measured.</p>
+<script>
+const runs=/*RUNS*/[], el=id=>document.getElementById(id);
+const fmt=(x,n=2)=>x==null?"—":x.toFixed(n);
+const row=(body,values)=>{const tr=el(body).insertRow(); for(const v of values)tr.insertCell().textContent=v;};
+const avg=(mode,key,predicate)=>{
+ const data=runs.filter(r=>r.mode===mode).flatMap(r=>Object.entries(r.summary).filter(([name,v])=>predicate(name,v)).map(([,v])=>v[key]));
+ return data.reduce((a,b)=>a+b,0)/data.length;
+};
+for(const [label,filter] of [["Presenter",n=>n==="P"],["All viewers",n=>n!=="P"],["Clean",(n,v)=>n!=="P"&&!v.switches],["Constrained",(n,v)=>v.switches>0]]){
+ const a=k=>avg("mpv",k,filter), b=k=>avg("WebView2",k,filter), delta=k=>a(k)-b(k);
+ row("overview",[label,fmt(b("cores")),fmt(a("cores")),fmt(delta("cores")),fmt(delta("privateMiB"),1),fmt(delta("3D")),fmt(a("bgraMiBs"),1)]);
+}
+function render(r){
+ el("loss").replaceChildren();
+ for(const [name,v] of Object.entries(r.summary))if(v.loss)row("loss",[name,fmt(v.fps360),fmt(v.draw360||null),r.mode==="mpv"?v.busyLoss:"—"]);
+ el("detail").replaceChildren();el("timeline").replaceChildren();
+ const t=r.timeline, end=t.at(-1)[0], phases=r.phases;
+ el("conditions").textContent=Object.keys(phases[2][2]).map((n,i)=>n+" "+[900,1050][i]+" kbps").join(" · ")+" · "+Object.keys(phases[4][2])[0]+" 6% loss";
+ for(const [i,name] of [..."ABCDEFP"].entries()){
+  const v=r.summary[name];
+  row("detail",[name==="P"?"Presenter":name,fmt(v.cores),fmt(v.privateMiB,0),fmt(v.drawFps||v.fps||v.encoder0,1),fmt(v.p95Ms,1),fmt(v.maxGap,0),fmt(v.frozenMs,0),fmt(v.concealedMs,0),fmt(v.upMs==null?null:v.upMs/1000)]);
+  if(name==="P")continue;
+  const lane=document.createElement("div");lane.className="lane";lane.textContent=name;
+  const track=document.createElement("div");track.className="track";
+  for(let j=0;j<t.length-1;j++)if(t[j][2][i]===360){
+   const segment=document.createElement("i");segment.style.left=100*t[j][0]/end+"%";segment.style.width="calc("+100*(t[j+1][0]-t[j][0])/end+"% + 1px)";track.append(segment);
+  }
+  track.onpointermove=e=>{
+   const rect=track.getBoundingClientRect(), ms=(e.clientX-rect.left)*end/rect.width;
+   const [time,phase,heights]=t.findLast(p=>p[0]<=ms)||t[0];
+   el("hint").textContent=name+" · "+fmt(time/1000,1)+" s · "+phase+" · "+heights[i]+"p";
+  };
+  lane.append(track);el("timeline").append(lane);
+ }
+}
+runs.forEach((r,i)=>el("run").add(new Option(r.mode+" · "+Object.keys(r.phases[2][2]).join("/")+" capped",i)));
+el("run").onchange=()=>render(runs[el("run").value]);render(runs[0]);
+</script></html>

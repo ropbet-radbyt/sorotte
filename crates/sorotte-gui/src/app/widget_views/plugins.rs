@@ -4,6 +4,9 @@ impl SorotteGuiShellAppState {
     pub(crate) fn plugins_widget_tree(&self) -> GuiWidgetNode {
         let stream_support_selected = self.selected_plugin == GuiPluginSelection::StreamSupport;
         let media_matching_selected = self.selected_plugin == GuiPluginSelection::MediaMatching;
+        let casting_enabled = self
+            .plugin_enablement
+            .enabled_for(GuiPluginSelection::Casting);
         let plex_selected = self.selected_plugin == GuiPluginSelection::Plex;
         let plugin_list = GuiWidgetNode::branch(
             "plugins:list",
@@ -51,6 +54,18 @@ impl SorotteGuiShellAppState {
                     true,
                     plex_selected,
                 ),
+                GuiWidgetNode::leaf(
+                    "plugins:list:casting",
+                    "Casting",
+                    GuiWidgetKind::ListItem,
+                    Some(if casting_enabled {
+                        "enabled".to_owned()
+                    } else {
+                        "disabled".to_owned()
+                    }),
+                    true,
+                    self.selected_plugin == GuiPluginSelection::Casting,
+                ),
             ],
         );
 
@@ -58,6 +73,34 @@ impl SorotteGuiShellAppState {
             GuiPluginSelection::StreamSupport => self.stream_support_plugin_detail_widget_tree(),
             GuiPluginSelection::MediaMatching => self.media_matching_plugin_detail_widget_tree(),
             GuiPluginSelection::Plex => self.plex_plugin_detail_widget_tree(),
+            GuiPluginSelection::Casting => {
+                let status = |id, title, text: &str| {
+                    GuiWidgetNode::leaf(
+                        id,
+                        title,
+                        GuiWidgetKind::Status,
+                        Some(text.to_owned()),
+                        true,
+                        false,
+                    )
+                };
+                let instructions = if cfg!(windows) {
+                    "Use Cast beside Change Room to share a window or watch a room member in mpv."
+                } else {
+                    "Desktop casting requires Windows. You can also cast from the web client."
+                };
+                GuiWidgetNode::branch("plugins:casting", "Casting", GuiWidgetKind::Panel, vec![
+                    GuiWidgetNode::leaf(
+                        "plugins:casting:enabled", "Plugin Enabled", GuiWidgetKind::Checkbox,
+                        Some(bool_label(casting_enabled).to_owned()), true, false
+                    ).with_tooltip("Show casting in the room header. Turning this off stops your current cast."),
+                    status("plugins:casting:room", "Room controls", instructions),
+                    status("plugins:casting:playlist", "Playlist",
+                        "Pause before sharing. Resuming playback or editing the shared playlist ends the cast."),
+                    status("plugins:casting:privacy", "Privacy",
+                        "Choose a window each time and approve viewers individually. Application audio may include other windows."),
+                ])
+            }
         };
         let detail = GuiWidgetNode::branch(
             "plugins:details",

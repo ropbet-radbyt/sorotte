@@ -17,6 +17,8 @@ impl ServerRuntime {
         getrandom::fill(&mut persistent_room_quota_secret)
             .expect("operating system random source should be available");
         Self {
+            casting: None,
+            cast_transport: false,
             room_roster: RoomRoster::default(),
             sessions: BTreeMap::new(),
             room_controllers: BTreeMap::new(),
@@ -596,6 +598,7 @@ impl ServerRuntime {
             self.local_clock.set_override(Some(now_seconds));
         }
         self.prune_readiness_reconnect_cache();
+        self.prune_casts();
         self.prune_playback_barrier_request_tombstones();
         self.persist_occupied_room_activity_if_due_at_for_all_rooms(now_seconds)?;
         let expired_persistent_rooms = self.expire_inactive_persistent_rooms()?;

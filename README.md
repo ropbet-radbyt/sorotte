@@ -42,6 +42,7 @@ cargo run --release -p sorotte-cli -- --no-gui
 
 ## Documentation
 
+- [Experimental room casting](docs/CASTING.md) covers built-in window sharing on Windows and the web, viewer approval and the attached mpv display.
 - [Install Guide](docs/INSTALL.md): prerequisites, source builds, release builds, and first runs
 - [Client Guide](docs/CLIENT.md): GUI and CLI workflows for `mpv`
 - [Stream Synchronization Guide](docs/STREAM_SYNCHRONIZATION.md): buffering safety, quality/cache controls, transport telemetry, recovery policy status, and the startup barrier protocol

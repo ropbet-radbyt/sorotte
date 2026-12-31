@@ -1,0 +1,24 @@
+.cast-panel { width: min(800px, 94%); overflow-wrap: anywhere; }
+.cast-panel h2 { margin: 0; font-size: 1.2rem; }
+.cast-panel p { line-height: 1.5; }
+.cast-panel [role=alert] { color: #ffd084; }
+.cast-panel video { position: static; width: 100%; max-height: 56vh; background: black; object-fit: contain; }
+.cast-panel video[hidden] { display: none; }
+.cast-panel button { margin: 4px 8px 4px 0; }
+.cast-panel > button { margin-top: 8px; }
+.cast-panel [hidden] { display: none !important; }
+.cast-panel .cast-hint { color: #a4b2c7; font-size: .9rem; margin: 14px 0 0; }
+.cast-panel [role=alert]:empty { display: none; }
+.cast-panel video { border-radius: 8px; margin-bottom: 8px; }
+.cast-panel[data-live=yes] [role=status] { color: #81e4cb; }
+.cast-panel .cast-viewer, #castLive { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.cast-viewer { padding: 8px 0; border-bottom: 1px solid #344054; }
+.cast-viewer span, #castWho { flex: 1 1 10rem; overflow-wrap: anywhere; }
+.cast-viewer small { color: #a4b2c7; }
+.cast-panel .cast-viewer button { margin:0; }
+#castLive { padding: 10px 14px; margin: 0 0 14px; border: 1px solid #31655d; border-radius: 10px; background: #142b30; }
+#castLive strong { font-size: .76rem; letter-spacing: .09em; color: #81e4cb; }
+#castManage, .cast-panel .cast-viewer button:first-of-type:not(:only-of-type) { background:#81e4cb; color:#0c1e22; }
+#castStop, .cast-panel[data-role=presenter] video + div > button:first-child { color:#ffc1c6; background:#462531; }
+#castDialog { max-height: 90vh; overflow: auto; }
+#roomActions { flex-wrap:wrap; }

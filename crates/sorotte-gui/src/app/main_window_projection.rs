@@ -238,6 +238,7 @@ impl GuiMainWindowProjection<'_> {
         (*self.main_window) = MainWindowShellState {
             room_name,
             room_control_status: snapshot.room_control_status,
+            casting: snapshot.casting,
             shared_playlist_enabled: snapshot.shared_playlist_enabled,
             controlled_room_active: snapshot.controlled_room_active,
             hide_empty_rooms: snapshot.hide_empty_rooms,
@@ -352,6 +353,10 @@ impl GuiMainWindowProjection<'_> {
             || current_snapshot.room_control_status != previous_baseline.room_control_status
         {
             self.main_window.room_control_status = current_snapshot.room_control_status.clone();
+        }
+        if preserve_connected_room_surface || current_snapshot.casting != previous_baseline.casting
+        {
+            self.main_window.casting = current_snapshot.casting.clone();
         }
         if current_snapshot.shared_playlist_enabled != previous_baseline.shared_playlist_enabled {
             self.main_window.shared_playlist_enabled = current_snapshot.shared_playlist_enabled;

@@ -471,6 +471,20 @@ fn gui_shell_dispatch_plan_routes_help_commands_to_system_chat_output() {
 }
 
 #[test]
+fn cast_command_is_local_and_escapable() {
+    let state = runtime_ready_state();
+    let plan = plan_chat_submit(&state, "/cast".into());
+    #[cfg(windows)]
+    assert_eq!(plan.runtime_requests, vec![GuiRuntimeRequest::OpenCasting]);
+    #[cfg(not(windows))]
+    assert!(plan.runtime_requests.is_empty());
+    assert_eq!(
+        plan_chat_submit(&state, "//cast".into()).runtime_requests,
+        vec![GuiRuntimeRequest::SendChatMessage("/cast".into())]
+    );
+}
+
+#[test]
 fn gui_shell_dispatch_plan_preserves_literal_double_slash_chat() {
     let state = runtime_ready_state();
     let plan = GuiShellDispatchPlan::from_shell_actions(

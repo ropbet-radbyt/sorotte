@@ -86,6 +86,29 @@ PACKAGE_PAYLOADS = {
     "LICENSE",
     "resources/sorotte_syncplayintf.lua",
 }
+CAST_PAYLOADS = {
+    "casting/SorotteCast.exe",
+    "casting/Microsoft.Web.WebView2.Core.dll",
+    "casting/Microsoft.Web.WebView2.WinForms.dll",
+    "casting/WebView2Loader.dll",
+    "casting/LICENSE.txt",
+    "casting/NOTICE.txt",
+    "casting/ui/index.html",
+    "casting/ui/host.css",
+    "casting/ui/host.js",
+    "casting/ui/cast.css",
+    "casting/ui/cast.js",
+}
+
+
+def payloads_for_version(version: str) -> set[str]:
+    payloads = PACKAGE_PAYLOADS | dependency_files_for_version(version)
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].+)?", version)
+    if match and tuple(map(int, match.groups())) < (0, 2, 28):
+        return payloads
+    return payloads | CAST_PAYLOADS
+
+
 PACKAGE_FILES = PACKAGE_PAYLOADS | {INSTALL_MANIFEST}
 SYMBOL_FILES = {
     "sorotte_gui.pdb",
@@ -129,7 +152,7 @@ def safe_extract_gui_archive(
     identity = ARCHIVE_RE.fullmatch(archive_path.name)
     if identity is None:
         raise VerificationError("GUI release archive name does not identify its version")
-    expected_files = PACKAGE_FILES | dependency_files_for_version(identity.group("version"))
+    expected_files = {INSTALL_MANIFEST} | payloads_for_version(identity.group("version"))
     archive_size = archive_path.stat().st_size
     if archive_size <= 0:
         raise VerificationError(f"GUI release archive is empty: {archive_path}")
@@ -373,7 +396,7 @@ def verify_install_manifest(
     _validate_utc_timestamp(manifest["created_at_utc"], "install manifest created_at_utc")
 
     files = manifest["files"]
-    expected_payloads = PACKAGE_PAYLOADS | dependency_files_for_version(str(update_manifest["version"]))
+    expected_payloads = payloads_for_version(str(update_manifest["version"]))
     if not isinstance(files, list):
         raise VerificationError("install manifest files must be an array")
     observed: set[str] = set()
@@ -809,7 +832,7 @@ def smoke_test_updater_success(
     target = runtime_root / "update-success"
     original = _seed_old_install(target, package_root / UPDATER_EXE)
     version = str(_load_manifest(package_root / INSTALL_MANIFEST)["version"])
-    expected = _snapshot(package_root, PACKAGE_FILES | dependency_files_for_version(version))
+    expected = _snapshot(package_root, {INSTALL_MANIFEST} | payloads_for_version(version))
     log_path = runtime_root / "update-success.log"
     command = [
         str(target / UPDATER_EXE),

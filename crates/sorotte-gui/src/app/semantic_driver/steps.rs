@@ -21,7 +21,7 @@ use sorotte_protocol::{
 
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) enum GuiSemanticStep {
-    ApplyMainWindowRuntimeSnapshot(MainWindowRuntimeSnapshot),
+    ApplyMainWindowRuntimeSnapshot(Box<MainWindowRuntimeSnapshot>),
     ApplyMainWindowReadinessPresentation(ParticipantReadinessPresentation),
     ApplyMainWindowRoomPlaybackIntent(MainWindowRoomPlaybackIntent),
     ApplyMainWindowParticipantStatus {
@@ -613,9 +613,9 @@ impl GuiSemanticStep {
             .ok_or_else(|| "script line is missing a command".to_owned())?;
 
         let step = match command {
-            "apply-main-window-runtime" => Self::ApplyMainWindowRuntimeSnapshot(
+            "apply-main-window-runtime" => Self::ApplyMainWindowRuntimeSnapshot(Box::new(
                 Self::parse_main_window_runtime_snapshot(fields)?,
-            ),
+            )),
             "apply-main-window-readiness-v2" => {
                 let username = fields
                     .next()
