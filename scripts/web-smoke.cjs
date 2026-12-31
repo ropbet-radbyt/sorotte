@@ -3,7 +3,7 @@
 const webRequire = require("node:module").createRequire(require.resolve("../crates/sorotte-web/package.json"));
 const { chromium } = webRequire("playwright");
 const { youtubeFixture } = require("./web-youtube.cjs");
-const { dropFixture, dropFolder, plexLoginFixture } = require("./web-sources.cjs");
+const { chooseFiles, dropFixture, dropFolder, plexLoginFixture } = require("./web-sources.cjs");
 const { spawn, execFileSync } = require("node:child_process");
 const { once } = require("node:events");
 const { createInterface } = require("node:readline");
@@ -171,7 +171,7 @@ async function viewer(url, name, width, roomName = "Screening", record) {
     }
     await page.screenshot({ path: path.join(output, roomName + name + ".png"), fullPage: true });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.setInputFiles("#file", video);
+    await chooseFiles(page, video);
     await page.waitForSelector("#toggle:enabled");
     await page.click("#ready");
     await page.waitForSelector('#ready[aria-pressed="true"]');
@@ -207,8 +207,7 @@ async function mobileFixture(url) {
             await phone.tap("#connect");
         } else await page.click("#connect");
         await page.waitForSelector("#session");
-        await waitForFilePicker(page);
-        await page.setInputFiles("#file", sources);
+        await chooseFiles(page, sources);
         await page.waitForSelector("#toggle:enabled");
     }
     await fit("phone-player");
@@ -387,8 +386,7 @@ async function completionFixture(url) {
         await page.fill("#name", page === first ? "First" : "Second");
         await page.click("#connect");
         await page.waitForSelector("#session");
-        await waitForFilePicker(page);
-        await page.setInputFiles("#file", files);
+        await chooseFiles(page, files);
         await page.waitForSelector("#toggle:enabled");
     }
     async function finish() {
@@ -471,7 +469,7 @@ async function playlistFixture(url) {
         await page.click("#connect");
         await page.waitForSelector("#session");
         if (page === first) {
-            await page.setInputFiles("#file", files.slice(0, 2));
+            await chooseFiles(page, files.slice(0, 2));
             await current(page, "One.webm");
             const captions = page.locator("#subtitleTrack");
             await page.setInputFiles("#subtitleFile", { name: "example.vtt", mimeType: "text/vtt",
@@ -524,7 +522,7 @@ async function playlistFixture(url) {
     assert.deepEqual(await second.locator("#items button").allTextContents(), ["1. One.webm", "2. Two.webm"]);
     assert.equal(await second.innerText("#waiting"), "Two.webm");
     assert(await second.locator("#video").isHidden());
-    await second.setInputFiles("#file", [files[1], files[3], files[0]]);
+    await chooseFiles(second, [files[1], files[3], files[0]]);
     await current(second, "Two.webm");
     await until("late join at room time", () => second.evaluate(() => document.querySelector("video").currentTime > 9));
     await second.setInputFiles("#moreFiles", [files[1], files[2]]);
@@ -546,7 +544,7 @@ async function playlistFixture(url) {
     assert.match(await first.innerText("#sourceHint"), /No local folders/);
     await first.click("#retryMatch");
     await first.waitForSelector("#retryMatch");
-    await first.setInputFiles("#file", files[2]);
+    await chooseFiles(first, files[2]);
     await current(first, "Three.webm");
     assert.equal(edits.length, 2);
     // Trigger both before the first WebSocket response can be delivered.
@@ -706,7 +704,7 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await guest.click("#preferences .primary");
             await guest.click("#connect");
             await guest.waitForSelector("#session");
-            await guest.setInputFiles("#file", {name, mimeType, buffer:bytes});
+            await chooseFiles(guest, {name, mimeType, buffer:bytes});
             await guest.waitForSelector("#toggle:enabled");
             await guest.click("#manageSources");
             await guest.click("#configurePlex");
@@ -805,7 +803,7 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await editor.fill("#name", "Editor");
             await editor.click("#connect");
             await editor.waitForSelector("#session");
-            await editor.setInputFiles("#file", { ...copy, name: "Past.webm" });
+            await chooseFiles(editor, { ...copy, name: "Past.webm" });
             await editor.waitForSelector("#toggle:enabled");
             await local.waitForSelector("#items button[aria-current=true]");
             await local.locator("#people").filter({ hasText: "Past.webm" }).waitFor({ state: "attached" });
@@ -856,7 +854,7 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
             await other.fill("#name", "Second");
             await other.click("#connect");
             await other.getByRole("button", { name: "Open local copy" }).waitFor();
-            await other.setInputFiles("#file", { ...copy, name: "Alternate.webm" });
+            await chooseFiles(other, { ...copy, name: "Alternate.webm" });
             await other.waitForSelector("#toggle:enabled");
             assert(!announcements.some(m => m.Set?.playlistChange || m.Set?.playlistIndex));
             await other.close();
@@ -1123,7 +1121,7 @@ async function localPlexFixture(url, tcp, legacy = false, crossServer = false, h
                 await host.press("#query", "Enter");
                 await host.getByText("Playlist episode", { exact: true }).click();
                 await host.locator("#items button").filter({ hasText: "Plex" }).waitFor();
-            } else await host.setInputFiles("#file", { name, mimeType, buffer: bytes });
+            } else await chooseFiles(host, { name, mimeType, buffer: bytes });
             await host.waitForSelector("#toggle:enabled");
             await host.waitForFunction(name => document.querySelector("#people").textContent.includes(name), name);
             await host.click("#ahead");
@@ -1509,8 +1507,7 @@ async function retryAudioFixture(url) {
             await page.fill("#room", "Audio-" + asset + attempt);
             await page.click("#connect");
             await page.waitForSelector("#session");
-            await waitForFilePicker(page);
-            await page.setInputFiles("#file", mkv);
+            await chooseFiles(page, mkv);
             await page.waitForFunction(() => document.querySelector("#audioStatus").textContent);
             const status = await page.innerText("#audioStatus");
             if (attempt === 1) assert.match(status, /browser audio/i);
@@ -1541,8 +1538,7 @@ async function trackFixture(url) {
     await page.goto(url + "/#room=Tracks");
     await page.click("#connect");
     await page.waitForSelector("#session");
-    await waitForFilePicker(page);
-    await page.setInputFiles("#file", file);
+    await chooseFiles(page, file);
     await page.waitForSelector("#audioTrack:enabled");
     await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length > 1);
     assert.equal(await page.inputValue("#subtitleTrack"), "1", "English subtitles are on by default");
@@ -1671,7 +1667,7 @@ async function trackFixture(url) {
     assert.equal(await page.locator("canvas.pgs").count(), 0);
     await page.selectOption("#audioTrack", "2");
     await page.selectOption("#subtitleTrack", "2");
-    await page.setInputFiles("#file", { name: "Another.mkv", mimeType: "video/x-matroska", buffer: fs.readFileSync(file) });
+    await chooseFiles(page, { name: "Another.mkv", mimeType: "video/x-matroska", buffer: fs.readFileSync(file) });
     await page.waitForSelector("#audioTrack:enabled");
     await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length === 3);
     assert.deepEqual([await page.inputValue("#audioTrack"), await page.inputValue("#subtitleTrack")],
@@ -1685,7 +1681,7 @@ async function trackFixture(url) {
     execFileSync(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-f", "lavfi",
         "-i", "color=size=160x90:rate=5:duration=28", "-i", sub, "-c:v", "libvpx", "-deadline", "realtime",
         "-g", "5", "-c:s", "srt", "-cluster_time_limit", "1000", credits], { windowsHide: true });
-    await page.setInputFiles("#file", credits);
+    await chooseFiles(page, credits);
     await page.waitForFunction(() => document.querySelector("#subtitleTrack").options.length === 2 &&
         document.querySelector("video").duration >= 27);
     assert.equal(await page.inputValue("#subtitleTrack"), "");
@@ -1702,12 +1698,6 @@ async function trackFixture(url) {
     console.log("Alternate audio, embedded and private external subtitles passed.");
 }
 
-// The session appears before the first roster. A file chosen without a
-// confirmed roster is intentionally restricted to local playback.
-async function waitForFilePicker(page) {
-    await page.waitForSelector("#choose:enabled, #replace:enabled", { state: "attached" });
-}
-
 async function audioFixture(url, label = "E-AC-3") {
     const page = await newPage();
     page.setDefaultTimeout(7000);
@@ -1716,8 +1706,7 @@ async function audioFixture(url, label = "E-AC-3") {
     await page.goto(url + "/#room=Sound" + label);
     await page.click("#connect");
     await page.waitForSelector("#session");
-    await waitForFilePicker(page);
-    await page.setInputFiles("#file", label === "AC-3" ? ac3 : mkv);
+    await chooseFiles(page, label === "AC-3" ? ac3 : mkv);
     await page.click("#toggle:enabled");
     await page.waitForFunction(() => window.level?.() > 0.05).catch(async error => {
         console.log("Audio status", await page.innerText("#audioStatus"), await page.innerText("#audioTrack"));
@@ -1731,7 +1720,7 @@ async function audioFixture(url, label = "E-AC-3") {
     await page.waitForFunction(() => document.querySelector("video").currentTime > 9 && window.level() > 0.05);
     await page.click("#toggle");
     await page.waitForFunction(() => document.querySelector("video").paused && window.level() === 0);
-    await page.setInputFiles("#file", video);
+    await chooseFiles(page, video);
     await page.waitForFunction(() => document.querySelector("#audioStatus").textContent === "" &&
         !document.querySelector("video").muted);
     await page.close();
@@ -1751,8 +1740,7 @@ function disconnectable(page) {
 
 async function checkScrubRelease(page) {
     try {
-        await waitForFilePicker(page);
-        await page.setInputFiles("#file", video);
+        await chooseFiles(page, video);
         // Releasing back at the original position may produce input without change.
         const seekbar = page.locator("#position");
         await page.waitForFunction(() => document.querySelector("#position:enabled")?.max > 49);
@@ -1786,7 +1774,7 @@ async function checkBufferingReports(host) {
         const report = JSON.parse(payload).State?.sorottePlaybackBarrierV1?.transport;
         if (report) reports.push(report);
     });
-    await host.setInputFiles("#file", video);
+    await chooseFiles(host, video);
     await until("active room buffering policy", () => reports.some(r => !r.buffering));
     await host.click("#ready");
     await host.waitForSelector('#ready[aria-pressed="true"]');
@@ -1867,7 +1855,7 @@ async function checkGuestRecovery(host, guest) {
     await guest.selectOption("#recovery", "closest");
     await guest.fill("#offset", "0.5");
     await guest.click("#preferences .primary");
-    await guest.setInputFiles("#file", video);
+    await chooseFiles(guest, video);
     await guest.waitForFunction(() => document.querySelector("video").currentTime > 3);
     await lagGuest(guest);
     await guest.screenshot({ path: path.join(output, "viewer-recovery.png") });
@@ -1918,8 +1906,7 @@ async function viewingFixture(url) {
         await page.goto(url + "/#room=Film%20night");
         await page.click("#connect:enabled");
         await page.waitForSelector("#session");
-        await waitForFilePicker(page);
-        await page.setInputFiles("#file", video);
+        await chooseFiles(page, video);
         await page.waitForSelector("#toggle:enabled");
         assert.equal(await page.locator("#transport #ready").count(), 1);
         const width = async () => (await page.locator("#stage").boundingBox()).width;
@@ -2014,8 +2001,7 @@ async function sharedSettingsFixture(url) {
         await first.click("#preferences .primary");
         await first.click("#connect");
         await first.waitForSelector("#session");
-        await waitForFilePicker(first);
-        await first.setInputFiles("#file", video);
+        await chooseFiles(first, video);
         await first.waitForSelector("#mute");
         const levels = () => first.evaluate(() => [
             document.querySelector("#volume").valueAsNumber, document.querySelector("video").volume,
@@ -2074,8 +2060,7 @@ async function sharedSettingsFixture(url) {
         assert.deepEqual([saved.muted, saved.offset, saved.seekStep], [true, "2", "13"]);
         await first.reload();
         await first.waitForSelector("#session");
-        await waitForFilePicker(first);
-        await first.setInputFiles("#file", video);
+        await chooseFiles(first, video);
         await first.waitForSelector("#mute");
         assert.deepEqual([initialLevels, saved.volume, await levels()], [[1, 1], 0.25, [0.25, 0.25]],
             "the slider must reflect actual volume on first use and after reloading while muted");
@@ -2299,7 +2284,7 @@ async function desktopServerFixture(tcp) {
         await page.waitForSelector('#items button[aria-current="true"]');
         assert.deepEqual(await page.locator("#items button").allTextContents(), ["1. test.webm"]);
         await page.waitForFunction(() => document.querySelector("#people").textContent.includes("Desktop"));
-        await page.setInputFiles("#file", video);
+        await chooseFiles(page, video);
         await page.click("#ready");
         await page.waitForSelector('#ready[aria-pressed="true"]');
         await page.evaluate(() => window.disconnectViewer());
@@ -2924,8 +2909,7 @@ async function roomFixture(url, web, tcp) {
     await watching.fill("#name", "Watching");
     await watching.click("#connect");
     await watching.waitForSelector("#session");
-    await waitForFilePicker(watching);
-    await watching.setInputFiles("#file", [video, next]);
+    await chooseFiles(watching, [video, next]);
     await watching.waitForSelector("#toggle:enabled");
     await controller.fill("#message", "/room Returning");
     await controller.press("#message", "Enter");

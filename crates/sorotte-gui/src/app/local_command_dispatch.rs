@@ -436,9 +436,14 @@ fn plan_chat_submit(state: &SorotteGuiShellAppState, message: String) -> GuiShel
         runtime_requests: Vec::new(),
     };
 
-    #[cfg(windows)]
     if command_text.trim() == "cast" {
+        #[cfg(windows)]
         plan.runtime_requests.push(GuiRuntimeRequest::OpenCasting);
+        #[cfg(not(windows))]
+        plan.shell_actions
+            .push(GuiShellAction::AnnounceSystemChatEvent(
+                "Desktop casting requires Windows. You can also cast from the web client.".into(),
+            ));
         return plan;
     }
     let Some(command) = parse_local_input_command(&command_text) else {

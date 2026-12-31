@@ -169,7 +169,14 @@ fn gui_semantic_driver_runs_runtime_snapshot_chat_scenario_without_platform_ui()
     assert_eq!(chat_rows[5].message, "/literal");
     assert_eq!(chat_rows[6].sender, "system");
     assert_eq!(chat_rows[6].message, "/cast");
+    #[cfg(windows)]
     assert_eq!(chat_rows.len(), 7);
+    #[cfg(not(windows))]
+    {
+        assert_eq!(chat_rows.len(), 8);
+        assert_eq!(chat_rows[7].sender, "system");
+        assert!(chat_rows[7].message.contains("web client"));
+    }
 }
 
 #[test]
