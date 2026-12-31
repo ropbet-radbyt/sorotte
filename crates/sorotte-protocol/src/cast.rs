@@ -7,6 +7,17 @@ use serde_json::Value;
 pub const KEY: &str = "sorotteCastV2";
 pub const MAX_OFFER: usize = 12 * 1024;
 
+/// Both video layers and all receivers use the same codec. Older clients
+/// omit this field and only negotiate H.264.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    H265,
+    #[serde(rename = "AV1")]
+    Av1,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
@@ -16,12 +27,16 @@ pub enum Request {
     Start {
         room: String,
         offer: String,
+        #[serde(default)]
+        codec: VideoCodec,
         #[serde(default, rename = "fullHd")]
         full_hd: bool,
     },
     Join {
         id: u64,
         offer: String,
+        #[serde(default)]
+        codec: VideoCodec,
         #[serde(default, rename = "fullHd")]
         full_hd: bool,
     },
@@ -61,7 +76,8 @@ fn hd_casting_is_explicit_for_each_participant() {
                 request["fullHd"] = json!(flag);
             }
             match serde_json::from_value::<Request>(request).unwrap() {
-                Request::Start { full_hd, .. } | Request::Join { full_hd, .. } => {
+                Request::Start { full_hd, codec, .. } | Request::Join { full_hd, codec, .. } => {
+                    assert_eq!(codec, VideoCodec::H264);
                     assert_eq!(full_hd, value.unwrap_or(false))
                 }
                 _ => panic!("expected a media offer"),

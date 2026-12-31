@@ -3,6 +3,7 @@ use super::*;
 impl GuiRuntimeRequest {
     fn preview_persisted_settings_actions(&self) -> Option<Vec<GuiShellAction>> {
         let patch = match self {
+            Self::SetCastDefault(value) => GuiPersistedSettingsPatch::CastDefault(*value),
             Self::SetPluginEnabled { plugin, enabled } => {
                 GuiPersistedSettingsPatch::PluginEnabled {
                     plugin: *plugin,
@@ -497,6 +498,7 @@ impl GuiRuntimeRequest {
             }
             Self::SetAutoplayEnabled(_)
             | Self::SetAutoplayThreshold(_)
+            | Self::SetCastDefault(_)
             | Self::SetMediaMatchFingerprintingEnabled(_)
             | Self::SetMediaMatchBackgroundWarmupEnabled(_)
             | Self::SetMediaMatchWireSharingEnabled(_)

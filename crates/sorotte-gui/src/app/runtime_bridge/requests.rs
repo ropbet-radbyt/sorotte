@@ -71,6 +71,7 @@ pub(in crate::app) enum GuiRuntimeRequest {
     RetryPlayerLaunch,
     RetryPlayerSettings,
     RetryChatOsdIntegration,
+    SetCastDefault(crate::app::casting_defaults::CastSetting),
     SetPluginEnabled {
         plugin: GuiPluginSelection,
         enabled: bool,

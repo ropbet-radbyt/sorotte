@@ -1,6 +1,7 @@
 //! A local WebView2 helper owns capture and decoding. Only negotiated Set
 //! messages cross the pipes. Neither pipe may block the session owner.
 use super::*;
+use crate::app::casting_defaults::CastDefaults;
 use crate::app::shell_state::RoomCastStatus;
 use serde_json::{Value, json};
 use sorotte_protocol::cast;
@@ -20,12 +21,13 @@ pub(super) struct Casting {
     role: Option<String>,
     stream_id: Option<u64>,
     pending_leave: Option<u64>,
+    pub(super) error: Option<String>,
     panel: Option<Panel>,
 }
 
 struct Panel {
     child: Child,
-    incoming: Receiver<Value>,
+    incoming: Receiver<Result<Value, String>>,
     outgoing: SyncSender<String>,
     membership: Option<u64>,
     mpv_pipe: String,
@@ -37,7 +39,7 @@ impl Drop for Panel {
         let _ = self.child.kill();
         let _ = self.child.wait();
         // mpv retains overlays after an IPC client exits, including a helper
-        // crash. Clear the two reserved IDs before another panel can start.
+        // crash. Clear the reserved IDs before another panel can start.
         if self.was_active {
             clear_mpv_overlays(&self.mpv_pipe);
         }
@@ -52,7 +54,7 @@ fn clear_mpv_overlays(endpoint: &str) {
             .open(endpoint)
     {
         let _ = pipe.write_all(
-            b"{\"command\":[\"overlay-remove\",61]}\n{\"command\":[\"overlay-remove\",60]}\n",
+            b"{\"command\":[\"overlay-remove\",62]}\n{\"command\":[\"overlay-remove\",61]}\n{\"command\":[\"overlay-remove\",60]}\n",
         );
     }
 }
@@ -78,7 +80,11 @@ impl GuiClientSession {
         self.casting.stop();
     }
 
-    pub(in crate::app) fn open_casting(&mut self, ipc_path: &str) -> Result<(), String> {
+    pub(in crate::app) fn open_casting(
+        &mut self,
+        ipc_path: &str,
+        defaults: &CastDefaults,
+    ) -> Result<(), String> {
         if self.casting.disabled {
             return Err("Enable Casting in Plugins first.".into());
         }
@@ -94,7 +100,7 @@ impl GuiClientSession {
                 .try_send("show".into())
                 .map_err(|_| "Casting controls are unavailable.".to_owned());
         }
-        self.casting.panel = Some(Panel::launch(ipc_path, self.casting.stream_id).map_err(|e| {
+        self.casting.panel = Some(Panel::launch(ipc_path, self.casting.stream_id, defaults).map_err(|e| {
             format!(
                 "Could not open the WebView2 casting helper. Check the casting installation. {e}"
             )
@@ -104,11 +110,16 @@ impl GuiClientSession {
 }
 
 impl Panel {
-    fn launch(ipc_path: &str, watch_id: Option<u64>) -> std::io::Result<Self> {
+    fn launch(
+        ipc_path: &str,
+        watch_id: Option<u64>,
+        defaults: &CastDefaults,
+    ) -> std::io::Result<Self> {
         let file = std::env::current_exe()?
             .with_file_name("casting")
             .join("SorotteCast.exe");
         let mut command = Command::new(file);
+        command.env("SOROTTE_CAST_DEFAULTS", defaults.helper_options());
         command.env_remove("SOROTTE_CAST_WATCH");
         if let Some(id) = watch_id {
             command.env("SOROTTE_CAST_WATCH", id.to_string());
@@ -139,10 +150,17 @@ impl Panel {
             .name("cast-command".into())
             .spawn(move || {
                 for line in BufReader::new(output).lines().map_while(Result::ok) {
+                    if let Some(message) = line.strip_prefix("viewer-error:") {
+                        let _ = commands.send(Err(message.chars().take(512).collect()));
+                        break;
+                    }
                     if line.len() > 16384 || serde_json::from_str::<cast::Request>(&line).is_err() {
                         break;
                     }
-                    if commands.send(serde_json::from_str(&line).unwrap()).is_err() {
+                    if commands
+                        .send(Ok(serde_json::from_str(&line).unwrap()))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -247,7 +265,13 @@ impl Casting {
             return encode_message_line(&cast::message(json!({"op":"status"}))).ok();
         };
         let value = match panel.incoming.try_recv() {
-            Ok(request) => request,
+            Ok(Ok(request)) => request,
+            Ok(Err(message)) => {
+                let id = panel.membership;
+                self.error = Some(message);
+                self.close();
+                json!({"op":"leave", "id":id?})
+            }
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
                 let id = panel.membership;
@@ -276,7 +300,11 @@ mod process_fault_tests {
 
     fn connected() -> GuiClientSession {
         let mut session = GuiClientSession::new("alice", "one");
-        assert!(session.open_casting("").is_err());
+        assert!(
+            session
+                .open_casting("", &CastDefaults::from_settings(&Default::default()))
+                .is_err()
+        );
         session.deliver_outbound_protocol_lines().unwrap();
         session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV2":true}}}"#).unwrap();
         session
@@ -311,6 +339,27 @@ mod process_fault_tests {
     }
 
     #[test]
+    fn viewer_errors_stay_local_and_release_membership() {
+        let mut command = Command::new("cmd.exe");
+        command
+            .creation_flags(0x08000000)
+            .raw_arg(r#"/d /q /c set /p reply=&echo viewer-error:Cannot play H.265"#);
+        let mut session = connected();
+        session.casting.panel = Some(Panel::spawn(command, "").unwrap());
+        session
+            .apply_message_json(
+                r#"{"Set":{"sorotteCastV2":{"room":"one","role":"viewer","id":9}}}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            wait_for_op(&mut session, "leave"),
+            json!({"op":"leave","id":9})
+        );
+        assert_eq!(session.casting.error.as_deref(), Some("Cannot play H.265"));
+        assert!(!session.cast_status().panel_open);
+    }
+
+    #[test]
     fn panel_exit_leaves_once_without_forwarding_malformed_input() {
         let mut session = with_panel();
         session.apply_message_json(r#"{"Set":{"sorotteCastV2":{"room":"one","role":"presenter","id":9,"viewerCount":2}}}"#).unwrap();
@@ -341,7 +390,9 @@ mod process_fault_tests {
     #[test]
     fn stopping_a_panel_reaps_it_and_declines_late_membership() {
         let mut session = with_panel();
-        session.open_casting("").unwrap();
+        session
+            .open_casting("", &CastDefaults::from_settings(&Default::default()))
+            .unwrap();
         session.stop_casting();
         assert!(!session.cast_status().panel_open);
         session
@@ -401,6 +452,7 @@ mod process_fault_tests {
         assert_eq!(
             commands,
             [
+                json!({"command":["overlay-remove",62]}),
                 json!({"command":["overlay-remove",61]}),
                 json!({"command":["overlay-remove",60]})
             ]
@@ -448,7 +500,11 @@ mod process_fault_tests {
                 .unwrap()
                 .is_empty()
         );
-        assert!(session.open_casting("").is_err());
+        assert!(
+            session
+                .open_casting("", &CastDefaults::from_settings(&Default::default()))
+                .is_err()
+        );
         session.set_casting_enabled(true);
         assert!(session.cast_status().supported);
         assert_eq!(session.cast_status().presenter, None);
@@ -460,13 +516,19 @@ mod process_fault_tests {
 #[ignore = "requires scripts/build-cast-panel.ps1 and an interactive Windows desktop"]
 fn casting_panel_uses_the_existing_session_and_stops_on_room_switch() {
     let mut session = GuiClientSession::new("alice", "one");
-    assert!(session.open_casting("").is_err());
+    assert!(
+        session
+            .open_casting("", &CastDefaults::from_settings(&Default::default()))
+            .is_err()
+    );
     session.deliver_outbound_protocol_lines().unwrap();
     session.apply_message_json(r#"{"Hello":{"username":"alice","room":{"name":"one"},"version":"1.7.5","features":{"sorotteCastV2":true}}}"#).unwrap();
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/debug/casting/SorotteCast.exe");
     session.casting.panel = Some(Panel::spawn(Command::new(file), "").unwrap());
-    session.open_casting("").unwrap();
+    session
+        .open_casting("", &CastDefaults::from_settings(&Default::default()))
+        .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(12);
     for _ in 0..2 {
         loop {

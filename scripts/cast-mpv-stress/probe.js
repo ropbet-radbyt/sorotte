@@ -29,7 +29,7 @@ window.chrome.webview.addEventListener("message", async event => {
                     seconds: r.totalEncodeTime, limit: r.qualityLimitationReason };
         }
     }
-    Object.assign(probe, { paused: video.paused, encoders, draws: stressDraws, busy: stressBusy, bgra: stressBytes,
+    Object.assign(probe, { keepAspect: proportions.checked, playbackStats: stats.checked, paused: video.paused, encoders, draws: stressDraws, busy: stressBusy, bgra: stressBytes,
         submitted, drawHeight: stressHeight, browser: navigator.userAgent.match(/Edg\/[^ ]+/)?.[0] });
     stressDraws = [];
     post(JSON.stringify({ probe }));

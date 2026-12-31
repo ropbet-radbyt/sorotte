@@ -4,9 +4,11 @@ const host = window.chrome.webview;
 const root = document.querySelector("main");
 const post = message => host.postMessage(message);
 let pixels, reader, attached = false, waiting = false, displayed = false;
+let minimized = false, lastPoll = 0;
 let audioMessage, pendingFrame, lastFrame = 0, submitted = 0, skipped = 0;
 const stats = document.createElement("input");
 stats.type = "checkbox";
+stats.checked = !!window.castDefaults?.playbackStats;
 let sampling = false, lastSample = 0, lastCount = 0;
 async function sampleStats() {
     if (!stats.checked || !attached || sampling) return;
@@ -30,6 +32,7 @@ stats.onchange = () => {
 };
 const proportions = document.createElement("input");
 proportions.type = "checkbox";
+proportions.checked = !!window.castDefaults?.keepAspect;
 const fit = () => proportions.checked ? "keep" : "fill";
 function windowAudio(track, failed) {
     // Chromium labels captured HWNDs as window:<decimal handle>:<id>.
@@ -63,7 +66,9 @@ function windowAudio(track, failed) {
     } };
 }
 const panel = castPanel(root, request => post(JSON.stringify(request)), closePanel,
-    { watchId: window.watchCastId, windowAudio });
+    { defaults: window.castDefaults, onWatchError: window.watchCastId ?
+        message => post("connection-error:" + message) : undefined,
+        watchId: window.watchCastId, windowAudio });
 const video = root.querySelector("video");
 
 function closePanel() {
@@ -92,18 +97,26 @@ async function submit(frame) {
         frame.close();
     }
 }
+function redraw() {
+    lastPoll = performance.now();
+    waiting = true;
+    post("redraw:" + fit());
+}
 async function display(track) {
     try {
         reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader();
         for (;;) {
             const { value: frame, done } = await reader.read();
             if (done) break;
-            if (waiting) {
+            // Keep the newest frame for restore, including a static final frame.
+            // Only the local overlay sleeps. WebRTC and audio keep running.
+            if (waiting || minimized) {
                 if (pendingFrame) {
                     pendingFrame.close();
-                    skipped++;
+                    if (!minimized) skipped++;
                 }
                 pendingFrame = frame;
+                if (minimized && !waiting && performance.now() - lastPoll >= 210) redraw();
             } else await submit(frame);
         }
     } catch {
@@ -135,8 +148,7 @@ host.addEventListener("sharedbufferreceived", event => {
     setInterval(sampleStats, 1000);
     setInterval(() => {
         if (displayed && !waiting && performance.now() - lastFrame >= 200) {
-            waiting = true;
-            post("redraw:" + fit());
+            if (performance.now() - lastPoll >= 200) redraw();
         }
     }, 250);
     video.volume = 0;
@@ -151,7 +163,8 @@ host.addEventListener("message", event => {
     if (message.mpvVolume !== undefined) {
         if (message.toggleStats) stats.click();
         waiting = false;
-        if (pendingFrame) {
+        minimized = !!message.minimized;
+        if (pendingFrame && !minimized) {
             const frame = pendingFrame;
             pendingFrame = null;
             submit(frame);

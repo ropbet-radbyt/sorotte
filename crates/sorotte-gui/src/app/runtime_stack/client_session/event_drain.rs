@@ -146,6 +146,13 @@ impl GuiClientSession {
                 message: format!("Client-core playback retry dispatch failed: {error}"),
             });
         }
+        #[cfg(windows)]
+        if let Some(message) = self.casting.error.take() {
+            actions.push(GuiShellAction::PushTransientNotification {
+                level: GuiTransientNotificationLevel::Error,
+                message,
+            });
+        }
         self.queue_periodic_state_sync_heartbeat_if_due();
 
         let main_window_runtime_snapshot = self.main_window_runtime_snapshot(state);

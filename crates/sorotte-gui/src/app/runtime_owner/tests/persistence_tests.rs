@@ -759,6 +759,54 @@ fn gui_persisted_config_runtime_owner_disables_stream_support_without_deleting_h
 }
 
 #[test]
+fn casting_defaults_persist_individually_without_saving_unrelated_edits() {
+    use crate::app::casting_defaults::{CastDefaults, CastSetting};
+    let root = test_temp_root("cast-defaults");
+    let config_path = root.join("sorotte.ini");
+    let initial = StoredClientSettings {
+        language: Some("en".to_owned()),
+        ..Default::default()
+    };
+    upsert_sorotte_ini_stored_client_settings_at_path(&config_path, &initial).unwrap();
+    let mut owner = GuiPersistedConfigRuntimeOwner::with_config_path(Some(config_path.clone()));
+    let handle = GuiQueuedRuntimeBridgeHandle::default();
+    let mut state = SorotteGuiShellAppState::from_stored_settings(&initial);
+    assert!(state.apply(GuiShellAction::EditConfigurationText {
+        id: SettingId::GeneralLanguage,
+        value: "fr".to_owned().into(),
+    }));
+    for setting in [
+        CastSetting::Resolution(1080),
+        CastSetting::FrameRate(60),
+        CastSetting::Codec("AV1"),
+        CastSetting::AppAudio(false),
+        CastSetting::KeepAspect(true),
+        CastSetting::PlaybackStats(true),
+    ] {
+        handle.push_request(GuiRuntimeRequest::SetCastDefault(setting));
+        pump_and_apply_runtime_owner_actions(&mut owner, &handle, &mut state);
+    }
+    let saved = load_sorotte_ini_stored_client_settings_from_path(&config_path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.language.as_deref(), Some("en"));
+    assert_eq!(state.configuration.settings.language.as_deref(), Some("fr"));
+    for settings in [
+        &saved,
+        &state.configuration.settings,
+        &state.saved_configuration,
+    ] {
+        let defaults = CastDefaults::from_settings(settings);
+        assert_eq!(
+            (defaults.resolution, defaults.fps, defaults.codec),
+            (1080, 60, "AV1")
+        );
+        assert!(!defaults.app_audio && defaults.keep_aspect && defaults.playback_stats);
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn gui_persisted_config_runtime_owner_persists_media_match_settings() {
     let root = test_temp_root("media-match-settings-owner");
     let config_path = root.join("sorotte.ini");

@@ -195,6 +195,7 @@ struct Job {
     cast: u64,
     publish: bool,
     full_hd: bool,
+    codec: sorotte_protocol::cast::VideoCodec,
     sdp: String,
     state: Arc<State>,
     reply: tokio::sync::oneshot::Sender<String>,
@@ -226,6 +227,7 @@ impl Worker {
         cast: u64,
         publish: bool,
         full_hd: bool,
+        codec: sorotte_protocol::cast::VideoCodec,
         sdp: String,
     ) -> Result<Link, &'static str> {
         let state = Arc::new(State {
@@ -239,6 +241,7 @@ impl Worker {
                 cast,
                 publish,
                 full_hd,
+                codec,
                 sdp,
                 state: state.clone(),
                 reply: tx,
@@ -287,7 +290,14 @@ impl Peer {
             }
         }
         let offer = SdpOffer::from_sdp_string(&sdp).ok()?;
+        use sorotte_protocol::cast::VideoCodec;
+        // Relay encoded frames without transcoding. Negotiate only the
+        // room codec, even if the browser supplied additional payload types.
         let mut config = Rtc::builder()
+            .clear_codecs()
+            .enable_h264(job.codec == VideoCodec::H264)
+            .enable_h265(job.codec == VideoCodec::H265)
+            .enable_av1(job.codec == VideoCodec::Av1)
             .set_ice_lite(true)
             // A missing publisher packet must not hold back 15 subsequent
             // Opus frames for every viewer while the relay waits for reordering.
@@ -325,6 +335,14 @@ impl Peer {
             )?;
         }
         let answer = rtc.sdp_api().accept_offer(offer).ok()?;
+        // str0m can accept an offer while rejecting individual m-lines. Do
+        // not pause the playlist or admit a viewer on an audio-only answer.
+        if rtc.media(Mid::from("0"))?.disabled()
+            || rtc.media(Mid::from("1"))?.disabled()
+            || (split_video && rtc.media(Mid::from("2"))?.disabled())
+        {
+            return None;
+        }
         if !job.publish {
             rtc.direct_api().set_red_send(Mid::from("1"), false);
             rtc.bwe()

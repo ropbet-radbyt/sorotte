@@ -21,6 +21,7 @@ pub(super) struct Service {
 struct Cast {
     id: u64,
     owner: String,
+    codec: cast::VideoCodec,
     presenter: Participant,
     epoch: u64,
     // While the media worker validates SDP, never interrupt playback or
@@ -170,6 +171,11 @@ impl ServerRuntime {
             Err(_) => Err("Invalid casting command."),
         };
         let mut reply = json!({"room":room,"fullHd":true,"canPresent":can_present,"paused":paused});
+        reply["videoCodecs"] = json!([
+            cast::VideoCodec::H264,
+            cast::VideoCodec::H265,
+            cast::VideoCodec::Av1
+        ]);
         if let Err(err) = result {
             reply["error"] = json!(err);
         }
@@ -179,6 +185,7 @@ impl ServerRuntime {
             .filter(|c| c.starting.is_none() || c.owner == id)
         {
             reply["id"] = json!(c.id);
+            reply["codec"] = json!(c.codec);
             reply["presenter"] = json!(self.sessions[&c.owner].username);
             let participant = if id == c.owner {
                 reply["role"] = json!("presenter");
@@ -229,6 +236,7 @@ impl Service {
         cast: u64,
         publish: bool,
         full_hd: bool,
+        codec: cast::VideoCodec,
         sdp: String,
     ) -> Result<media::Link, &'static str> {
         if sdp.len() > cast::MAX_OFFER || sdp.is_empty() {
@@ -242,7 +250,7 @@ impl Service {
             return Err("Please wait before connecting again.");
         }
         self.last_offer.insert(id.into(), Instant::now());
-        self.worker.connect(cast, publish, full_hd, sdp)
+        self.worker.connect(cast, publish, full_hd, codec, sdp)
     }
     fn apply(
         &mut self,
@@ -266,6 +274,7 @@ impl Service {
             Request::Start {
                 room,
                 offer,
+                codec,
                 full_hd,
             } => {
                 if room != current_room {
@@ -282,12 +291,13 @@ impl Service {
                 }
                 self.next += 1;
                 let id = self.next;
-                let link = self.offer(client, id, true, full_hd, offer)?;
+                let link = self.offer(client, id, true, full_hd, codec, offer)?;
                 self.rooms.insert(
                     room,
                     Cast {
                         id,
                         owner: client.into(),
+                        codec,
                         epoch,
                         starting: Some(revision),
                         presenter: Participant {
@@ -307,9 +317,19 @@ impl Service {
             .filter(|c| c.id == id)
             .ok_or("This share has ended.")?;
         match request {
-            Request::Join { offer, full_hd, .. } => {
+            Request::Join {
+                offer,
+                full_hd,
+                codec,
+                ..
+            } => {
                 if c.starting.is_some() {
                     return Err("This share has not started yet.");
+                }
+                if c.codec != codec {
+                    return Err(
+                        "This cast uses a different video codec. Update your client or ask the presenter to use H.264.",
+                    );
                 }
                 if c.owner == client || c.viewers.contains_key(client) {
                     return Err("Already participating.");
@@ -317,7 +337,7 @@ impl Service {
                 if c.viewers.len() >= MAX_VIEWERS {
                     return Err("The viewer list is full.");
                 }
-                let link = self.offer(client, id, false, full_hd, offer)?;
+                let link = self.offer(client, id, false, full_hd, codec, offer)?;
                 self.rooms.get_mut(current_room).unwrap().viewers.insert(
                     client.into(),
                     Participant {

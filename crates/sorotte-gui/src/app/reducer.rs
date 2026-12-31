@@ -222,6 +222,7 @@ impl SorotteGuiShellAppState {
             | GuiShellAction::RetryPlayerSettings
             | GuiShellAction::RetryChatOsdIntegration
             | GuiShellAction::InstallStreamHelper
+            | GuiShellAction::SetCastDefault(_)
             | GuiShellAction::SetPluginEnabled { .. }
             | GuiShellAction::IntegrateStreamHelperDownloader(_)
             | GuiShellAction::IntegrateStreamHelperJsRuntime(_)

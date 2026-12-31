@@ -87,6 +87,7 @@ impl GuiPersistedConfigRuntimeOwner {
             media_match_runtime_snapshot: GuiMediaMatchRuntimeSnapshot::default(),
             media_match_remediation_runtime_snapshot:
                 GuiMediaMatchRemediationRuntimeSnapshot::default(),
+            media_match_tool_retry: None,
             media_match_tool_worker_rx: None,
             stream_helper_worker: None,
             stream_helper_probe_scope: None,

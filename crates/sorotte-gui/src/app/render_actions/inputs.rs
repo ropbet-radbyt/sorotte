@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::casting_defaults::CastSetting;
 use crate::app::shell_state::GuiConfigurationTextValue;
 
 impl GuiWidgetEguiRenderer {
@@ -7,6 +8,15 @@ impl GuiWidgetEguiRenderer {
         node: &GuiWidgetNode,
         value: bool,
     ) -> Option<GuiShellAction> {
+        let setting = match node.id.as_str() {
+            "plugins:casting:audio" => Some(CastSetting::AppAudio(value)),
+            "plugins:casting:aspect" => Some(CastSetting::KeepAspect(value)),
+            "plugins:casting:stats" => Some(CastSetting::PlaybackStats(value)),
+            _ => None,
+        };
+        if let Some(setting) = setting {
+            return Some(GuiShellAction::SetCastDefault(setting));
+        }
         if node.id == "main-window:control:autoplay-toggle" {
             return Some(GuiShellAction::AnnounceAutoplayState(value));
         }
@@ -63,6 +73,9 @@ impl GuiWidgetEguiRenderer {
         changed: bool,
         submitted: bool,
     ) -> Option<Vec<GuiShellAction>> {
+        if changed && let Some(setting) = CastSetting::selection(&node.id, value) {
+            return Some(vec![GuiShellAction::SetCastDefault(setting)]);
+        }
         if node.id == "main-window:chat-input" {
             let mut actions = Vec::new();
             if changed {
@@ -249,6 +262,9 @@ impl GuiWidgetEguiRenderer {
         state: &SorotteGuiShellAppState,
         node: &GuiWidgetNode,
     ) -> Option<Vec<String>> {
+        if let Some(choices) = CastSetting::choices(&node.id) {
+            return Some(choices.iter().map(|s| (*s).to_owned()).collect());
+        }
         let (id, kind) = Self::configuration_control_identity(state, node)?;
         if kind != GuiDialogControlKind::Select {
             return None;

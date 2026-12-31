@@ -20,10 +20,28 @@ activate	plugins:list:casting
 assert-value	plugins:casting:playlist	Sharing pauses playback. Resuming playback or editing the shared playlist ends the cast.
 assert-value	plugins:casting:privacy	Selecting a window shares it with the room immediately. Application audio may include other windows.
 assert-value	plugins:casting:enabled	yes
+assert-value	plugins:casting:resolution	720p
+assert-value	plugins:casting:fps	30 fps
+assert-value	plugins:casting:codec	H.264
+assert-value	plugins:casting:audio	yes
+assert-value	plugins:casting:aspect	no
+assert-value	plugins:casting:stats	no
+enter-text	plugins:casting:resolution	false	1080p
+enter-text	plugins:casting:fps	false	60 fps
+enter-text	plugins:casting:codec	false	AV1
+activate	plugins:casting:audio
+activate	plugins:casting:aspect
+activate	plugins:casting:stats
 activate	plugins:casting:enabled
 assert-value	plugins:casting:enabled	no
 activate	plugins:casting:enabled
 assert-value	plugins:casting:enabled	yes
+assert-value	plugins:casting:resolution	1080p
+assert-value	plugins:casting:fps	60 fps
+assert-value	plugins:casting:codec	AV1
+assert-value	plugins:casting:audio	no
+assert-value	plugins:casting:aspect	yes
+assert-value	plugins:casting:stats	yes
 activate	plugins:list:plex
 activate	plugins:plex:enabled
 assert-value	plugins:plex:enabled	no

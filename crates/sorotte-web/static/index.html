@@ -262,7 +262,13 @@
           </fieldset>
           <fieldset><legend>Plugins</legend>
             <label class="check"><input type="checkbox" id="castingEnabled" checked> Casting</label>
-            <small>Show live casts and share a window. Turning this off ends your participation.</small>
+            <small>Turning this off ends your participation. Defaults apply to the next cast.</small>
+            <label>Default video size<select id="castResolution"><option value="720">720p</option><option value="1080">1080p</option></select></label>
+            <label>Default frame limit<select id="castFps"><option value="30">30 fps</option><option value="60">60 fps</option></select></label>
+            <label>Preferred video format<select id="castCodec"><option>H.264</option><option>H.265</option><option>AV1</option></select></label>
+            <label class="check"><input type="checkbox" id="castAudio" checked> Share audio when available</label>
+            <label class="check"><input type="checkbox" id="castKeepAspect"> Keep original proportions in fullscreen</label>
+            <label class="check"><input type="checkbox" id="castStats"> Show playback stats during casts</label>
           </fieldset>
           <fieldset><legend>Browser</legend>
             <label>Seek step (seconds)<input type="number" id="seekStep" min="1" max="600" value="10" required></label>

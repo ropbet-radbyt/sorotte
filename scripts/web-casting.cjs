@@ -24,7 +24,7 @@ function launch(name, args, settings) {
 async function join(url, name, room = "Casting", context) {
     const { chromium } = require(path.join(modules, "playwright"));
     const browser = context || await chromium.launch({ executablePath: process.env.CAST_BROWSER, args: [
-        "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling"
+        "--enable-gpu", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling"
     ] });
     browsers.push(browser);
     if (context) await context.pages()[0].waitForTimeout(5000);
@@ -120,8 +120,8 @@ async function start(mediaPort = 0) {
     throw Error("Web preview did not start");
 }
 function plainOpus() {
-    const capabilities = RTCRtpSender.getCapabilities.bind(RTCRtpSender);
-    RTCRtpSender.getCapabilities = kind => {
+    const capabilities = RTCRtpReceiver.getCapabilities.bind(RTCRtpReceiver);
+    RTCRtpReceiver.getCapabilities = kind => {
         const caps = capabilities(kind);
         caps.codecs = caps.codecs.filter(c => c.mimeType !== "audio/red");
         return caps;
@@ -273,11 +273,34 @@ async function run() {
         for (const p of [sender, receiver]) await p.waitForFunction(() => !original.paused && original.currentTime > frozen + 0.5);
         console.log("Playlist paused during casting and resumed on the same clip.");
     }
-    await sender.click("#cast");
+    await sender.click("#settingsButton");
+    await sender.selectOption("#castResolution", "1080");
+    await sender.selectOption("#castFps", "60");
+    await sender.selectOption("#castCodec", "AV1");
+    await sender.uncheck("#castAudio");
+    await click(sender, "Save settings");
+    await receiver.click("#settingsButton");
+    await receiver.check("#castKeepAspect");
+    await receiver.check("#castStats");
+    await click(receiver, "Save settings");
+    const verifyDefaults = async () => {
+        await sender.click("#cast");
+        const quality = sender.locator("#castSurface select");
+        await quality.first().waitFor();
+        assert.deepEqual(await quality.evaluateAll(selects => selects.map(s => s.value)), ["1080", "60", "AV1"]);
+        assert.ok(!await sender.locator("#castSurface input[type=checkbox]").isChecked());
+        await sender.getByLabel("Resolution").selectOption("720");
+        await sender.getByLabel("Frame rate").selectOption("30");
+        await sender.getByLabel("Codec").selectOption("H.264");
+    };
+    await verifyDefaults();
     await sender.evaluate(() => { window.videoOnly = true; window.patternWidth = 960; });
-    await click(sender, "Choose without audio");
+    await click(sender, "Choose window");
     await receiver.click("#castManage");
     await receiver.waitForFunction(() => document.querySelector("#stage #castSurface video").videoWidth >= 640);
+    assert.equal(await receiver.locator("#castAspect").getAttribute("aria-pressed"), "true");
+    await receiver.locator("#statsInfo pre").filter({hasText:/Relay +UDP/}).waitFor();
+    await receiver.click("#statsClose");
     for (const page of [sender, receiver]) {
         await page.waitForFunction(() => {
             const video = document.querySelector("#castSurface video");
@@ -296,7 +319,7 @@ async function run() {
     assert.ok(await sender.evaluate(() => source.getTracks().every(t => t.readyState === "ended")));
     // The relay limits repeated offers from a single session for two seconds.
     await sender.waitForTimeout(2100);
-    await sender.click("#cast");
+    await verifyDefaults();
     await click(sender, "Choose without audio");
     await receiver.click("#castManage");
     await receiver.waitForFunction(() => document.querySelector("#stage #castSurface video").videoWidth >= 640);
